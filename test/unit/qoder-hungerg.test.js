@@ -110,9 +110,11 @@ test('上游已列出（按 key 或按显示名）时不重复追加；传入数
 
 // ---------- 纪律 4：区域提示 ----------
 
-test('区域提示：HungerG 各写法 → intl；普通模型与空值 → 无提示', () => {
+test('区域提示：双区可用 → 无提示（选号交给池）；普通模型与空值同样无提示', () => {
+  // 2026-11-29 用户真机观察国内版应用同样提供——初版的 intl 强推撤销；
+  // 哪天上游某区单独开关活动，改 catalog.js 的 region 字段即可
   for (const name of ['HungerG', 'hungerg', 'hungerg-free', 'hmodel']) {
-    assert.equal(catalog.supplementRegionOf(name), 'intl', name);
+    assert.equal(catalog.supplementRegionOf(name), '', name);
   }
   assert.equal(catalog.supplementRegionOf('gfmodel'), '');
   assert.equal(catalog.supplementRegionOf(''), '');
@@ -134,7 +136,7 @@ test('index.js 三个接线点真的在调用补充模块', () => {
 
 // ---------- 管理端模型页 / chatlab 的消费面（model-info.qoderRows） ----------
 
-test('qoderRows：动态表不含时追加补充行（带活动备注与来源标记）；国内区视图不追加', async () => {
+test('qoderRows：动态表不含时追加补充行（带活动备注与来源标记）；双区视图都追加', async () => {
   const modelInfo = require('../../src/model-info');
   const auth = require('../../src/qoder/auth');
   const session = require('../../src/qoder/session');
@@ -164,7 +166,9 @@ test('qoderRows：动态表不含时追加补充行（带活动备注与来源�
     auth.preferred = () => ({ id: 2, region: 'cn' });
     auth.findUsable = () => [{ id: 2, region: 'cn', preferred: true }];
     const cnRows = await modelInfo.qoderRows({ region: 'cn' });
-    assert.ok(!cnRows.some((r) => r.id === 'hmodel'), '国内区视图不追加活动模型');
+    const cnSup = cnRows.find((r) => r.catalogSource === 'supplement');
+    assert.ok(cnSup, '国内区视图同样追加（2026-11-29 用户真机观察双区可用）');
+    assert.equal(cnSup.id, 'hmodel');
   } finally {
     auth.preferred = origPreferred;
     auth.findUsable = origFindUsable;

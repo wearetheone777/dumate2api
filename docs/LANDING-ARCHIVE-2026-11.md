@@ -707,11 +707,15 @@ p4 信封**：排队发生在模型校验之前，p4 不能证明任何 key 的�
   动态表已列不覆盖、过期自动隐藏（`HUNGERG_FREE_UNTIL_MS = 1796054400000`，与 hub 同值）。
 - `constants.MODEL_ALIASES`：`HungerG`/`hungerg`/`hungerg-free`/`hungerg_free` → `hmodel`。
 - `runOnce` 的 modelMeta 缺席时回落 `supplementMetaOf`（思考档位 + 1M 档位不丢）。
-- `send()` 区域提示：key 未绑区域时按补充表选国际区；**key 显式绑定优先**。
+- `send()` 区域提示：按补充表的 `region` 字段选号，**key 显式绑定优先**。
+  初值 intl（官方活动页原口径仅国际版个人账户）；**当晚用户真机观察到国内版
+  应用同样提供（两个国内账号的 API 目录仍不列它——app-only 模型不进目录）**，
+  改双区 `region: ''`（无提示，选号交池的常规策略——强推 intl 会饿死国内账号）。
+  哪天上游单区开关活动，改 `catalog.js` 的 `region` 字段即生效。
 - 补充行形状与 `fetchModels` 归一化行同形（rate 0 / rateOriginal null /
   contextTiers [200K,400K,1M] / reasoningEfforts 四档）。**管理端模型页与
   chatlab 也吃 `model-info.qoderRows`——初版漏接了这条消费面**（用户截图问
-  「你加的模型呢」才暴露），补上：qoderRows 追加补充行（国内区视图不追加、
+  「你加的模型呢」才暴露），补上：qoderRows 追加补充行（双区视图都追加、
   concat 防污染共享缓存、catalogSource 标 supplement、note 标注免费截止时刻）。
   顺带的隐性收益：billing-check 的默认探针模型（probe-model 真 0 价优先）在
   窗口内会自动落到 HungerG——免费窗口结束时补充行自动消失，行为自动还原。

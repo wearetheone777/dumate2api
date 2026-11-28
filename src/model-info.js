@@ -482,10 +482,10 @@ async function qoderRows({ region = '' } = {}) {
   // 而 setQoderModels 可能收到原始上游形状（price_factor/max_input_tokens）。
   // 只认一种会让其中一条路径静默给出 null。
   // 活动模型补充（issue #9）：动态表不含官方限时活动模型（HungerG 等），管理端
-  // 模型页与 chatlab 都吃本函数，也要能看到。国内区视图不追加（活动模型仅国际
-  // 区可服务）；**先 concat 出新数组**——qoderModelsCache 是共享引用，就地 push
-  // 会污染缓存让下次快照式读取变长。
-  if (fromUpstream && list && region !== 'cn') {
+  // 模型页与 chatlab 都吃本函数，也要能看到。双区都追加（2026-11-29 用户真机
+  // 观察国内版应用同样提供）；**先 concat 出新数组**——qoderModelsCache 是共享
+  // 引用，就地 push 会污染缓存让下次快照式读取变长。
+  if (fromUpstream && list) {
     const have = new Set(list.map((m) => m.key));
     const extra = require('./qoder/catalog').supplementRows().filter((s) => !have.has(s.key));
     if (extra.length) list = list.concat(extra);

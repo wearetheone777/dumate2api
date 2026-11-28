@@ -971,9 +971,11 @@ model」，key `lmodel` 仅出现在 `app` 数组）。
   调用记录）；两个拼写都注册成别名，出站统一 `hmodel`，上游裁决。
 
 **免费窗口**：2026-11-23 24:00 ~ 11-30 24:00（UTC+8，官方活动页
-docs.qoder.com/zh/events/hungerg-free）。国际版个人账号（Free~Ultra）免费、不消耗
-Credits（Max 思考档也按 0.0× 计费）；Team/Enterprise 不显示。每账号有每日公平
-使用上限。四个思考档 low/medium/high/max；多模态；上下文 1M（默认档 200K）。
+docs.qoder.com/zh/events/hungerg-free）。官方原口径「国际版个人账号（Free~Ultra）
+免费、不消耗 Credits（Max 思考档也按 0.0× 计费）；Team/Enterprise 不显示」；
+**2026-11-29 用户真机观察到国内版应用同样提供**（API 目录仍不列，双区都放行）。
+每账号有每日公平使用上限。四个思考档 low/medium/high/max；多模态；上下文 1M
+（默认档 200K）。
 
 **实现**（`catalog.js` 的「活动模型补充」节 + 三处接线）：
 
@@ -981,10 +983,10 @@ Credits（Max 思考档也按 0.0× 计费）；Team/Enterprise 不显示。每�
 |---|---|
 | 条目来源 | `catalog.js` 的 `SUPPLEMENTS` 静态表（形状与 fetchModels 归一化行同形） |
 | /v1/models | `mergeSupplementEntries` 追加到三个出口（upstream / 兜底 / snapshot）——`qoder/HungerG`，`catalogSource: 'supplement'`；**动态表已列不覆盖**（官方哪天放进清单以官方为准），**过期自动隐藏** |
-| 管理端模型页 / chatlab | `model-info.qoderRows` 追加补充行（国内区视图不追加；concat 防污染共享缓存；`catalogSource: 'supplement'`；note 标注「官方活动模型，免费至 2026-11-30 24:00 (UTC+8)」）。顺带效应：billing-check 默认探针模型（真 0 价优先）窗口内自动落到 HungerG，窗口结束自动还原 |
+| 管理端模型页 / chatlab | `model-info.qoderRows` 追加补充行（**双区视图都追加**——2026-11-29 用户真机观察国内版应用同样提供；concat 防污染共享缓存；`catalogSource: 'supplement'`；note 标注「官方活动模型，免费至 2026-11-30 24:00 (UTC+8)」）。顺带效应：billing-check 默认探针模型（真 0 价优先）窗口内自动落到 HungerG，窗口结束自动还原 |
 | 别名 | `constants.MODEL_ALIASES`：`HungerG`/`hungerg`/`hungerg-free`/`hungerg_free` → `hmodel`（静态表先行，运行时别名不抢） |
 | runOnce meta | `modelMeta` 缺席时回落 `supplementMetaOf`——思考档位归一化与 1M 档位不丢失 |
-| 区域提示 | `send()`：key 未绑区域时按 `supplementRegionOf` 提示区选号（HungerG → intl）；**key 显式绑定的区域优先**，绑 cn 的调用照常放行由上游裁决 |
+| 区域提示 | `send()`：按 `supplementRegionOf` 提示区选号。**现值双区（''，无提示）**——官方活动页原口径仅国际版个人账户，2026-11-29 用户真机观察到国内版应用同样提供（两个国内账号的 API 目录仍不列它，app-only 模型不进目录，QoDuck/lmodel 当年同款），强推 intl 会饿死国内账号，选号交池的常规策略。哪天上游单区开关活动，改 `catalog.js` 的 `region` 字段即生效；**key 显式绑定的区域始终优先** |
 | 过期语义 | `HUNGERG_FREE_UNTIL_MS = 1796054400000`（2026-11-30 24:00 UTC+8，hub 同值）；过期只是**不自动列出**，显式调用照常透传 |
 
 **倍率纪律**：活动期 `rate: 0`（官方口径）；窗口结束后的倍率官方未公布——

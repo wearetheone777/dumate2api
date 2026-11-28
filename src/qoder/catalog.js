@@ -88,6 +88,9 @@ function cheapKeys() {
 // docs.qoder.com/zh/events/hungerg-free）。窗口内不消耗 Credits（Max 思考档也按
 // 0.0× 计费）；截止后按届时公示倍率收费——条目到点自动从列表隐藏，显式调用仍
 // 透传给上游裁决（与 retiredCandidate 同一纪律：不删条目，只是不自动列出）。
+// 区域：官方活动页原口径「国际版个人账户」；2026-11-29 用户真机观察到国内版
+// 应用同样提供（两个国内账号的 API 目录仍不列它——app-only 模型不进目录，
+// QoDuck/lmodel 当年同款），双区都放行、由上游裁决。
 
 const HUNGERG_FREE_UNTIL_MS = 1796054400000; // 2026-11-30 24:00 (UTC+8)；hub v1.10.1 同值
 
@@ -96,7 +99,10 @@ const SUPPLEMENTS = [
     key: 'hmodel',
     name: 'HungerG',
     aliases: ['HungerG', 'hungerg', 'hungerg-free', 'hungerg_free'],
-    region: 'intl', // 国际版个人账号活动模型（Team/Enterprise 不显示）
+    // 双区（2026-11-29 用户真机观察国内版应用同样提供；官方活动页原口径是
+    // 国际版个人账户，上游把活动扩到了国内）。'' = 不做区域提示，选号交给
+    // 池的常规策略——两个区都能服务，强推 intl 反而饿死国内账号。
+    region: '',
     row: {
       key: 'hmodel',
       name: 'HungerG',

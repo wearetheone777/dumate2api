@@ -1202,10 +1202,11 @@ async function send(payload, onChunk, opts = {}) {
   // 只用国际（global）账号，'' = 不限。请求的模型名不编码区域，区域约束只能
   // 落在账号池选择上——不加过滤的话，intl key 的请求会被 FEFO/轮询派给国内
   // 账号，约束形同虚设。
-  // 活动模型提示（issue #9）：HungerG 是国际版个人账号活动模型（官方活动页
-  // 口径，hub v1.10.1 同款处置）——key 未绑区域时按国际区选号，省得被派给
-  // 国内账号白撞一次；key 显式绑了区域时以 key 为准（绑 cn 的调用照常放行，
-  // 由上游裁决）。
+  // 活动模型提示（issue #9）：HungerG 初版按国际区选号（官方活动页原口径仅
+  // 国际版个人账户）；2026-11-29 用户真机观察到国内版应用同样提供，补充条目
+  // 改双区（supplementRegionOf 返回 '' = 无提示）——这里保留接线，哪天上游
+  // 某区单独开关活动，改 catalog.js 的 region 字段就生效。key 显式绑定的
+  // 区域始终优先。
   const regionWant = opts.region || require('./catalog').supplementRegionOf(model);
   const usable = accountsForRegion(authStore.findUsable(), regionWant);
   if (!usable.length) throw noRegionAccountError(regionWant);
