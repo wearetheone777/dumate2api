@@ -20,15 +20,21 @@
           style="width: 128px"
           :options="sortOptions"
         />
-        <a-button size="small" class="ghost-btn" :loading="loading" :disabled="!enabledCount" @click="checkinAll">
+        <a-button size="small" class="ghost-btn" :loading="loading" :disabled="readonly || !enabledCount" @click="checkinAll">
           {{ groupFilter ? `签到「${groupFilter}」组` : '一键签到' }}
         </a-button>
+        <!-- 成长任务补领（/tasks/sweep）：accept 幂等报名 + claim 完成未领 +
+             连登兑换。后端 /tasks/* 一直在、界面此前没有入口（2026-11-29 补）。
+             按结果提示要带「企业号跳过」——那是后端闸门，不是失败。 -->
+        <a-button v-if="!isIntl" size="small" class="ghost-btn" :loading="tasksSweepLoading" @click="sweepTasks">
+          成长任务补领
+        </a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
-        <AccountTransferCard @imported="load" />
-        <a-button type="primary" size="small" :loading="oauthLoading" :disabled="oauthPolling" @click="startOauthLogin">
+        <AccountTransferCard v-if="!readonly" @imported="load" />
+        <a-button v-if="!readonly" type="primary" size="small" :loading="oauthLoading" :disabled="oauthPolling" @click="startOauthLogin">
           浏览器登录
         </a-button>
-        <a-button size="small" @click="importOpen = true">导入账号</a-button>
+        <a-button v-if="!readonly" size="small" @click="importOpen = true">导入账号</a-button>
       </template>
     </PageHeader>
 
@@ -128,6 +134,7 @@
               <a-switch
                 size="small"
                 :checked="a.enabled"
+                :disabled="readonly"
                 @change="(v: boolean) => toggle(a, v)"
               />
             </div>
@@ -172,9 +179,9 @@
             </div>
 
             <div class="mt-3 flex flex-wrap gap-1">
-              <a-button v-if="!isIntl" size="small" :loading="busy[a.id]" @click="checkin(a)">签到</a-button>
+              <a-button v-if="!readonly && !isIntl" size="small" :loading="busy[a.id]" @click="checkin(a)">签到</a-button>
               <a-button size="small" @click="openDetail(a)">详情</a-button>
-              <a-popconfirm title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
+              <a-popconfirm v-if="!readonly" title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
                 <a-button size="small" danger>删除</a-button>
               </a-popconfirm>
             </div>
@@ -725,6 +732,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import { channelStore, isWorkBuddy } from '@/stores/channel'
 import { regionStore, regionParam } from '@/stores/region'
+import { isAdmin } from '@/stores/auth'
 import { workbuddyApi } from '@/api/workbuddy'
 import type {
   WorkBuddyAccount, WorkBuddyCreditRow, WorkBuddyStatus, WorkBuddyRestrictionConfig, WorkBuddyAutoCheckin,
@@ -738,6 +746,9 @@ import {
 import type { RowSort } from '@/utils/paging'
 
 const { message } = App.useApp()
+
+// viewer 只读：写按钮藏/禁（服务端本就 403，UI 不再亮着误导）
+const readonly = computed(() => !isAdmin.value)
 
 const status = ref<WorkBuddyStatus | null>(null)
 const credits = ref<{ count: number; rows: WorkBuddyCreditRow[] } | null>(null)
@@ -1245,21 +1256,26 @@ async function load(opts: { silent?: boolean; credits?: boolean } = {}) {
   if (!opts.silent) loading.value = true
   try {
     const r = regionParam() as 'cn' | 'intl' | undefined
-    const [s, c] = await Promise.all([
-      workbuddyApi.status(r).catch((e: any) => ({
-        data: { ready: false, error: e?.message || '读取失败', accounts: 0, mode: 'multi' as const, modeNote: '', rows: [] },
-      })),
-      // 不取额度时给一个「占位」而不是让 c 为 undefined：后面的签名比较要能
-      // 区分「没取」与「取到了空」——用 undefined 会让 lastCreditsSnap 被写成
-      // undefined，下一次真取到时即使内容相同也会重画一次（无害但不准确）
-      withCredits ? workbuddyApi.credits(r).catch(() => ({ data: { count: 0, rows: [] } })) : null,
-    ])
+    // **status 先回先渲染**：/status 读本地账号文件，毫秒级；/credits 是每账号
+    // 打上游三个端点（签到状态 + 额度 + 档位），秒级到十几秒。原来 Promise.all
+    // 一起等，上游一慢整页挂骨架条 + 「共 0 个」+「额度尚未读取」，看起来像
+    // 没有账号（实测截图就是这副样子）。额度什么时候到什么时候填。
+    const creditsReq = withCredits
+      ? workbuddyApi.credits(r).catch(() => ({ data: { count: 0, rows: [] } }))
+      : null
+    const s = await workbuddyApi.status(r).catch((e: any) => ({
+      data: { ready: false, error: e?.message || '读取失败', accounts: 0, mode: 'multi' as const, modeNote: '', rows: [] },
+    }))
     if (seq !== loadSeq) return // 已有更新的请求发出，这次结果作废
     // 签名没变就不赋值：Vue 的依赖链整个不触发，DOM 一个节点都不动
     if (!sameSig(s.data, lastStatusSnap.value)) {
       lastStatusSnap.value = s.data
       status.value = s.data as WorkBuddyStatus
     }
+    // 列表已经可以渲染了：骨架条到此为止，不再等额度
+    loading.value = false
+    const c = await creditsReq
+    if (seq !== loadSeq) return
     if (c && !sameSig(c.data, lastCreditsSnap.value)) {
       lastCreditsSnap.value = c.data
       credits.value = c.data
@@ -1327,6 +1343,35 @@ function reportCheckin(list: any[]) {
   const failed = list.filter((r: any) => !r.ok && !r.unsupported).length
   checkinMsgType.value = failed ? (failed === list.length ? 'error' : 'warning') : 'success'
   checkinMsg.value = failed ? `${failed} 个失败` : '全部完成'
+}
+
+// 成长任务补领（/tasks/sweep）：对全部（或分组内）可用账号跑
+// 「accept 幂等报名 → claim 完成未领 → 连登兑换」。企业号被后端闸掉
+// （tasks.enterpriseBlocked），结果里如实带出，别读成失败。
+const tasksSweepLoading = ref(false)
+async function sweepTasks() {
+  tasksSweepLoading.value = true
+  try {
+    const { data } = await workbuddyApi.tasksSweep(groupFilter.value ? { group: groupFilter.value } : {})
+    if (data && data.ok === false) {
+      message.error(data.error || '补领失败')
+      return
+    }
+    const results = data?.results || []
+    const lines = results.map((r) => {
+      const name = r.nickname || `#${r.id}`
+      if (r.error) return `${name}：失败 — ${r.error}`
+      if (!r.ok) return `${name}：没有完成（${(r.skipped || []).length} 个跳过）`
+      const claimed = (r.claimed || []).length
+      return `${name}：领 ${claimed}${r.unverified ? `，未验证 ${r.unverified}` : ''}`
+    })
+    if (data?.skippedEnterprise) lines.push(`跳过 ${data.skippedEnterprise} 个企业号（后端闸门）`)
+    message.success(lines.length ? lines.join('；') : '没有需要补领的账号')
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '补领失败')
+  } finally {
+    tasksSweepLoading.value = false
+  }
 }
 
 async function doImportClient() {

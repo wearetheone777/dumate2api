@@ -2,12 +2,12 @@
   <div class="page">
     <PageHeader title="账号管理" :sub="subText">
       <template #actions>
-        <a-button size="small" class="ghost-btn" :loading="phoneLoading" @click="refreshPhone">
+        <a-button v-if="!readonly" size="small" class="ghost-btn" :loading="phoneLoading" @click="refreshPhone">
           补手机号
         </a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
-        <AccountTransferCard @imported="load" />
-        <a-button type="primary" size="small" @click="openLogin">添加账号</a-button>
+        <AccountTransferCard v-if="!readonly" @imported="load" />
+        <a-button v-if="!readonly" type="primary" size="small" @click="openLogin">添加账号</a-button>
       </template>
     </PageHeader>
 
@@ -76,6 +76,7 @@
               <a-switch
                 size="small"
                 :checked="a.enabled"
+                :disabled="readonly"
                 @change="(v: boolean) => toggle(a, v)"
               />
             </div>
@@ -136,6 +137,7 @@
 
             <div class="mt-3 flex flex-wrap gap-1">
               <a-button
+                v-if="!readonly"
                 size="small"
                 :disabled="a.active"
                 :loading="busy[a.id]"
@@ -143,7 +145,7 @@
               >
                 {{ a.active ? '已是主账号' : '设为主账号' }}
               </a-button>
-              <a-button size="small" danger :loading="busy[a.id]" @click="remove(a)">删除</a-button>
+              <a-button v-if="!readonly" size="small" danger :loading="busy[a.id]" @click="remove(a)">删除</a-button>
             </div>
 
             <div class="mt-2 text-xs text-slate-400">
@@ -256,6 +258,7 @@ import { App } from 'ant-design-vue'
 import PageHeader from '@/components/PageHeader.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import { channelStore, isQwenwork } from '@/stores/channel'
+import { isAdmin } from '@/stores/auth'
 import { qwenworkApi } from '@/api/qwenwork'
 import type { QwAccount, QwLoginPoll } from '@/api/qwenwork'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
@@ -264,6 +267,9 @@ import { useExpiring } from '@/utils/expiringBadge'
 
 // message 走 App.useApp() 的实例（App.vue 已包 <a-app>），静态 import 拿不到上下文
 const { message } = App.useApp()
+
+// viewer 只读：写按钮藏/禁（服务端本就 403）
+const readonly = computed(() => !isAdmin.value)
 
 const rows = ref<QwAccount[]>([])
 

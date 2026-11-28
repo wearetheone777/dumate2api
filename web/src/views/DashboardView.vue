@@ -1294,8 +1294,9 @@
           class="ml-2 px-1"
           @click="healthOpen = !healthOpen"
         >{{ healthOpen ? '收起明细' : `明细（${health.alerts.length}）` }}</a-button>
-        <a-button type="link" size="small" class="px-1" @click="openSchedModal">排程设置</a-button>
+        <a-button v-if="isAdmin" type="link" size="small" class="px-1" @click="openSchedModal">排程设置</a-button>
         <a-button
+          v-if="isAdmin"
           type="link"
           size="small"
           class="px-1"
@@ -1480,7 +1481,7 @@
       <a-table
         size="small"
         :pagination="false"
-        :data-source="dashExpiringRows"
+        :data-source="dashExpiringShown"
         :columns="dashExpiringColumns"
         row-key="key"
       >
@@ -1503,6 +1504,11 @@
           </template>
         </template>
       </a-table>
+      <div v-if="dashExpiringRows.length > DASH_EXPIRING_PREVIEW" class="mt-2">
+        <a-button size="small" type="link" class="!px-0" @click="expiringExpanded = !expiringExpanded">
+          {{ expiringExpanded ? '收起' : `展开全部 ${dashExpiringRows.length} 行` }}
+        </a-button>
+      </div>
       <div class="text-xs text-slate-500 mt-2">
         这些积分包到期即作废（签到赠送、成长计划奖励按各自有效期，不累积）。
         已用完的包不计入——到期不构成损失。
@@ -1607,9 +1613,12 @@
       </a-row>
     </a-card>
 
-    <!-- 用量与账号状态明细 -->
+    <!-- 用量与账号状态明细。右栏「本地代理账号」只对桌面链路有意义
+         （DUMATE_SOURCE=auto 时才有 desktop 账号可列），默认 web 链路下
+         恒为空——空卡挂半宽纯属占地方，隐藏后今日用量占满整行；
+         有数据（切回桌面链路）时恢复两栏 -->
     <a-row :gutter="[16, 16]" class="mt-4">
-      <a-col :xs="24" :lg="12">
+      <a-col :xs="24" :lg="localAccounts.length ? 12 : 24">
         <a-card title="今日用量" :bordered="false">
           <!-- 与千问/TRAE 用同一个组件：同一组指标（含成功率、首字延迟、
                流式占比）。此前这里用 stats/summary，缺那三项，切通道时
@@ -1622,11 +1631,12 @@
         </a-card>
       </a-col>
 
-      <a-col :xs="24" :lg="12">
-        <a-card title="本地代理账号" :bordered="false">          <a-table
+      <a-col v-if="localAccounts.length" :xs="24" :lg="12">
+        <a-card title="本地代理账号" :bordered="false">
+          <a-table
             size="small"
             :pagination="false"
-            :data-source="accounts?.accounts ?? []"
+            :data-source="localAccounts"
             :columns="accountColumns"
             row-key="user_id"
           >
@@ -1667,6 +1677,7 @@ import TodayUsageCard from '@/components/TodayUsageCard.vue'
 import McpAccessCard from '@/components/McpAccessCard.vue'
 import ChannelBalanceCard from '@/components/ChannelBalanceCard.vue'
 import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy } from '@/stores/channel'
+import { isAdmin } from '@/stores/auth'
 import { qoderApi, type QoderDashboardAccount, type QoderCreditRow, type QoderGrant, type QoderGrantExpiryDay } from '@/api/qoder'
 import { qwenworkApi, type QwCredits, type QwDailyRow, type QwAccount, type QwCreditRecord, type QwAccountsSummary } from '@/api/qwenwork'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
@@ -1741,6 +1752,9 @@ interface DashData {
 const status = ref<SystemStatus | null>(null)
 const points = ref<PointsData | null>(null)
 const accounts = ref<AccountsData | null>(null)
+// 桌面凭证账号（本地代理账号卡的数据源）。默认 web 链路下为空数组，
+// 卡片整体隐藏——空表 + 说明文字挂半宽是白占地方
+const localAccounts = computed(() => accounts.value?.accounts ?? [])
 const stats = ref<StatsSummary | null>(null)
 const daily = ref<DailyRow[]>([])
 const dash = ref<DashData | null>(null)
@@ -2054,6 +2068,14 @@ const dashExpiringRows = computed(() => {
   const rows = dash.value?.expiring_points_rows || []
   return rows.map((r) => ({ ...r, key: `${r.accountId}-${r.date}` }))
 })
+
+// 收纳（实测：余额几乎全部临期时这张表有 30 行，把请求趋势/上游状态挤到
+// 一屏之外）。默认只露最先到期的 8 行，其余「展开全部」——数据不少给，
+// 只是别让次要信息占满首屏。
+const DASH_EXPIRING_PREVIEW = 8
+const expiringExpanded = ref(false)
+const dashExpiringShown = computed(() =>
+  expiringExpanded.value ? dashExpiringRows.value : dashExpiringRows.value.slice(0, DASH_EXPIRING_PREVIEW))
 
 // 上游的来源标识转中文。保留原标识在 title 里——排查时要知道它对应哪个
 // 接口字段，而界面上给中文是为了可读。

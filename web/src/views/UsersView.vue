@@ -354,8 +354,12 @@ const auditColumns = [
 ]
 
 function auditTagColor(action: string) {
+  // 失败/拒绝必须最先判：login_failed 含 login，按「登录=绿」走就变成
+  // 「失败动作满屏绿灯」（实测审计页 5 条 login_failed 全是绿色）。
+  // login 只做全等匹配，不再用前缀正则。
+  if (/failed|error|denied/i.test(action)) return 'red'
   if (/delete|revoke|disable/i.test(action)) return 'red'
-  if (/create|save|enable|login/i.test(action)) return 'green'
+  if (action === 'login' || /create|save|enable/i.test(action)) return 'green'
   return 'blue'
 }
 

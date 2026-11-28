@@ -12,6 +12,7 @@ const WebAccounts = () => import('@/views/WebAccountsView.vue')
 const Usage = () => import('@/views/UsageView.vue')
 const ReqLogs = () => import('@/views/ReqLogsView.vue')
 const ChatLab = () => import('@/views/ChatLabView.vue')
+const Media = () => import('@/views/MediaView.vue')
 const BalanceTrend = () => import('@/views/BalanceTrendView.vue')
 const AgentSetup = () => import('@/views/AgentSetupView.vue')
 const Users = () => import('@/views/UsersView.vue')
@@ -40,7 +41,10 @@ const router = createRouter({
         { path: 'web-accounts', component: WebAccounts, meta: { title: '账号管理', key: 'web-accounts' } },
         { path: 'usage', component: Usage, meta: { title: '用量统计', key: 'usage' } },
         { path: 'reqlogs', component: ReqLogs, meta: { title: '请求日志', key: 'reqlogs' } },
-        { path: 'chatlab', component: ChatLab, meta: { title: '聊天测试台', key: 'chatlab' } },
+        { path: 'chatlab', component: ChatLab, meta: { title: '聊天测试台', key: 'chatlab', adminOnly: true } },
+        // 媒体与搜索：生图/TTS/视频（搭子）+ 联网搜索/图搜（千问）。通道无关的
+        // 工具页（与 chatlab 同定位：走管理端会话、消耗真实额度），admin 专属
+        { path: 'media', component: Media, meta: { title: '媒体与搜索', key: 'media', adminOnly: true } },
         // 余额趋势：余额流水的 30 分钟采样折线（批次十九）。全局视图（账本覆盖
         // 网页账号与各通道池账号），viewer 可看
         { path: 'balance-trend', component: BalanceTrend, meta: { title: '余额趋势', key: 'balance-trend' } },

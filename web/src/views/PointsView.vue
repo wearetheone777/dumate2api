@@ -46,7 +46,13 @@
         <a-row :gutter="[16, 16]">
           <a-col :span="8">
             <a-card :bordered="false" class="h-full">
-              <a-statistic title="剩余额度合计" :value="twTotals.remain ?? '—'" />
+              <!-- 浮点累加会把 5392.629999999999 原样画出来（实测截图露过）：
+                   与 WorkBuddy 卡同款，非整数时按 2 位小数显示 -->
+              <a-statistic
+                title="剩余额度合计"
+                :value="twTotals.remain ?? '—'"
+                :precision="twTotals.remain != null && !Number.isInteger(twTotals.remain) ? 2 : undefined"
+              />
               <div class="text-xs text-slate-500 mt-2">
                 <template v-if="isIntlRegion()">国际版订阅制按请求数计，无积分口径</template>
                 <template v-else-if="twTotals.limit">
@@ -794,6 +800,62 @@
         </a-col>
       </a-row>
 
+      <!-- 6004 模型额度窗口（批次十）：后端 /windows + /windows/run 一直在，
+           界面此前没有任何入口——「网关有的功能管理端没显示」。窗口 = 上游
+           6004 model_cap 报的重置墙钟，探针到点发最小请求钉住窗口起点。 -->
+      <a-card :bordered="false" class="mb-4">
+        <template #title>
+          <span class="section-title">模型额度窗口</span>
+          <a-button size="small" class="ml-2" :loading="wbWindowsLoading" @click="loadWbWindows">刷新</a-button>
+          <a-button
+            size="small" class="ml-2" type="primary" ghost
+            :loading="wbProbeRunning"
+            :disabled="!wbWindows || !wbWindows.windows.some((w) => w.due)"
+            @click="runWbWindowProbe"
+          >探到点窗口</a-button>
+        </template>
+        <template #extra>
+          <span class="text-xs text-slate-400">
+            {{ wbWindows?.enabled ? '探针已启用' : '探针已关闭（DUMATE_WORKBUDDY_WINDOW_PROBE=0）' }}
+          </span>
+        </template>
+        <div v-if="!wbWindows" class="text-xs text-slate-400">尚未读取</div>
+        <div v-else-if="!wbWindows.windows.length" class="text-xs text-slate-400">
+          没有已登记的窗口——只有撞过 6004 model_cap 的 账号+模型 组合才会登记，空表是正常态不是故障
+        </div>
+        <div v-else class="text-xs space-y-2">
+          <div class="flex flex-wrap gap-x-6 gap-y-1">
+            <span>窗口 <span class="num">{{ wbWindows.windows.length }}</span></span>
+            <span>已到点 <span class="num text-orange-700">{{ wbWindows.windows.filter((w) => w.due).length }}</span></span>
+            <span v-if="wbWindows.next_due_in_ms != null">
+              下一个到点 <span class="num">{{ Math.ceil(wbWindows.next_due_in_ms / 60000) }}</span> 分钟后
+            </span>
+          </div>
+          <a-table
+            size="small"
+            :columns="wbWindowColumns"
+            :data-source="wbWindows.windows"
+            :pagination="false"
+            row-key="rowKey"
+          >
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'resetAt'">
+                <span class="num">{{ new Date(record.resetAt).toLocaleString('zh-CN', { hour12: false }) }}</span>
+                <a-tag v-if="record.due" color="orange" class="ml-1">已到点</a-tag>
+                <span v-else class="text-slate-400 ml-1 num">{{ Math.ceil(record.in_ms / 60000) }} 分钟后</span>
+              </template>
+              <template v-else-if="column.key === 'detail'">
+                <span class="text-slate-400" :title="record.detail">{{ record.detail || '—' }}</span>
+              </template>
+            </template>
+          </a-table>
+          <div class="text-slate-400">
+            「探到点窗口」会对已到点的窗口各发一次<b>真实计费</b>的最小请求（auxiliary），把新窗口的起点钉住；
+            未到点的窗口后端会拒绝提前探。
+          </div>
+          <div v-if="wbProbeNote" class="text-slate-500">{{ wbProbeNote }}</div>
+        </div>
+      </a-card>
       <!-- 官方逐请求用量账本（P1-6）：R2 两本账的官方那本——含官方客户端直连的
            消耗（reqlog 看不到的一半）。与下面的套餐包台账并列，不是相加关系。
            credit 缺失/0 = 「这条记录没带」= 不知道，不是免费。 -->
@@ -1329,9 +1391,12 @@
            「哪天做过什么」是这张表要回答的，次数在下面明细里能数。 -->
       <a-alert v-if="opError" type="error" show-icon :message="opError" class="mb-2" />
       <a-spin v-else-if="!ops" size="small" />
+      <!-- 空态只出一个：按天聚合与明细是同一份数据的两个视图，整段没有记录时
+           两个空态（「还没有操作记录」+ 表格自带的「暂无数据」）会叠着渲染，
+           看起来像出了两次故障。两张表一起进 v-else，空时整段只留一个空态 -->
       <a-empty v-else-if="!ops.daily?.length" description="还没有操作记录" />
+      <template v-else>
       <a-table
-        v-else
         size="small"
         :pagination="false"
         :data-source="ops.daily"
@@ -1419,6 +1484,7 @@
           </template>
         </template>
       </a-table>
+      </template>
     </a-card>
     </template>
 
@@ -1451,7 +1517,7 @@ import type { QwCredits, QwCreditRecord } from '@/api/qwenwork'
 import { qoderApi } from '@/api/qoder'
 import type { QoderCreditRow, QoderCreditRecord } from '@/api/qoder'
 import { workbuddyApi } from '@/api/workbuddy'
-import type { WorkBuddyCreditRow, WorkBuddyBusy, WorkBuddyGrowth, WorkBuddyUsageOfficial } from '@/api/workbuddy'
+import type { WorkBuddyCreditRow, WorkBuddyBusy, WorkBuddyGrowth, WorkBuddyUsageOfficial, WorkBuddyWindowsResp } from '@/api/workbuddy'
 import type { PointsData, PointsPackage, AllPointsData, AccountPoints } from '@/api/points'
 import type { RecordsData } from '@/api/records'
 import { SERIES, INK, TOOLTIP_BASE, axisStyle, compactNum, exactNum, barSeries } from '@/utils/chartTheme'
@@ -1484,14 +1550,16 @@ const twStatus = ref<TraeworkStatus | null>(null)
 const twRows = ref<TraeworkCreditRow[]>([])
 
 const twColumns = [
-  { title: '账号', key: 'name', width: '18%' },
-  { title: '剩余额度', key: 'remain', width: '13%' },
-  { title: '额度上限', key: 'limit', width: '13%' },
-  { title: '已消耗', key: 'consumed', width: '13%' },
-  { title: '签到可得', key: 'checkinCredits', width: '13%' },
-  { title: '今日签到', key: 'checkin', width: '12%' },
-  { title: '上次签到', key: 'last', width: '16%' },
-  { title: '错误', key: 'err' },
+  { title: '账号', key: 'name', width: '16%' },
+  { title: '剩余额度', key: 'remain', width: '12%' },
+  { title: '额度上限', key: 'limit', width: '12%' },
+  { title: '已消耗', key: 'consumed', width: '12%' },
+  { title: '签到可得', key: 'checkinCredits', width: '12%' },
+  { title: '今日签到', key: 'checkin', width: '10%' },
+  { title: '上次签到', key: 'last', width: '14%' },
+  // 错误列必须有宽度：其余列占满后它被挤到 2%，长文案一字一行竖排、
+  // 行高被撑到两百像素（国际版「没有签到接口」的提示整柱竖排，实测截图）
+  { title: '错误', key: 'err', width: '12%' },
 ]
 
 const twRecordColumns = [
@@ -1826,6 +1894,19 @@ const wbGrowth = ref<WorkBuddyGrowth | null>(null)
 const wbGrowthLoading = ref(false)
 const wbBusy = ref<WorkBuddyBusy | null>(null)
 const wbBusyLoading = ref(false)
+// 6004 模型额度窗口（批次十）：读 /windows、探 /windows/run（真实计费按钮）
+const wbWindows = ref<WorkBuddyWindowsResp | null>(null)
+const wbWindowsLoading = ref(false)
+const wbProbeRunning = ref(false)
+const wbProbeNote = ref('')
+const wbWindowColumns = [
+  { title: '账号', key: 'accountId', width: 70 },
+  { title: '区域', dataIndex: 'region', width: 70 },
+  { title: '模型', dataIndex: 'model' },
+  { title: '尝试次数', dataIndex: 'attempts', width: 90 },
+  { title: '重置时刻', key: 'resetAt', width: 230 },
+  { title: '登记详情', key: 'detail' },
+]
 // 官方逐请求用量账本（P1-6）：与网关侧账本并列的官方那本（含客户端直连消耗）
 const wbUsageOfficial = ref<WorkBuddyUsageOfficial | null>(null)
 const wbUsageOfficialLoading = ref(false)
@@ -1882,6 +1963,42 @@ async function loadWbBusy() {
     }
   } finally {
     wbBusyLoading.value = false
+  }
+}
+
+async function loadWbWindows() {
+  wbWindowsLoading.value = true
+  try {
+    const { data } = await workbuddyApi.windows()
+    wbWindows.value = data
+  } catch (e: any) {
+    wbWindows.value = {
+      ok: false, enabled: false, next_due_in_ms: null, windows: [],
+      error: e?.response?.data?.error || e?.message || '读取失败',
+    }
+  } finally {
+    wbWindowsLoading.value = false
+  }
+}
+
+async function runWbWindowProbe() {
+  wbProbeRunning.value = true
+  wbProbeNote.value = ''
+  try {
+    const { data } = await workbuddyApi.runWindowsProbe()
+    if (!data.ok) {
+      wbProbeNote.value = data.error || '探针失败'
+      return
+    }
+    wbProbeNote.value = data.sent
+      ? `已探 ${data.sent} 个窗口${data.not_due ? `（另有 ${data.not_due} 个未到点跳过）` : ''}`
+      : (data.note || '没有到点的窗口')
+    // 探完重读窗口表：resetAt 已被探针更新
+    await loadWbWindows()
+  } catch (e: any) {
+    wbProbeNote.value = e?.response?.data?.error || e?.message || '探针失败'
+  } finally {
+    wbProbeRunning.value = false
   }
 }
 const wbNeedRefresh = computed(() =>
@@ -2033,7 +2150,16 @@ const accountOptions = computed(() => {
   for (const a of allPoints.value?.accounts ?? []) {
     opts.push({ key: String(a.id), label: a.name, ok: !!a.ok })
   }
-  opts.push({ key: 'local', label: data.value?.account_name || '本地后端', ok: !!data.value })
+  // 「local」是网关主链路的视图（桌面凭证，失效时回落网页凭证）。它不是
+  // 网页池里的第 N 个账号——不加前缀时三个签会出现两个「我谁敌」，
+  // 读成重复账号（实测截图混淆）。
+  // 网页凭证链路（via === 'web'，默认）下主链路**就是**那个网页账号——
+  // account_id 已指回它，再列一个「主链路 · 同名」chip 是纯粹的重复项，
+  // 且选中态亮青底让整排更乱（2026-11-29 截图核对）。只有桌面链路才值得单列。
+  const via = data.value?.via
+  if (via !== 'web' && data.value) {
+    opts.push({ key: 'local', label: `主链路 · ${data.value?.account_name || '本地后端'}`, ok: !!data.value })
+  }
   return opts
 })
 
@@ -2244,7 +2370,10 @@ onMounted(() => {
   if (isTw.value) loadTw()
   else if (isQw.value) loadQw()
   else if (isQd.value) loadQd()
-  else if (isWb.value) loadWb()
+  else if (isWb.value) {
+    loadWb()
+    loadWbWindows() // 窗口表是本地 JSON 读数（不打上游），进页自动带出
+  }
   else {
     load()
     loadOps()
@@ -2262,7 +2391,10 @@ watch(() => channelStore.current, () => {
   if (isTw.value) loadTw()
   else if (isQw.value) loadQw()
   else if (isQd.value) loadQd()
-  else if (isWb.value) loadWb()
+  else if (isWb.value) {
+    loadWb()
+    loadWbWindows()
+  }
   else {
     load()
     loadOps()
@@ -2321,6 +2453,14 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+/* 选中态文字对比度：深色主题下 solid 选中是亮青底，继承的文字色也是
+   青系（实测截图上看不清），钉死成深色文字压在青底上——主色底配深字
+   与侧栏选中态同一套语言 */
+:deep(.acct-btn.ant-radio-button-wrapper-checked) {
+  color: #06232c !important;
+  font-weight: 600;
 }
 
 /* 当前账号大标题：青色信号条 + 极淡渐变，与侧栏选中态同一套语言 */

@@ -30,8 +30,9 @@
 
     <template v-else>
     <!-- 今日补签（2026-11-16 P1-8）：只对 TRAE 显示。回答的是「今天还差谁」，
-         而不是「现在给所有人签一次」——后者正是它要修掉的毛病。 -->
-    <div v-if="channel === 'traework'" class="mb-4 rounded-md border border-slate-700/60 p-3">
+         而不是「现在给所有人签一次」——后者正是它要修掉的毛病。
+         国际版没有签到接口，补签在国际视图没有意义，整块隐藏 -->
+    <div v-if="channel === 'traework' && !isIntl" class="mb-4 rounded-md border border-slate-700/60 p-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="text-xs text-slate-400">
           今日补签
@@ -87,8 +88,17 @@
             <!-- WorkBuddy 国际版没有签到接口：账号要出现（用户想看「这个号」），
                  但不能让人以为「它一直没签」——标签说清是上游不支持 -->
             <a-tag v-if="a.unsupportedCheckin" color="default">不支持签到</a-tag>
-            <a-tag v-else-if="isCurrentMonth" :color="a.checkedToday ? 'green' : 'orange'">
-              {{ a.checkedToday ? '今日已签' : '今日未签' }}
+            <!-- TRAE / Qoder / WorkBuddy 上游不提供签到历史，这里只能看本地账本：
+                 账本没有今天的记录 ≠「今天没签」（手动签到、账本功能上线前的
+                 签到都不会留下记录）——断言「今日未签」会与额度卡上来自上游的
+                 「今日已签」当页打架（实测三通道同时出现）。所以非搭子通道的
+                 无记录态用中性文案；搭子的账本有上游当月回填，可以照常断言 -->
+            <a-tag
+              v-else-if="isCurrentMonth"
+              :color="a.checkedToday ? 'green' : (channel === 'dumate' ? 'orange' : 'default')"
+              :title="!a.checkedToday && channel !== 'dumate' ? '本地账本没有今天的记录；是否真的签过以额度页的实时状态为准' : undefined"
+            >
+              {{ a.checkedToday ? '今日已签' : (channel === 'dumate' ? '今日未签' : '本地无记录') }}
             </a-tag>
             <span class="text-xs text-slate-500">本月 {{ a.daysInMonth }} 天</span>
           </div>
@@ -133,6 +143,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import client from '@/api/client'
 import { channelStore, isQwenwork } from '@/stores/channel'
+import { regionStore } from '@/stores/region'
 import type { CheckinAccount, CheckinDetailData } from '@/api/checkin'
 import { traeworkApi } from '@/api/traework'
 
@@ -189,6 +200,15 @@ async function runMakeup() {
 // 千问办公没有签到体系；组件本来就被 v-if 挡掉，这里再兜一层，
 // 避免将来有人复用时打出无意义的请求。
 const channel = computed(() => (channelStore.current === 'qwenwork' ? 'dumate' : channelStore.current))
+// TRAE / Qoder / WorkBuddy 有国内、国际两套账号：详情随区域取，
+// 不传会把另一个区域的账号日历混进当前视图（实测 TRAE 国际版混排 5 个账号）
+const isIntl = computed(() => regionStore.current === 'intl')
+const regionForChannel = computed(() => {
+  const c = channel.value
+  if (c === 'traework' || c === 'workbuddy') return regionStore.current
+  if (c === 'qoder') return regionStore.current === 'intl' ? 'global' : 'cn'
+  return undefined
+})
 const accounts = computed(() => data.value?.accounts ?? [])
 const months = computed(() => data.value?.months ?? [])
 const multiAccount = computed(() => accounts.value.length > 1)
@@ -266,7 +286,7 @@ async function load() {
   error.value = ''
   try {
     const { data: d } = await client.get<CheckinDetailData>('/checkin/detail', {
-      params: { channel: channel.value, year: year.value, month: month.value },
+      params: { channel: channel.value, year: year.value, month: month.value, region: regionForChannel.value },
     })
     data.value = d
   } catch (e: any) {
@@ -280,6 +300,8 @@ async function load() {
 }
 
 watch(() => channelStore.current, () => { load() })
+// 区域切换（顶栏国内版/国际版）：TRAE / Qoder / WorkBuddy 的账号集合按区域变
+watch(() => regionStore.current, () => { load() })
 onMounted(load)
 </script>
 

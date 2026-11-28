@@ -71,7 +71,7 @@
         <span class="text-xs text-slate-400">每个账号可挂多条规则；「配置」是整体替换</span>
       </template>
       <a-table
-        :data-source="accounts"
+        :data-source="regionAccounts"
         :columns="accCols"
         :loading="loading"
         row-key="id"
@@ -182,7 +182,7 @@
       </div>
       <div class="max-h-72 overflow-auto">
         <a-checkbox-group v-model:value="applyIds" style="display: flex; flex-direction: column; gap: 6px">
-          <a-checkbox v-for="a in accounts" :key="a.id" :value="a.id">
+          <a-checkbox v-for="a in regionAccounts" :key="a.id" :value="a.id">
             {{ a.nickname || a.uid || `账号 ${a.id}` }}
             <a-tag :color="a.region === 'global' ? 'purple' : 'blue'" style="margin-left: 4px">
               {{ a.region === 'global' ? '国际' : '国内' }}
@@ -203,10 +203,11 @@
 // 模型规则页（批次十三）：规则 CRUD + 账号挂载 + 单规则批量应用。
 // 后端在 /api/admin/workbuddy/model-rules（批次十二），mtime 热读、零重启生效。
 // 本页只对 workbuddy 通道 + admin 可见（路由 meta.adminOnly + 菜单条件同 TRAE 运行策略）。
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { isAdmin } from '@/stores/auth'
+import { regionStore } from '@/stores/region'
 import { workbuddyApi, type WorkBuddyAccount, type WorkBuddyModelRule } from '@/api/workbuddy'
 import { type WorkBuddyModel } from '@/api/workbuddy'
 
@@ -218,6 +219,12 @@ const rules = ref<WorkBuddyModelRule[]>([])
 const counts = ref<Record<string, number>>({})
 const assignments = ref<Record<string, string[]>>({})
 const accounts = ref<WorkBuddyAccount[]>([])
+// 账号挂载随区域视图收窄：国际版视图不该列出国内账号（规则挂错区域的号
+// 是「配了一条永远不会命中的规则」，与签到详情泄漏同类问题）。全量仍留在
+// accounts，规则命中判断在后端按账号自身 region 走，不受此视图影响。
+const isIntlView = computed(() => regionStore.current === 'intl')
+const regionAccounts = computed(() =>
+  accounts.value.filter((a) => (String(a.region || '') === 'global') === isIntlView.value))
 const catalog = ref<WorkBuddyModel[]>([])
 
 // 目录选项：cn + global 两份目录合并去重（裸名两域命中，是默认推荐形态）
@@ -412,6 +419,8 @@ async function saveApply(assigned: boolean) {
   }
 }
 
+// 区域切换（顶栏）：账号挂载列表按当前区域收窄，不重拉会残留另一区域的账号
+watch(() => regionStore.current, () => { loadAll() })
 onMounted(loadAll)
 </script>
 

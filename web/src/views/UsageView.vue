@@ -70,7 +70,13 @@
                   : isWb
                     ? (wbTotals.remain ?? '—')
                     : (data?.cards.today.consumed_points ?? '—')"
-              :precision="isQw || isTw || isWb || data?.cards.today.consumed_points == null ? undefined : 2"
+              :precision="isTw
+                ? (twTotals.remain != null && !Number.isInteger(twTotals.remain) ? 2 : undefined)
+                : isQw
+                  ? undefined
+                  : isWb
+                    ? (wbTotals.remain != null && !Number.isInteger(wbTotals.remain) ? 2 : undefined)
+                    : (data?.cards.today.consumed_points == null ? undefined : 2)"
               :value-style="isQw || isTw || isWb ? 'color:var(--lab-primary)' : undefined"
             />
             <div class="text-xs text-slate-500 mt-2">
@@ -144,7 +150,17 @@
       </template>
       <a-spin v-if="loading && !agg" size="small" />
       <template v-else-if="agg?.totals">
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <!-- 全部样本挤在同一桶时（低流量窗口常态），p50/p90/p95 三个 tile
+             全等（≈250ms ×3），读起来像显示坏了。收成一行说明——数据信息
+             一点不少（桶区间 + 样本数），只是不再重复三遍 -->
+        <template v-if="ttfbSameBucket">
+          <div class="text-sm mb-1">
+            首字 p50 / p90 / p95 全部落在
+            <b class="num">{{ ttfbRange(agg.totals.ttfb_p50) }}</b>
+            桶（样本 <span class="num">{{ fmt(agg.totals.ttfb_samples || 0) }}</span>）
+          </div>
+        </template>
+        <div v-else class="grid grid-cols-2 md:grid-cols-4 gap-3">
           <div>
             <div class="block-label">首字 p50</div>
             <div class="num text-lg">{{ ttfbText(agg.totals.ttfb_p50) }}</div>
@@ -160,6 +176,8 @@
             <div class="num text-lg">{{ ttfbText(agg.totals.ttfb_p95) }}</div>
             <div class="text-xs text-slate-400">{{ ttfbRange(agg.totals.ttfb_p95) }}</div>
           </div>
+        </div>
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3">
           <div>
             <div class="block-label">首字均值 / 最慢</div>
             <div class="num text-lg">{{ ttfbText(agg.totals.ttfb_avg_ms) }}</div>
@@ -585,7 +603,7 @@
          池子里，挂一张空表出来只会让人以为「这条通道没消耗」 -->
     <a-card v-if="!isQw && !isTw && !isWb" title="按账号积分消耗" :bordered="false" class="mt-4">
       <div class="text-xs text-slate-500 mb-2">
-        来自上游计费记录（近 {{ data?.days ?? days }} 天）——本地日志算不出扣费，单价在上游。
+        来自上游计费记录（{{ (data?.days ?? days) === 1 ? '今天' : `近 ${data?.days ?? days} 天` }}）——本地日志算不出扣费，单价在上游。
         <!-- 批次二十：命中预热缓存时必须标时间——缓存与实时混着看却不标，
              读的人无从判断数字新旧（keepalive 空闲时段与页面加载后台预热） -->
         <template v-if="data?.points_cache?.cached">
@@ -775,6 +793,13 @@ function ttfbRange(p?: TtfbPoint | null) {
   if (!p) return ''
   return p.hi == null ? `${fmtMs(p.lo)} 以上` : `${fmtMs(p.lo)}–${fmtMs(p.hi)}`
 }
+/** 三个分位数是否落在同一桶（低流量窗口常态，三 tile 全等无信息量） */
+const ttfbSameBucket = computed(() => {
+  const t = agg.value?.totals
+  if (!t?.ttfb_p50 || !t?.ttfb_p90 || !t?.ttfb_p95) return false
+  const same = (a: TtfbPoint, b: TtfbPoint) => a.lo === b.lo && a.hi === b.hi
+  return same(t.ttfb_p50, t.ttfb_p90) && same(t.ttfb_p90, t.ttfb_p95)
+})
 /** 首字 > 3s 的占比：分母是**有首字样本**的请求，不是全部请求 */
 function slowShare(t?: AggTotals | null) {
   const n = Number(t?.ttfb_samples || 0)
@@ -894,6 +919,10 @@ function fmtMs(ms?: number | null) {
 const hasUntagged = computed(() => (data.value?.by_channel || []).some((c) => c.id === 'untagged'))
 
 const dayOptions = [
+  // 今天 = days=1（最近 24 小时滚动窗口，与请求日志页「近 24 小时」同口径；
+  // 后端 clampInt 下限本来就是 1，无需后端改动）
+  { label: '今天', value: 1 },
+  { label: '近 3 天', value: 3 },
   { label: '近 7 天', value: 7 },
   { label: '近 30 天', value: 30 },
   { label: '近 90 天', value: 90 },

@@ -6,17 +6,17 @@
           size="small"
           class="ghost-btn"
           :loading="loading"
-          :disabled="!enabledCount"
+          :disabled="readonly || !enabledCount"
           @click="checkinAll"
         >
           一键签到
         </a-button>
-        <a-button size="small" class="ghost-btn" :loading="phoneLoading" @click="refreshPhone">
+        <a-button v-if="!readonly" size="small" class="ghost-btn" :loading="phoneLoading" @click="refreshPhone">
           补手机号
         </a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
-        <AccountTransferCard @imported="load" />
-        <a-button type="primary" size="small" @click="openLogin">添加账号</a-button>
+        <AccountTransferCard v-if="!readonly" @imported="load" />
+        <a-button v-if="!readonly" type="primary" size="small" @click="openLogin">添加账号</a-button>
       </template>
     </PageHeader>
 
@@ -69,10 +69,10 @@
              单条失败不影响其余。「恢复」默认保留上游冷却，force 才清。 -->
         <a-space v-if="selectedIds.length" size="6">
           <span class="text-xs text-slate-400">已选 {{ selectedIds.length }} 个</span>
-          <a-button size="small" :loading="batchBusy" @click="runBatch('checkin')">批量签到</a-button>
+          <a-button v-if="!readonly" size="small" :loading="batchBusy" @click="runBatch('checkin')">批量签到</a-button>
           <a-button size="small" :loading="batchBusy" @click="runBatch('probe')">探活</a-button>
-          <a-button size="small" :loading="batchBusy" @click="runBatch('pause')">暂停</a-button>
-          <a-button size="small" :loading="batchBusy" @click="runBatch('resume')">恢复</a-button>
+          <a-button v-if="!readonly" size="small" :loading="batchBusy" @click="runBatch('pause')">暂停</a-button>
+          <a-button v-if="!readonly" size="small" :loading="batchBusy" @click="runBatch('resume')">恢复</a-button>
           <a-button size="small" :loading="batchBusy" @click="runBatch('export')">导出</a-button>
           <a-button size="small" type="link" @click="selectedIds = []">取消选择</a-button>
         </a-space>
@@ -125,7 +125,7 @@
                   <a-switch
                     size="small"
                     :checked="a.enabled"
-                    :disabled="busy[a.id]"
+                    :disabled="readonly || busy[a.id]"
                     @change="(v: boolean) => toggle(a, v)"
                   />
                 </label>
@@ -134,7 +134,7 @@
                   <a-switch
                     size="small"
                     :checked="a.modelEnabled !== false"
-                    :disabled="busy[a.id]"
+                    :disabled="readonly || busy[a.id]"
                     @change="(v: boolean) => toggleModel(a, v)"
                   />
                 </label>
@@ -202,11 +202,11 @@
             </div>
 
             <div class="mt-3 flex flex-wrap gap-1">
-              <a-button size="small" :loading="busy[a.id]" @click="checkin(a)">签到</a-button>
+              <a-button v-if="!readonly" size="small" :loading="busy[a.id]" @click="checkin(a)">签到</a-button>
               <!-- 人工恢复（P0-3）：冷却/熔断/凭证拒绝的号，这条是唯一出口。
                    与上面的「恢复」批量按钮不同——它总是清，不保留上游冷却 -->
-              <a-button size="small" :loading="busy[a.id]" @click="recover(a)">恢复</a-button>
-              <a-popconfirm title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
+              <a-button v-if="!readonly" size="small" :loading="busy[a.id]" @click="recover(a)">恢复</a-button>
+              <a-popconfirm v-if="!readonly" title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
                 <a-button size="small" danger>删除</a-button>
               </a-popconfirm>
             </div>
@@ -352,6 +352,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import { channelStore, isTraework } from '@/stores/channel'
 import { regionStore, regionParam, isIntlRegion } from '@/stores/region'
+import { isAdmin } from '@/stores/auth'
 import { traeworkApi } from '@/api/traework'
 import type { TraeworkAccount, TraeworkCreditRow, TraeworkIntlPlan, TraeworkStatus } from '@/api/traework'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
@@ -360,6 +361,9 @@ import { useExpiring } from '@/utils/expiringBadge'
 
 // message 走 App.useApp() 的实例（App.vue 已包 <a-app>），静态 import 拿不到上下文
 const { message } = App.useApp()
+
+// viewer 只读：写按钮藏/禁（服务端本就 403）
+const readonly = computed(() => !isAdmin.value)
 
 const status = ref<TraeworkStatus | null>(null)
 const credits = ref<{ count: number; rows: TraeworkCreditRow[] } | null>(null)

@@ -1,11 +1,12 @@
 <template>
   <div class="page">
+    <!-- TRAE/Qoder/WorkBuddy 三通道的登录态组件自带 PageHeader（副标题按通道
+         状态切换、右侧挂刷新按钮），这里的外层页头只在千问与搭子分支出现——
+         不然一页两个「登录态」标题（截图核对过的显示混乱） -->
     <PageHeader
+      v-if="isQw || !(isTw || isQd || isWb)"
       title="登录态"
-      :sub="isTw ? 'TRAE Work 登录态（凭证自持）'
-        : isQd ? 'Qoder 登录态（凭证自持，无需客户端）'
-        : isQw ? '千问办公账号池（自持凭证）'
-        : isWb ? 'WorkBuddy 登录态（凭证自持，双区域）' : '客户端当前状态（只读）'"
+      :sub="isQw ? '千问办公账号池（自持凭证）' : '客户端当前状态（只读）'"
     />
 
     <!-- ============ TRAE Work：凭证自持，可自动续期（与千问的只读相反） ============ -->

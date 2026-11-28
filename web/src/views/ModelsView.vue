@@ -22,7 +22,7 @@
       </template>
       <template #extra>
         <!-- 区域切换在顶栏（国内版/国际版）：本页只显示当前区域的模型表 -->
-        <a-button size="small" class="ghost-btn mr-2" :loading="twBillingChecking" @click="runTwBillingCheck">
+        <a-button v-if="!readonly" size="small" class="ghost-btn mr-2" :loading="twBillingChecking" @click="runTwBillingCheck">
           计费自检
         </a-button>
         <!-- 排查「为什么某个名字调不通」时才看上游全量（subagent / 占位条目）；
@@ -152,7 +152,9 @@
                 <span class="qw-pool-label">剩余额度合计</span>
               </div>
               <div class="qw-pool-value num">
-                {{ twTotals.remain == null ? '—' : twTotals.remain.toLocaleString('zh-CN') }}
+                <!-- 浮点累加可能出 5392.629999999999（PointsView 同款问题）：
+                     非整数时按 2 位小数 -->
+                {{ twTotals.remain == null ? '—' : (Number.isInteger(twTotals.remain) ? twTotals.remain.toLocaleString('zh-CN') : twTotals.remain.toFixed(2)) }}
                 <span v-if="twTotals.limit" class="qw-pool-cap">/ {{ twTotals.limit.toLocaleString('zh-CN') }}</span>
               </div>
               <div class="qw-pool-sub">
@@ -185,11 +187,11 @@
       </template>
       <template #extra>
         <a-tooltip title="只测免费模型 minimax3.1flash，不消耗积分">
-          <a-button size="small" class="ghost-btn mr-2" :loading="qwTesting" @click="testQwModels()">
+          <a-button v-if="!readonly" size="small" class="ghost-btn mr-2" :loading="qwTesting" @click="testQwModels()">
             {{ qwTesting ? '测试中…' : '测免费模型' }}
           </a-button>
         </a-tooltip>
-        <a-button size="small" class="ghost-btn mr-2" :loading="qwBillingChecking" @click="runQwBillingCheck">
+        <a-button v-if="!readonly" size="small" class="ghost-btn mr-2" :loading="qwBillingChecking" @click="runQwBillingCheck">
           计费自检
         </a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
@@ -461,11 +463,11 @@
       </template>
       <template #extra>
         <!-- 区域切换在顶栏（国内版/国际版）：本页只显示当前区域的模型表 -->
-        <a-button size="small" class="ghost-btn mr-2" :loading="billingChecking" @click="runBillingCheck">计费自检</a-button>
+        <a-button v-if="!readonly" size="small" class="ghost-btn mr-2" :loading="billingChecking" @click="runBillingCheck">计费自检</a-button>
         <!-- 输出上限探测（P2-20）：模型表声称的上限普遍虚高（实测 16 个模型
              8 个被静默钳制，最狠声称 1M 实际 32K）。这是**显式运维动作**，
              一次要跑 4 档长输出——不在页面加载时自动跑。 -->
-        <a-button size="small" class="ghost-btn mr-2" :loading="probeRunning" @click="runOutputProbe">输出上限探测</a-button>
+        <a-button v-if="!readonly" size="small" class="ghost-btn mr-2" :loading="probeRunning" @click="runOutputProbe">输出上限探测</a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="loadQd(true)">刷新</a-button>
       </template>
 
@@ -775,7 +777,7 @@
         <a-tag class="ml-2" color="blue">只读</a-tag>
       </template>
       <template #extra>
-        <a-button size="small" class="ghost-btn mr-2" :loading="dmBillingChecking" @click="runDmBillingCheck">
+        <a-button v-if="!readonly" size="small" class="ghost-btn mr-2" :loading="dmBillingChecking" @click="runDmBillingCheck">
           计费自检
         </a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
@@ -907,7 +909,7 @@
       </template>
     </a-card>
 
-    <a-card :bordered="false">
+    <a-card v-if="!readonly" :bordered="false">
       <div class="card-head-row">
         <div>
           <span class="section-title">模型映射</span>
@@ -1135,6 +1137,11 @@ import type { SystemStatus } from '@/api/system'
 import type { PointsData } from '@/api/points'
 import { modelInfoApi, type ModelInfoRow } from '@/api/modelinfo'
 import ModelInfoTable from '@/components/ModelInfoTable.vue'
+import { isAdmin } from '@/stores/auth'
+
+// viewer 只读：计费自检 / 输出上限探测 / 测免费模型都是 POST 且真实消耗积分，
+// 映射编辑整个是运维配置——对 viewer 一律不给入口（服务端本就 403）
+const readonly = computed(() => !isAdmin.value)
 
 interface Row {
   name: string

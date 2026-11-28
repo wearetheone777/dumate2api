@@ -99,6 +99,30 @@ export interface WorkBuddyDashAccount {
  *      繁忙模型」，那是撒谎——实际仍会打过去。
  *   3. `crowded` 只含 congested / unavailable 两档。`busy` 是偏忙，不是拥挤。
  */
+/** 6004 模型额度窗口（批次十 windowprobe）：登记在 model_cap 分支，探针到点钉窗口起点 */
+export interface WorkBuddyWindowsResp {
+  ok: boolean
+  /** 探针开关（DUMATE_WORKBUDDY_WINDOW_PROBE），关闭时窗口表只会缩小不会更新 */
+  enabled: boolean
+  next_due_in_ms: number | null
+  windows: WorkBuddyWindow[]
+  error?: string
+}
+
+export interface WorkBuddyWindow {
+  accountId: number
+  region: string
+  model: string
+  resetAt: number
+  attempts: number
+  detail: string
+  registeredAt: number
+  /** 路由层派生：resetAt <= now */
+  due: boolean
+  /** 距到点毫秒数（>=0） */
+  in_ms: number
+}
+
 export interface WorkBuddyBusy {
   ok: boolean
   region: 'cn' | 'global'
@@ -500,6 +524,40 @@ export const workbuddyApi = {
     const qs = q.length ? '?' + q.join('&') : ''
     return client.get<WorkBuddyBusy>(`/workbuddy/busy${qs}`)
   },
+  /** 6004 模型额度窗口表（批次十）：登记侧在 model_cap 分支，探针到点钉窗口起点 */
+  windows: () =>
+    client.get<{
+      ok: boolean
+      enabled: boolean
+      next_due_in_ms: number | null
+      windows: WorkBuddyWindow[]
+      error?: string
+    }>('/workbuddy/windows'),
+  /**
+   * 立即探针：只探**已到点**的窗口（未到点提前探会把「还没重置」误记成一次
+   * 尝试，后端刻意拦掉）。探针是真实计费请求，按钮文案要传达这一点。
+   */
+  runWindowsProbe: () =>
+    client.post<{
+      ok: boolean
+      sent: number
+      not_due?: number
+      note?: string
+      results?: Array<{ accountId: number; model: string; opened: boolean; limited: boolean; resetAt: number | null; detail: string }>
+      error?: string
+    }>('/workbuddy/windows/run'),
+  /**
+   * 成长任务补领清扫（accept 幂等报名 + claim 完成未领 + 连登兑换）。
+   * 手动触发入口——自动化开关（DUMATE_WORKBUDDY_TASKS_SWEEP）默认关，
+   * 写操作独立开关纪律：手动按钮不受它管。
+   */
+  tasksSweep: (opts: { id?: number; group?: string } = {}) =>
+    client.post<{
+      ok: boolean
+      results?: Array<{ id: number; nickname?: string; region?: string; ok?: boolean; claimed?: string[]; unverified?: number; skipped?: string[]; error?: string }>
+      skippedEnterprise?: number
+      error?: string
+    }>('/workbuddy/tasks/sweep', opts),
   /**
    * 成长中心（**只读**）。一次打 5 个上游只读端点，所以只在用户点开时调，
    * 不进任何轮询。`id` 指定账号；不传用该区域第一个可用账号。

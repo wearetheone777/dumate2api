@@ -64,7 +64,6 @@
           </template>
           <template v-else-if="column.key === 'path'">
             <span class="font-mono text-xs">{{ record.path }}</span>
-            <a-tag v-if="record.stream" color="blue" class="ml-1">流式</a-tag>
           </template>
           <template v-else-if="column.key === 'channel'">
             <!-- 历史记录没有 channel 字段（分通道之前产生的），如实显示「—」
@@ -103,6 +102,9 @@
           </template>
           <template v-else-if="column.key === 'status'">
             <a-tag :color="statusColor(record.status)">{{ record.status || '中断' }}</a-tag>
+            <!-- 流式标记放状态列：原来挤在路径列里，路径折行时 tag 掉到第二行，
+                 行高参差（实测整页一多半行都高出一截） -->
+            <a-tag v-if="record.stream" color="blue" class="ml-1">流式</a-tag>
           </template>
           <template v-else-if="column.key === 'ms'">
             <span class="num text-xs">{{ fmtMs(record.ms) }}</span>
@@ -193,7 +195,16 @@
         :description="points?.note || '两者不是一一对应：一次转发可能拆成多笔扣费。'"
       />
       <div v-if="points?.accounts?.length" class="mb-3 flex flex-wrap gap-2">
-        <a-tag v-for="a in points.accounts" :key="a.id" :color="a.ok ? 'blue' : 'red'">
+        <!-- 小计签可点击：只看该账号（再点一次取消）。此前是纯文本，
+             要按账号过滤得先回到顶部下拉——两个入口做同一件事 -->
+        <a-tag
+          v-for="a in points.accounts"
+          :key="a.id"
+          class="cursor-pointer select-none"
+          :color="a.ok ? (filterAccount === a.id ? 'geekblue' : 'blue') : 'red'"
+          :title="a.ok ? (filterAccount === a.id ? '点击取消过滤' : '点击只看该账号') : undefined"
+          @click="a.ok && togglePointsAccount(a.id)"
+        >
           {{ a.name }}
           <template v-if="a.ok">：{{ fmtNum(a.consumed_points ?? 0) }} 积分 / {{ a.total_count ?? 0 }} 笔</template>
           <template v-else>：{{ a.error }}</template>
@@ -516,6 +527,10 @@ const pointsLoading = ref(false)
 const pointsPage = ref(1)
 const pointsPageSize = 50
 const filterAccount = ref<number | null>(null)
+/** 小计签点击：只看该账号 / 再点取消（watch(days, filterAccount) 会自动重拉） */
+function togglePointsAccount(id: number) {
+  filterAccount.value = filterAccount.value === id ? null : id
+}
 
 const detail = ref<ReqLogRow | null>(null)
 
@@ -567,18 +582,19 @@ const dayOptions = [
 
 const columns = [
   { title: '时间', key: 'ts', width: '13%' },
-  { title: '路径', key: 'path', width: '13%' },
+  { title: '路径', key: 'path', width: '14%' },
   { title: '通道', key: 'channel', width: '7%' },
   { title: '模型', key: 'model', width: '12%' },
   // 这条请求实际用了哪个上游账号。搭子/千问是当前登录的那个，
   // TRAE 是多账号池里轮询选中的那个——由 provider 上报，不是猜的
   { title: '账号', key: 'account', width: '11%' },
-  { title: '状态', key: 'status', width: '6%' },
+  // 状态列带「流式」标记（从路径列挪来），宽度给足
+  { title: '状态', key: 'status', width: '11%' },
   { title: '耗时', key: 'ms', width: '9%' },
   { title: 'Token（总/入/出）', key: 'tokens', width: '11%' },
   { title: '扣费', key: 'points', width: '8%' },
-  { title: '调用方', key: 'client', width: '10%' },
-  { title: 'IP', key: 'ip', width: '8%' },
+  { title: '调用方', key: 'client', width: '8%' },
+  { title: 'IP', key: 'ip', width: '6%' },
 ]
 
 // 上游消费明细的列。上游只给「时间 + 金额 + 包 ID」，

@@ -74,13 +74,29 @@ const routes = [
       const now = new Date();
       const year = intIn(q(req, 'year'), 2000, 2100, now.getFullYear());
       const month = intIn(q(req, 'month'), 1, 12, now.getMonth() + 1);
+      const regionQ = (q(req, 'region') || '').toLowerCase();
+      // 术语归一（与 server.js onAccount 同判法）：账号库存的词不统一——
+      // TRAE 存 'intl'，Qoder/WorkBuddy 存 'global'，两种都要认成国际；
+      // 其余（含缺省）一律按国内
+      const wantRegion = regionQ === 'intl' || regionQ === 'global' ? 'intl'
+        : regionQ === 'cn' ? 'cn' : '';
       const today = ledger.dayOf(now.getTime());
       const yearFrom = `${year}-01-01`;
       const yearTo = `${year}-12-31`;
       const monthFrom = `${year}-${pad(month)}-01`;
       const monthTo = `${year}-${pad(month)}-${pad(daysInMonth(year, month))}`;
 
-      const raw = rawAccounts(channel);
+      const raw = rawAccounts(channel).filter((a) => {
+        // 区域过滤（TRAE / WorkBuddy / Qoder 有国内、国际两套独立账号）：
+        // 国际版视图传 region=intl 时不能把国内账号的日历混进来——那是
+        // 另一套账号的签到记录，混排会读成「同一个号在国内签了」（实测
+        // TRAE 国际版视图同时列出两区 5 个账号）。不传 = 不过滤（搭子等
+        // 纯国内通道无区域概念）。
+        if (!wantRegion) return true;
+        if (channel !== 'traework' && channel !== 'workbuddy' && channel !== 'qoder') return true;
+        const reg = /^(global|intl)$/.test(String(a.region || '').toLowerCase()) ? 'intl' : 'cn';
+        return reg === wantRegion;
+      });
       const byId = new Map();
       for (const a of raw) {
         byId.set(Number(a.id), {

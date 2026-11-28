@@ -2,12 +2,12 @@
   <div class="page">
     <PageHeader title="账号管理" :sub="subText">
       <template #actions>
-        <a-button size="small" class="ghost-btn" :loading="checkinLoading" @click="checkinAll">
+        <a-button size="small" class="ghost-btn" :loading="checkinLoading" :disabled="readonly" @click="checkinAll">
           一键签到
         </a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
-        <AccountTransferCard @imported="load" />
-        <a-button type="primary" size="small" @click="openLogin">添加账号</a-button>
+        <AccountTransferCard v-if="!readonly" @imported="load" />
+        <a-button v-if="!readonly" type="primary" size="small" @click="openLogin">添加账号</a-button>
       </template>
     </PageHeader>
 
@@ -98,6 +98,7 @@
               <a-switch
                 size="small"
                 :checked="a.enabled"
+                :disabled="readonly"
                 @change="(v: boolean) => toggle(a, v)"
               />
             </div>
@@ -220,17 +221,17 @@
                 {{ a.daysAlive !== null ? '已用 ' + a.daysAlive + ' 天' : '' }}
               </span>
               <div class="flex gap-2">
-                <a-button size="small" :loading="checkinBusy[a.id]" @click="checkinOne(a)">签到</a-button>
+                <a-button v-if="!readonly" size="small" :loading="checkinBusy[a.id]" @click="checkinOne(a)">签到</a-button>
                 <a-popconfirm
-                  v-if="proEligible(a.id)"
+                  v-if="!readonly && proEligible(a.id)"
                   title="Pro 福利包是一次性领取（+1800），领取后不可撤回，确定？"
                   ok-text="确定领取"
                   @confirm="claimPro(a)"
                 >
                   <a-button size="small" :loading="proBusy[a.id]">领 Pro 福利包</a-button>
                 </a-popconfirm>
-                <a-button size="small" v-if="!a.preferred" @click="setMain(a)">设为主账号</a-button>
-                <a-popconfirm title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
+                <a-button size="small" v-if="!readonly && !a.preferred" @click="setMain(a)">设为主账号</a-button>
+                <a-popconfirm v-if="!readonly" title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
                   <a-button size="small" danger>删除</a-button>
                 </a-popconfirm>
               </div>
@@ -305,6 +306,7 @@ import { App } from 'ant-design-vue'
 import PageHeader from '@/components/PageHeader.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import { channelStore, isQoder } from '@/stores/channel'
+import { isAdmin } from '@/stores/auth'
 import { regionStore, regionParam } from '@/stores/region'
 import { qoderApi } from '@/api/qoder'
 import type { QoderAccount, QoderCreditRow, QoderGrant } from '@/api/qoder'
@@ -313,6 +315,9 @@ import { remainText, remainColor } from '@/utils/remain'
 
 // message 走 App.useApp() 的实例，App.vue 已包 <a-app>（静态 import 会拿不到上下文主题）
 const { message } = App.useApp()
+
+// viewer 只读：写按钮藏/禁（服务端本就 403）
+const readonly = computed(() => !isAdmin.value)
 
 const rows = ref<QoderAccount[]>([])
 const credits = ref<QoderCreditRow[]>([])

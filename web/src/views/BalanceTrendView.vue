@@ -33,24 +33,30 @@
     </a-card>
 
     <a-row :gutter="12" class="mb-3">
+      <!-- 无观测显示 ——— 不显示 0.00：0 会被读成「有观测且没动」，
+           而这里是「窗口内一条观测都没有」（null ≠ 0 的同一纪律） -->
       <a-col :span="6">
         <a-card :bordered="false" size="small">
-          <a-statistic title="窗口消耗（下界）" :value="rateStat.consumed" :precision="2" />
+          <a-statistic v-if="rateStat.samples" title="窗口消耗（下界）" :value="rateStat.consumed" :precision="2" />
+          <a-statistic v-else title="窗口消耗（下界）" :value="0" :formatter="() => '—'" />
         </a-card>
       </a-col>
       <a-col :span="6">
         <a-card :bordered="false" size="small">
-          <a-statistic title="窗口获取" :value="rateStat.gained" :precision="2" />
+          <a-statistic v-if="rateStat.samples" title="窗口获取" :value="rateStat.gained" :precision="2" />
+          <a-statistic v-else title="窗口获取" :value="0" :formatter="() => '—'" />
         </a-card>
       </a-col>
       <a-col :span="6">
         <a-card :bordered="false" size="small">
-          <a-statistic title="净变动" :value="rateStat.net" :precision="2" />
+          <a-statistic v-if="rateStat.samples" title="净变动" :value="rateStat.net" :precision="2" />
+          <a-statistic v-else title="净变动" :value="0" :formatter="() => '—'" />
         </a-card>
       </a-col>
       <a-col :span="6">
         <a-card :bordered="false" size="small">
-          <a-statistic title="每小时消耗（下界）" :value="rateStat.perHour" :precision="2" />
+          <a-statistic v-if="rateStat.samples" title="每小时消耗（下界）" :value="rateStat.perHour" :precision="2" />
+          <a-statistic v-else title="每小时消耗（下界）" :value="0" :formatter="() => '—'" />
           <div class="text-xs text-slate-400 mt-1">按 {{ rateStat.samples }} 条带符号变动汇总，未观测时段不计入</div>
         </a-card>
       </a-col>
@@ -136,6 +142,9 @@ const carryIn = ref<Map<string, BalanceEvent>>(new Map())
 const webNames = ref<Map<string, string>>(new Map())
 const hasData = computed(() => accountKeys.value.length > 0)
 const rangeHint = computed(() => {
+  // 0 账号时不显示桶数——「0 个账号 · 336 桶/账号」把窗口几何量读成了
+  // 数据量（桶数是采样网格的函数，与有没有账号无关）
+  if (!accountKeys.value.length) return '窗口内没有余额观测'
   const buckets = Math.ceil((windowHours.value * 3600000) / strideMs.value)
   return `${accountKeys.value.length} 个账号 · ${buckets} 桶/账号${strideMs.value > STRIDE0 ? ` · 步长已折叠到 ${Math.round(strideMs.value / 60000)} 分钟` : ''}`
 })

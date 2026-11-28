@@ -46,20 +46,17 @@
           </span>
         </div>
         <a-space>
-          <a-button
-            :loading="checkingAll"
-            :disabled="!enabledCount"
-            @click="checkinAll"
-          >
+          <a-tag v-if="readonly" color="default">viewer 只读</a-tag>
+          <a-button v-if="!readonly" :loading="checkingAll" :disabled="!enabledCount" @click="checkinAll">
             一键签到
           </a-button>
-          <AccountTransferCard @imported="load" />
-          <a-button type="primary" size="small" @click="openAdd">添加账号</a-button>
+          <AccountTransferCard v-if="!readonly" @imported="load" />
+          <a-button v-if="!readonly" type="primary" size="small" @click="openAdd">添加账号</a-button>
         </a-space>
       </div>
 
-      <a-empty v-if="!accounts.length" description="还没有添加账号">
-        <a-button type="primary" @click="openAdd">添加第一个账号</a-button>
+      <a-empty v-if="!accounts.length" :description="readonly ? '还没有添加账号（viewer 无添加权限）' : '还没有添加账号'">
+        <a-button v-if="!readonly" type="primary" @click="openAdd">添加第一个账号</a-button>
       </a-empty>
 
       <a-row v-else :gutter="[16, 16]">
@@ -78,6 +75,7 @@
               <a-switch
                 size="small"
                 :checked="a.enabled"
+                :disabled="readonly"
                 @change="(v: boolean) => toggle(a, v)"
               />
             </div>
@@ -121,18 +119,15 @@
 
             <div class="mt-3 flex flex-wrap gap-1">
               <a-button size="small" :loading="busy[a.id]" @click="refreshStatus(a)">刷新</a-button>
-              <a-button size="small" :loading="busy[a.id]" @click="checkin(a)">签到</a-button>
-              <a-popconfirm
-                title="确定用掉一次抽奖机会？"
-                @confirm="draw(a)"
-              >
+              <a-button v-if="!readonly" size="small" :loading="busy[a.id]" @click="checkin(a)">签到</a-button>
+              <a-popconfirm v-if="!readonly" title="确定用掉一次抽奖机会？" @confirm="draw(a)">
                 <a-button size="small" :disabled="!a.lottery.remaining">抽奖</a-button>
               </a-popconfirm>
-              <a-button size="small" type="link" @click="openProxy(a)">
+              <a-button v-if="!readonly" size="small" type="link" @click="openProxy(a)">
                 代理{{ a.proxy ? '✓' : '' }}
               </a-button>
               <a-button size="small" type="link" @click="openDetail(a)">详情</a-button>
-              <a-popconfirm title="删除后需重新添加并登录" @confirm="remove(a)">
+              <a-popconfirm v-if="!readonly" title="删除后需重新添加并登录" @confirm="remove(a)">
                 <a-button size="small" type="link" danger>删除</a-button>
               </a-popconfirm>
             </div>
@@ -155,8 +150,8 @@
         </span>
         <a-space>
           <a-button size="small" :loading="loadingTasks" @click="refreshTasks">刷新</a-button>
-          <a-button size="small" :loading="runningTasks" @click="runTasks">跑任务</a-button>
-          <a-button type="primary" size="small" :loading="drawing" @click="drawAll">一键抽奖</a-button>
+          <a-button v-if="!readonly" size="small" :loading="runningTasks" @click="runTasks">跑任务</a-button>
+          <a-button v-if="!readonly" type="primary" size="small" :loading="drawing" @click="drawAll">一键抽奖</a-button>
         </a-space>
       </div>
 
@@ -198,10 +193,12 @@
             size="small"
             style="width: 110px"
             :options="minuteOptions"
+            :disabled="readonly"
           />
           <a-switch
             :checked="sched?.enabled"
             :loading="schedSaving"
+            :disabled="readonly"
             @change="toggleSchedule"
           />
         </a-space>
@@ -306,7 +303,9 @@
             {{ record.points !== null ? fmt(record.points) : '—' }}
           </template>
           <template v-else-if="column.key === 'action'">
+            <!-- 测试会真实打一次模型（消耗积分），viewer 不给入口 -->
             <a-button
+              v-if="!readonly"
               type="link"
               size="small"
               :loading="probing[record.id]"
@@ -583,9 +582,15 @@ import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import TrashDrawer from '@/components/TrashDrawer.vue'
 import type { TrashChannel } from '@/api/trash'
 import type { WebAccount, AccountStatus, PoolData, PoolAccount } from '@/api/webaccounts'
+import { isAdmin } from '@/stores/auth'
 
 // message 走 App.useApp() 的实例（App.vue 已包 <a-app>），静态 import 拿不到上下文
 const { message } = App.useApp()
+
+// viewer 是只读角色：服务端对所有写操作一律 403。这里把写按钮藏掉——
+// 满屏可点、点了才报错是误导（实测 viewer 视角整页全是可点写按钮）。
+// 读操作（刷新/详情/回收站查看）保留。
+const readonly = computed(() => !isAdmin.value)
 
 // 三条通道三种账号形态：搭子是网页凭证池、千问与 TRAE 都是凭证自持可增删。
 // 后两者的数据由各自的子组件自己拉（字段与搭子不同），这里只做分支。

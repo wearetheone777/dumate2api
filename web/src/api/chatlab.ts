@@ -7,6 +7,10 @@ export interface ChatLabModel {
 
 export interface ChatLabModels {
   exposed: ChatLabModel[]
+  /** 搭子档位（dm-auto-model/text.L0-L2 / mm.L1-L2），router 显式认领全名透传 */
+  tiers?: ChatLabModel[]
+  /** 千帆原生透传（qianfan/ 前缀，v2 端点，唯一 JSON mode 入口） */
+  qianfan?: ChatLabModel[]
   aliases: ChatLabModel[]
   fallback: string
 }

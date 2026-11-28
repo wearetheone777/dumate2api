@@ -463,9 +463,18 @@ const modelOptions = computed(() => {
   // （gpt-4o / claude-3-5-sonnet / o1 / gpt-5 …），混进来会让人以为
   // 「有 20 个模型可选」，实际只有这几个真后端。它们仍可手填使用，
   // 但不在下拉框里占位。
-  for (const m of models.value?.exposed ?? []) {
-    out.push({ label: m.mapped && m.mapped !== m.id ? `${m.id}（${m.mapped}）` : m.id, value: m.id })
-  }
+  // 搭子的档位与千帆透传（后端 /chatlab/models 的 tiers/qianfan 字段）：
+  // 网关支持但此前下拉选不到——自动档/视觉档是 router 显式认领的全名透传，
+  // qianfan/ 是唯一 JSON mode 入口（provider 走 qianfan-raw）。分组列出，
+  // note 进 label 让「这是什么」不用猜。
+  const exposed = models.value?.exposed ?? []
+  const tiers = models.value?.tiers ?? []
+  const qianfan = models.value?.qianfan ?? []
+  const group = (items: Array<{ id: string; note?: string }>, tag: string) =>
+    items.map((m) => ({ label: `${tag} · ${m.id}${m.note ? `（${m.note}）` : ''}`, value: m.id }))
+  out.push(...group(exposed, '原生'))
+  if (tiers.length) out.push(...group(tiers, '档位'))
+  if (qianfan.length) out.push(...group(qianfan, '千帆'))
   return out
 })
 const modelCount = computed(() => modelOptions.value.length)

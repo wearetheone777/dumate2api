@@ -51,6 +51,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import client from '@/api/client'
+import { channelStore } from '@/stores/channel'
 
 // 对账判据全在后端（GET /billing/reconcile，纯账本聚合零上游调用）；
 // 前端只做天数切换与表格展示。qoder 行的 billed_rate 分布是核心信号——
@@ -85,7 +86,10 @@ interface ReconcileData {
 const data = ref<ReconcileData | null>(null)
 const loading = ref(false)
 const error = ref('')
-const tab = ref('qoder')
+// 默认 tab 跟随当前通道：积分明细页是按通道进入的（TRAE 页看到 qoder 的
+// 账本排第一张 tab 是截图核对过的错位——各通道的账只该先看自己的）。
+// 对照账本目前只有 qoder/traework 两家，其余通道维持 qoder 兜底
+const tab = ref(channelStore.current === 'traework' ? 'traework' : 'qoder')
 const days = ref(7)
 const dayOptions = [
   { label: '最近 1 天', value: 1 },
