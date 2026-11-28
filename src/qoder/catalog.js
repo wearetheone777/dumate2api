@@ -127,6 +127,8 @@ const SUPPLEMENTS = [
       cheap: true,
       supplement: true,
       freeUntil: HUNGERG_FREE_UNTIL_MS,
+      // 管理端模型页的备注用（避免界面做时区换算）
+      freeUntilText: '2026-11-30 24:00 (UTC+8)',
     },
   },
 ];

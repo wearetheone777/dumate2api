@@ -709,13 +709,19 @@ p4 信封**：排队发生在模型校验之前，p4 不能证明任何 key 的�
 - `runOnce` 的 modelMeta 缺席时回落 `supplementMetaOf`（思考档位 + 1M 档位不丢）。
 - `send()` 区域提示：key 未绑区域时按补充表选国际区；**key 显式绑定优先**。
 - 补充行形状与 `fetchModels` 归一化行同形（rate 0 / rateOriginal null /
-  contextTiers [200K,400K,1M] / reasoningEfforts 四档），管理端模型页零改动可用。
+  contextTiers [200K,400K,1M] / reasoningEfforts 四档）。**管理端模型页与
+  chatlab 也吃 `model-info.qoderRows`——初版漏接了这条消费面**（用户截图问
+  「你加的模型呢」才暴露），补上：qoderRows 追加补充行（国内区视图不追加、
+  concat 防污染共享缓存、catalogSource 标 supplement、note 标注免费截止时刻）。
+  顺带的隐性收益：billing-check 的默认探针模型（probe-model 真 0 价优先）在
+  窗口内会自动落到 HungerG——免费窗口结束时补充行自动消失，行为自动还原。
 - 快照 `qoder-catalog.snapshot.json` **不收** hmodel——快照是「疑似下线候选」的
   领地，活动模型走补充表，两套语义不混。
 
-**验证**：`test/unit/qoder-hungerg.test.js` 8 项全绿（key 收敛/行形状/思考档位/
-过期纪律/动态表优先/区域提示/接线自证）；`npm run verify` 56/56、`npm test`
-1935/1935 全绿。两个既有测试（`qoder-model-catalog` 的 disabled 出口、
+**验证**：`test/unit/qoder-hungerg.test.js` 9 项全绿（key 收敛/行形状/思考档位/
+过期纪律/动态表优先/区域提示/接线自证/管理端 qoderRows 消费面）；
+`npm run verify` 56/56、`npm test` 全绿（`model-info.test.js` 的行数断言同样改为
+supplement-aware）。两个既有测试（`qoder-model-catalog` 的 disabled 出口、
 `qoder-model-metadata` 的 listModelEntries 字段锁）因名单多了补充条目而失败——
 断言改成 **supplement-aware**（锁「启用者在、禁用者不在」+ 按来源识别补充条目），
 不再锁字面名单——这类「时间敏感的字面名单断言」在窗口类功能里必然过期，

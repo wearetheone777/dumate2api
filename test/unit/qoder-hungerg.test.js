@@ -131,3 +131,44 @@ test('index.js 三个接线点真的在调用补充模块', () => {
   assert.equal(constants.MODEL_ALIASES.hungerg, 'hmodel');
   assert.equal(constants.MODEL_ALIASES['hungerg-free'], 'hmodel');
 });
+
+// ---------- 管理端模型页 / chatlab 的消费面（model-info.qoderRows） ----------
+
+test('qoderRows：动态表不含时追加补充行（带活动备注与来源标记）；国内区视图不追加', async () => {
+  const modelInfo = require('../../src/model-info');
+  const auth = require('../../src/qoder/auth');
+  const session = require('../../src/qoder/session');
+  const origPreferred = auth.preferred;
+  const origFindUsable = auth.findUsable;
+  const origFetch = session.fetchModels;
+  const reset = () => { modelInfo.setQoderModels(null); };
+  reset();
+  session.fetchModels = async () => ({ ok: true, models: [
+    { key: 'gfmodel', name: 'GLM-5.3-Flash', rate: 0.1, contextWindow: 180000, maxInputTokens: 1000000 },
+  ] });
+  try {
+    auth.preferred = () => ({ id: 1, region: 'global' });
+    auth.findUsable = () => [{ id: 1, region: 'global', preferred: true }];
+    const rows = await modelInfo.qoderRows({ region: 'global' });
+    const dyn = rows.filter((r) => r.catalogSource !== 'supplement');
+    assert.equal(dyn.length, 1, '动态行不重复');
+    assert.equal(dyn[0].id, 'gfmodel');
+    const sup = rows.find((r) => r.catalogSource === 'supplement');
+    assert.ok(sup, '补充行要出现在管理端模型页');
+    assert.equal(sup.id, 'hmodel');
+    assert.equal(sup.prefixed, 'qoder/HungerG', '调用前缀用显示名');
+    assert.equal(sup.rate, 0);
+    assert.equal(sup.contextWindow, 1000000, '上下文取最大档');
+    assert.ok(sup.note.includes('官方活动模型') && sup.note.includes('2026-11-30'), 'note 标注活动与截止时刻');
+
+    auth.preferred = () => ({ id: 2, region: 'cn' });
+    auth.findUsable = () => [{ id: 2, region: 'cn', preferred: true }];
+    const cnRows = await modelInfo.qoderRows({ region: 'cn' });
+    assert.ok(!cnRows.some((r) => r.id === 'hmodel'), '国内区视图不追加活动模型');
+  } finally {
+    auth.preferred = origPreferred;
+    auth.findUsable = origFindUsable;
+    session.fetchModels = origFetch;
+    reset();
+  }
+});
