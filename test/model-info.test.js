@@ -74,8 +74,11 @@ test('qoderRows：归一化快照形状（session.fetchModels）映射', async (
     },
   ]);
   const rows = await modelinfo.qoderRows();
-  assert.equal(rows.length, 1);
-  const r = rows[0];
+  // 活动模型补充（issue #9）会追加官方限时活动条目（catalogSource=supplement），
+  // 断言按来源过滤后再锁字段——窗口结束后过滤结果不变，断言不会过期
+  const dyn = rows.filter((r) => r.catalogSource !== 'supplement');
+  assert.equal(dyn.length, 1);
+  const r = dyn[0];
   assert.equal(r.id, 'gfmodel');
   assert.equal(r.prefixed, 'qoder/GLM Flash', '调用前缀用真实模型名，不是内部代号');
   assert.equal(r.rate, 0.1);

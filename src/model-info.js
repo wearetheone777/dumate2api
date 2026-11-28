@@ -481,6 +481,15 @@ async function qoderRows({ region = '' } = {}) {
   // 两种形状都要接受：session.fetchModels 给的是归一化形状（rate/contextWindow），
   // 而 setQoderModels 可能收到原始上游形状（price_factor/max_input_tokens）。
   // 只认一种会让其中一条路径静默给出 null。
+  // 活动模型补充（issue #9）：动态表不含官方限时活动模型（HungerG 等），管理端
+  // 模型页与 chatlab 都吃本函数，也要能看到。双区都追加（2026-11-29 用户真机
+  // 观察国内版应用同样提供）；**先 concat 出新数组**——qoderModelsCache 是共享
+  // 引用，就地 push 会污染缓存让下次快照式读取变长。
+  if (fromUpstream && list) {
+    const have = new Set(list.map((m) => m.key));
+    const extra = require('./qoder/catalog').supplementRows().filter((s) => !have.has(s.key));
+    if (extra.length) list = list.concat(extra);
+  }
   const items = fromUpstream && list
     ? list.map((m) => ({
       key: m.key,
@@ -521,6 +530,9 @@ async function qoderRows({ region = '' } = {}) {
       isFree: m.isFree === true || m.is_free === true,
       // 错峰优惠（上游 promotion，session.fetchModels 已归一化）
       promotion: m.promotion && typeof m.promotion === 'object' ? m.promotion : null,
+      // 活动模型补充标记与截止文案（issue #9）：透传给最终行，来源与备注都靠它
+      supplement: m.supplement === true,
+      freeUntilText: typeof m.freeUntilText === 'string' ? m.freeUntilText : '',
     }))
     // P0-2：兜底行从 catalog 快照派生（带 retiredCandidate 状态与原因）。
     // **不删条目**——第三方清单不是真机证据，只标候选，管理端灰显提示。
@@ -558,7 +570,8 @@ async function qoderRows({ region = '' } = {}) {
     disabledReason: m.disabledReason || '',
     retiredCandidate: !!m.retiredCandidate,
     aliasOf: m.aliasOf || '',
-    catalogSource: fromUpstream ? 'upstream' : 'snapshot',
+    // 活动模型补充条目自带来源标记——不能因为它拼在动态表后面就标 upstream
+    catalogSource: m.supplement ? 'supplement' : (fromUpstream ? 'upstream' : 'snapshot'),
     // 倍率是相对值（price_factor），不是积分绝对值——与 TRAE 同理
     rate: typeof m.rate === 'number' ? m.rate : null,
     rateSource: typeof m.rate === 'number' ? 'upstream' : null,
@@ -591,6 +604,8 @@ async function qoderRows({ region = '' } = {}) {
       Array.isArray(m.tiers) && m.tiers.length > 1 ? `可选 ${m.tiers.map(fmtCtx).join(' / ')}` : '',
       (typeof m.rate === 'number' && m.rate <= 0.1) ? '低倍率，适合开发调试' : '',
       (m.offPeak && m.offPeak.window) ? `错峰 ${m.offPeak.window}${m.offPeak.discountFactor != null ? `（×${m.offPeak.discountFactor}）` : ''}` : '',
+      // 活动模型（issue #9）：标注免费窗口截止时刻，过期数字比缺失更害人
+      (m.supplement && m.freeUntilText) ? `官方活动模型，免费至 ${m.freeUntilText}` : '',
     ].filter(Boolean).join('；'),
   }));
 }
