@@ -254,6 +254,15 @@ body::before {
 .ant-table-tbody > tr.row-selected > td {
   background: var(--lab-primary-dim) !important;
 }
+/* 窄屏下宽表在卡片内横向滚，而不是把整页撑出横向滚动条：
+   操作列按钮被裁一半 + 页面能左右晃几十 px（实测 /keys 640px 横向 scrollWidth 670/630）。
+   只压 ≤768px——桌面端宽表有粘性表头接管，横滚会破坏列对齐的阅读流。 */
+@media (max-width: 768px) {
+  .ant-table-wrapper {
+    overflow-x: auto;
+  }
+}
+
 /* 表格里的数字对齐：等宽 + 右对齐由列定义决定，这里只统一字形 */
 .ant-table-tbody .num {
   font-family: var(--lab-mono);
