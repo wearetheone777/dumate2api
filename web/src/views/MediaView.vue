@@ -6,7 +6,7 @@
       </template>
     </PageHeader>
 
-    <a-alert type="info" show-icon class="mb-3">
+    <a-alert type="info" show-icon>
       <template #message>与聊天测试台同一套规则</template>
       <template #description>
         走管理端登录态、不经密钥与 IP 管控；<b>真实消耗积分</b>（生图 / TTS / 视频走搭子网页凭证池，

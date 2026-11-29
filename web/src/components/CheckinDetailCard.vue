@@ -5,7 +5,9 @@
        Qoder 只有积分领取批次。后端把它们合并成同一种形状，这里只负责渲染，
        并把「本地从哪天开始有记录」如实标出来——否则「账本里没有」会被
        读成「那天没签到」。 -->
-  <a-card title="签到详情" :bordered="false" class="mt-4">
+  <!-- 间距由宿主 .page 的 gap 统管：根元素上的 mt-4 会被 .page > * 清零，
+       别再往回加 -->
+  <a-card title="签到详情" :bordered="false">
     <template #extra>
       <a-space>
         <a-select

@@ -1,5 +1,6 @@
 <template>
-  <a-card :bordered="false" title="计费对账（每模型实扣）" class="mt-4">
+  <!-- 间距由宿主 .page 的 gap 统管：根元素上的 mt-4 会被 .page > * 清零，别再往回加 -->
+  <a-card :bordered="false" title="计费对账（每模型实扣）">
     <template #extra>
       <a-space>
         <a-select v-model:value="days" size="small" style="width: 110px" :options="dayOptions" @change="load" />

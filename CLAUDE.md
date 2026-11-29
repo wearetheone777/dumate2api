@@ -962,9 +962,12 @@ Vue 3 + Vite + ant-design-vue 4 + Tailwind + ECharts（按需引入，不用全�
 
 - **`utils/statPrecision.ts` 的 `smartPrecision(n, digits)`**——`a-statistic` 的 `precision` 是固定位数，整数会渲染成 `0.00`/`3,074.0000`。口径：整数不加尾巴、小数按通道位数保留（千问归因 4 位、其余 2 位）。全站统计卡已统一，新卡用函数别写死。
 - **`utils/quietToast.ts` 的 `quietError/clearQuietError`**——挂在 `useAutoRefresh` 上的 load() 报错必须去重（同一失败键连续失败只弹第一次），否则坏接口 = 每 10s 一条同样的 toast。手动按钮的报错不走它。
+- **`utils/format.ts` 的 `fmtTime` / `fmtTimeShort` / `fmtMs` / `compact` / `fmtQw`**——展示格式化单一来源（时间一律 24h、耗时秒/毫秒自动切换、紧凑数 B/M 两位 / K 一位、千问积分 4 位）。新页面直接 import，别再写本地拷贝；**轴刻度用的仍是 `chartTheme.compactNum`**（轴需要整数刻度语义，与文本版口径不同，别混用）。`ReqLogsView` 的本地 compact（阈值 1e4、小写 k）刻意保留——日志表 4 位数按 1e3 缩写是那一页的刻意行为。
 - **`main.ts` 的全局错误兜底**（errorHandler + unhandledrejection，限频 10s）——视图里的 async load 若没 catch 会漏到这里。写新视图时仍应自己 catch 并给横幅/空态（横幅比 toast 更可定位），兜底只是最后的网。
-- **长表粘性表头**：`:sticky="{ offsetHeader: 58 }"`（58 = 顶栏实高）。sticky 落在 `.ant-table-sticky-holder` 容器上不是 th；≤1366px 顶栏换行后由 style.css 统一禁用，无需页面自己处理。已接 9 张长表，新长表照抄一行。
+- **长表粘性表头**：`:sticky="{ offsetHeader: 58 }"`（58 = 顶栏实高）。sticky 落在 `.ant-table-sticky-holder` 容器上不是 th；≤1366px 顶栏换行后由 style.css 统一禁用，无需页面自己处理。已接 19 张长表，新长表照抄一行；行数少（≤10 行）的表别接——无收益还引入对齐负担。
 - **空态区分「筛选太窄」「正在读取」「真没数据」**——三种情况用户该做的动作不同，generic 的「暂无数据」会把加载窗口读成故障（TRAE 段曾把加载中显示成「通道不可用」）。参照 `ReqLogsView` 的 `reqlogsEmpty` 与 `PointsView` 的三态 description。
+- **通道与区域都要 watch 重拉**：页面把 `regionParam()` 传给接口却不 watch `regionStore.current`，切区域就看到旧区域残留（2026-11-30 补了 Usage/ReqLogs/Points/QoderRuntime 四处）。新页面带 region 参数的，通道与区域两个 watch 一个都不能省；搭子/千问没有国际版，用 `regionParam()` 真值守卫避免空拉。
+- **深色下的 Tailwind 状态色**：`text-*-600/700` 是为白底校准的，近黑底上对比不足——style.css 的 `html.dark` 块已按 slate 同款模式重映射 15 个槽位（与 `--lab-*` 深色信号色同值）。新增状态色若不在清单里，先在 `html.dark` 补映射再使用。
 
 **通道切换是全局状态，不是各页各存一份。** `web/src/stores/channel.ts` 管「当前在看哪个通道」，持久化到 localStorage，顶栏切（不是侧栏——侧栏可折叠，折叠后切换器会消失，而通道是任何时候都不该丢的上下文）。`CHANNELS` 里的 `menuKeys` 是该通道**有意义**的菜单白名单：千问与 TRAE 都没有「操作流水」（无签到/抽奖/任务体系），账号管理只做只读展示。
 
