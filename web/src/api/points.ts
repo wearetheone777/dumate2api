@@ -143,4 +143,12 @@ export const balanceApi = {
     if (params.limit !== undefined) q.set('limit', String(params.limit))
     return client.get<{ ok: boolean; rows: BalanceEvent[]; hasMore: boolean }>(`/points/balance-timeline?${q}`)
   },
+
+  /** 立即观测一轮全账号余额：只查余额写流水（只读，不消耗积分），不做刷新/签到。
+   *  逐账号限速的慢动作，账号多时明显超过 axios 默认 30s，单独放宽超时。
+   *  失败路径（429 单飞 / 500 异常）回 { ok:false, error } */
+  observe: () =>
+    client.post<{ ok: boolean; observed: number; total: number; failed: { channel: string; name: string; error: string }[]; error?: string }>(
+      '/points/balance-observe', null, { timeout: 120000 },
+    ),
 }

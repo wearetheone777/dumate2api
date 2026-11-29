@@ -233,6 +233,10 @@ async function fetchPoints(opts = {}) {
   return result;
 }
 
+// 立即观测一轮的全局单飞：观测是逐账号限速的慢动作（每个账号一次真实
+// 上游查询），并发两轮除了加倍上游压力没有任何收益。
+let observeInFlight = false;
+
 const routes = [
   {
     method: 'GET',
@@ -337,6 +341,46 @@ const routes = [
       });
       require('../auth').audit('admin', 'balance_rate_read', q('account') || 'all', `窗口 ${Math.round(r.window_ms / 3600000)}h`);
       return sendJSON(res, 200, { ok: true, ...r });
+    },
+  },
+  {
+    // 立即观测一轮全账号余额（2026-11-29）：只跑 keepalive 的余额相位——
+    // 复用五通道的 balance() 适配器与限速装配，不做 token 刷新、不做签到。
+    // 背景：趋势页画的是观测流水（balance-hist 账本），观测只在保活/签到/
+    // 手动刷新时写入；保活排程未开、又没人手动刷新时账本是空的，页面只能
+    // 如实显示「窗口内没有余额观测」。这个端点给一个不依赖排程的观测入口，
+    // 把「当前余额」变成第一行流水（首见写 delta=null 基线），曲线从此有起点。
+    // 查余额是只读动作：不打模型、不消耗积分。
+    method: 'POST',
+    path: '/balance-observe',
+    handler: async ({ res }) => {
+      if (observeInFlight) return sendJSON(res, 429, { error: 'observe_in_progress' });
+      observeInFlight = true;
+      try {
+        const ka = require('../../keepalive').internals;
+        const units = [];
+        for (const ad of ka.builtinAdapters()) {
+          let list;
+          try { list = ad.list() || []; } catch (e) { continue; }   // 单通道读失败不影响其余
+          for (const a of list) units.push({ ad, a, uid: ad.uid(a), name: ad.name(a) });
+        }
+        const rows = units.length
+          ? await ka.balancePhase(units, { sem_cap: 2, per_account_delay_ms: 400 }, ka.makeToken())
+          : [];
+        const observed = rows.filter((r) => r && r.ok).length;
+        require('../auth').audit('admin', 'balance_observe', 'all', `${observed}/${rows.length} 账号`);
+        return sendJSON(res, 200, {
+          ok: true,
+          observed,
+          total: rows.length,
+          // 失败账号如实逐个报出（channel/name/error），不让部分失败被总数掩盖
+          failed: rows.filter((r) => r && !r.ok).map((r) => ({ channel: r.channel, name: r.name, error: r.error || '' })),
+        });
+      } catch (e) {
+        return sendJSON(res, 500, { error: e.message });
+      } finally {
+        observeInFlight = false;
+      }
     },
   },
 ];

@@ -2,6 +2,9 @@
   <div class="page">
     <PageHeader title="余额趋势" sub="账号余额流水 · 30 分钟独立采样 · 变动即留痕">
       <template #actions>
+        <!-- 观测一轮：真实查询全部账号余额并写入流水（只读，不消耗积分）。
+             排程保活未开时这是唯一的主动观测入口 -->
+        <a-button size="small" class="ghost-btn" :loading="observing" @click="observeNow">观测一轮</a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
       </template>
     </PageHeader>
@@ -22,13 +25,24 @@
         <a-select v-model:value="windowHours" size="small" style="width: 130px" :options="windowOptions" />
         <a-select v-model:value="selected" size="small" mode="multiple" allow-clear
           placeholder="全部账号" :max-tag-count="3" style="min-width: 260px" :options="accountOptions" />
+        <!-- 临期快捷筛选：命中才显示（无临期时常驻一个点不出的按钮是噪音）。
+             与手动多选叠加生效，四个视图（曲线/速率/变动表/账号数）一致 -->
+        <a-tag v-if="expiringHit" :color="onlyExpiring ? 'orange' : 'default'" class="cursor-pointer select-none"
+          :title="`只看 ${EXPIRING_DAYS} 天内到期的账号（来自临期快照）`" @click="onlyExpiring = !onlyExpiring">
+          临期 ≤{{ EXPIRING_DAYS }} 天 · {{ expiringHit }} 账号
+        </a-tag>
         <span class="text-xs text-slate-400">{{ rangeHint }}</span>
       </div>
     </a-card>
 
     <a-card :bordered="false" class="mb-3">
       <template #title>余额曲线</template>
-      <a-empty v-if="!hasData" description="窗口内没有余额观测——余额只在签到 / 保活 / 手动刷新查到变动时留痕" />
+      <a-empty v-if="!hasData" description="窗口内没有余额观测——这里画的是观测流水，不是实时余额：余额只在签到 / 保活 / 手动刷新 / 手动观测时写入账本">
+        <div class="flex flex-col items-center gap-2">
+          <a-button type="primary" size="small" :loading="observing" @click="observeNow">立即观测一轮余额</a-button>
+          <span class="text-xs text-slate-400">查询各通道全部账号的真实余额（只读，不消耗积分）；打开「每日保活排程」可自动积累观测</span>
+        </div>
+      </a-empty>
       <div v-show="hasData" ref="chartEl" style="height: 420px" />
     </a-card>
 
@@ -131,6 +145,26 @@ const windowOptions = [
 ]
 
 const loading = ref(false)
+const observing = ref(false)
+
+// 立即观测一轮：逐账号限速的慢动作（可能十几秒以上），按钮 loading 全程按住；
+// 失败账号逐个如实报出，不让部分失败被「observed/total」总数掩盖
+async function observeNow() {
+  observing.value = true
+  try {
+    const { data } = await balanceApi.observe()
+    if (!data.ok) { message.error(data.error || '观测失败'); return }
+    message.success(`观测完成：${data.observed}/${data.total} 个账号查到余额`)
+    if (data.failed && data.failed.length) {
+      message.warning(`未查到余额：${data.failed.map((f) => `${f.name}(${f.channel}) ${f.error}`).join('；').slice(0, 240)}`)
+    }
+    await load()
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '观测请求失败')
+  } finally {
+    observing.value = false
+  }
+}
 const windowHours = ref(168)
 const selected = ref<string[]>([])
 const accountKeys = ref<string[]>([])
@@ -149,22 +183,85 @@ const rangeHint = computed(() => {
   return `${accountKeys.value.length} 个账号 · ${buckets} 桶/账号${strideMs.value > STRIDE0 ? ` · 步长已折叠到 ${Math.round(strideMs.value / 60000)} 分钟` : ''}`
 })
 
-const accountOptions = computed(() =>
-  accountKeys.value.map((k) => ({ label: labelOf(k), value: k })))
+// 账号下拉按通道分组（web 裸 id 归「百度搭子」，channel:id 归各自通道）；
+// 组内按余额流水键排序，与图表 series 顺序一致
+const accountOptions = computed(() => {
+  const groups = new Map<string, { label: string; value: string }[]>()
+  for (const k of accountKeys.value) {
+    const ch = k.includes(':') ? k.slice(0, k.indexOf(':')) : 'web'
+    const g = groups.get(ch) || []
+    g.push({ label: labelOf(k), value: k })
+    groups.set(ch, g)
+  }
+  return [...groups.entries()].map(([ch, opts]) => ({
+    label: CH_LABEL[ch] || ch,
+    options: opts.sort((a, b) => a.value.localeCompare(b.value, 'zh-CN', { numeric: true })),
+  }))
+})
 
-const labelOf = (key: string) => webNames.value.get(key) || key
+// ---- 临期筛选：读 /expiring 只读快照（dumate/qwenwork/traework/workbuddy 四通道，
+//      qoder 的临期在 grants 账本里不在快照中，此处如实不含）。快照键是通道内
+//      裸 id，流水键是 channel:id（web 裸 id），换算后命中集合做快捷筛选 ----
+const expiringKeys = ref<Set<string>>(new Set())
+const expiringFresh = ref(false)
+const onlyExpiring = ref(false)
+const EXPIRING_DAYS = 7
+async function loadExpiring() {
+  try {
+    const { data } = await client.get('/expiring')
+    const set = new Set<string>()
+    for (const [ch, v] of Object.entries<any>(data.channels || {})) {
+      if (!v || !v.fresh) continue
+      for (const a of v.accounts || []) {
+        if (Number(a.daysLeft) <= EXPIRING_DAYS) set.add(ch === 'dumate' ? String(a.id) : `${ch}:${a.id}`)
+      }
+    }
+    expiringKeys.value = set
+    expiringFresh.value = Object.values<any>(data.channels || {}).some((v) => v && v.fresh)
+  } catch { /* 快照拉不到不影响主视图，临期筛选如实不亮 */ }
+}
+// 临期命中数（有命中才显示快捷筛选，避免常驻一个永远点不出东西的按钮）
+const expiringHit = computed(() => accountKeys.value.filter((k) => expiringKeys.value.has(k)).length)
+// 快捷筛选只改「参与绘图的账号集」：与手动多选叠加（交集），清空手动选择 = 临期全集
+const chartKeys = computed(() => {
+  const allow = selectedSet.value
+  let ks = accountKeys.value.filter((k) => !allow.size || allow.has(k))
+  if (onlyExpiring.value) ks = ks.filter((k) => expiringKeys.value.has(k))
+  return ks
+})
+
+const labelOf = (key: string) => webNames.value.get(key) || keyOf(key)
+
+/** 余额流水键：web 裸 id，其余 channel:id。显示名 = 通道名 · #序号
+ *  （池账号显示名各通道接口不同构，这里不逐个拉——通道名已足够定位） */
+const CH_LABEL: Record<string, string> = {
+  web: '百度搭子', qwenwork: '千问办公', traework: 'TRAE Work',
+  qoder: 'Qoder', workbuddy: 'WorkBuddy',
+}
+function keyOf(key: string): string {
+  const i = key.indexOf(':')
+  if (i <= 0) return `百度搭子 · #${key}`
+  return `${CH_LABEL[key.slice(0, i)] || key.slice(0, i)} · #${key.slice(i + 1)}`
+}
 
 const fmtTime = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: false })
 
 // ---- 窗口消耗（口径同 balance-hist.rate()：带符号 delta 汇总，基线行跳过）----
 // 只数「被观测到的变动」——未观测时段的消耗没被记账，所以这是下界
+// 临期快捷筛选对四个视图统一生效：曲线 / 速率 / 最近变动 / 账号计数
+function passFilter(account: string, allow: Set<string>): boolean {
+  if (allow.size && !allow.has(account)) return false
+  if (onlyExpiring.value && !expiringKeys.value.has(account)) return false
+  return true
+}
+
 const rateStat = computed(() => {
-  const allow = new Set(selectedSet.value)
+  const allow = selectedSet.value
   let consumed = 0
   let gained = 0
   let samples = 0
   for (const r of windowRows.value) {
-    if (allow.size && !allow.has(r.account)) continue
+    if (!passFilter(r.account, allow)) continue
     if (typeof r.delta !== 'number' || !Number.isFinite(r.delta)) continue
     samples++
     if (r.delta < 0) consumed += -r.delta
@@ -181,9 +278,9 @@ const rateStat = computed(() => {
 })
 
 const recentRows = computed(() => {
-  const allow = new Set(selectedSet.value)
+  const allow = selectedSet.value
   return windowRows.value
-    .filter((r) => !allow.size || allow.has(r.account))
+    .filter((r) => passFilter(r.account, allow))
     .slice(0, 20)
     .map((r, i) => ({ ...r, rowKey: `${r.account}-${r.ts}-${i}` }))
 })
@@ -247,16 +344,21 @@ async function load() {
 interface GridPoint { ts: number; v: number; since: number; est: boolean }
 
 /** 按固定网格 carry-forward：每桶末取「≤桶末的最后一条观测」。
- *  evtsAsc 升序（含 carry-in 基线行）；桶内有过观测的点是「观测」，靠更早行续命的是「估计」。 */
+ *  evtsAsc 升序（含 carry-in 基线行）；桶内有过观测的点是「观测」，靠更早行续命的是「估计」。
+ *  尾桶到 to（now）为止——观测常落在最后一个整点边界之后（比如刚跑完一轮观测），
+ *  没有尾桶这些最新观测永远进不了桶，整图空白（2026-11-29 实测踩中）。 */
 function buildGrid(evtsAsc: BalanceEvent[], from: number, to: number, stride: number): (GridPoint | null)[] {
   const pts: (GridPoint | null)[] = []
   let i = 0
   let cur: BalanceEvent | null = null
-  for (let t = Math.ceil(from / stride) * stride; t <= to; t += stride) {
+  for (let t = Math.ceil(from / stride) * stride; t < to; t += stride) {
     while (i < evtsAsc.length && evtsAsc[i].ts <= t) { cur = evtsAsc[i]; i++ }
     if (!cur) { pts.push(null); continue }
     pts.push({ ts: t, v: cur.balance, since: cur.ts, est: !(cur.ts > t - stride) })
   }
+  // 尾桶：[最后整点边界, to) 这段不满一个 stride 的部分桶
+  while (i < evtsAsc.length && evtsAsc[i].ts <= to) { cur = evtsAsc[i]; i++ }
+  if (cur) pts.push({ ts: to, v: cur.balance, since: cur.ts, est: !(cur.ts > to - stride) })
   return pts
 }
 
@@ -266,6 +368,9 @@ let chartInst: echarts.ECharts | null = null
 function renderChart() {
   if (!chartEl.value) return
   if (!chartInst) chartInst = echarts.init(chartEl.value)
+  // 容器尺寸对不上就先 resize：首次渲染可能在 v-show 翻转前后发生，
+  // init 拿到的尺寸/DPR 与当前不一致时会整幅画不出来（实测踩中）
+  else if (chartInst.getWidth() !== chartEl.value.clientWidth) chartInst.resize()
   if (!hasData.value) { chartInst.clear(); return }
 
   const now = Date.now()
@@ -273,8 +378,7 @@ function renderChart() {
 
   // 折叠：总采样点超上限时倍增步长整体重建（所有账号共享同一网格）
   let stride = STRIDE0
-  const allow = selectedSet.value
-  const keys = accountKeys.value.filter((k) => !allow.size || allow.has(k))
+  const keys = chartKeys.value
   const evtsOf = new Map<string, BalanceEvent[]>()
   let total = 0
   const build = (ms: number) => {
@@ -312,11 +416,15 @@ function renderChart() {
     const est: ([number, number, number] | null)[] = g.map((p) => (p && p.est ? [p.ts, p.v, p.since] : null))
     const label = labelOf(k)
     legendNames.push(label)
+    // 观测点太少时画不出线（connectNulls=false 下孤立单点不渲染），打开 symbol
+    // 让「只有一个观测」也可见——首见基线场景就是这样
+    const sparse = obs.filter(Boolean).length <= 2
     series.push({
       name: label,
       type: 'line',
       data: obs,
-      showSymbol: false,
+      showSymbol: sparse,
+      symbolSize: 6,
       connectNulls: false,
       lineStyle: { color, width: 2, cap: 'round', join: 'round' },
       itemStyle: { color },
@@ -359,7 +467,9 @@ function renderChart() {
         return lines.join('')
       },
     },
-    xAxis: { type: 'time', ...axisStyle({ showGrid: false }) },
+    // min/max 钉住所选窗口：观测点刚起步时只有一簇近 `now` 的点，自适应
+    // 范围会飘到未来去（实测轴跑到 +29h）；钉住后窗口语义与下拉框一致
+    xAxis: { type: 'time', min: from, max: now, ...axisStyle({ showGrid: false }) },
     yAxis: { type: 'value', ...axisStyle({ formatter: (v: number) => compactNum(v) }) },
     series,
   }, { notMerge: true })
@@ -372,11 +482,14 @@ useAutoRefresh(load)
 watch(windowHours, load)
 // 账号筛选只重画（数据已缓存），不重新拉
 watch(selected, () => { renderChart() })
+// 临期筛选只改参与绘图的账号集，数据不动
+watch(onlyExpiring, () => { renderChart() })
 
 onMounted(() => {
   window.addEventListener('resize', onResize)
   window.addEventListener('lab:theme', onThemePaint)
   load()
+  loadExpiring()
 })
 
 onBeforeUnmount(() => {
