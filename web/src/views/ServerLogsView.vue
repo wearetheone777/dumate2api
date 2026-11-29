@@ -22,7 +22,14 @@
         <a-select v-model:value="channel" size="small" style="width: 130px" :options="channelOptions" />
         <a-select v-model:value="level" size="small" style="width: 110px" :options="levelOptions" />
         <a-input v-model:value="keyword" size="small" allow-clear placeholder="关键字" style="width: 200px" />
-        <a-switch v-model:checked="follow" size="small" checked-children="跟随" un-checked-children="暂停" />
+        <!-- 小尺寸 a-switch 不渲染 checked-children 文字（CLAUDE.md 纪律），
+             跟随/暂停两个态外观一样，必须把状态写在外部标签上 -->
+        <label class="flex items-center gap-1.5 cursor-pointer" title="开启：新日志到达自动滚动到底部；关闭：暂停滚动，方便翻历史">
+          <span class="text-xs whitespace-nowrap" :class="follow ? 'text-cyan-600 dark:text-cyan-400' : 'text-slate-500'">
+            {{ follow ? '跟随中' : '已暂停' }}
+          </span>
+          <a-switch v-model:checked="follow" size="small" />
+        </label>
         <a-tag :color="connected ? 'green' : 'default'">{{ connected ? 'SSE 已连接' : 'SSE 未连接' }}</a-tag>
         <span class="text-xs text-slate-400">
           共 {{ visibleRows.length }} 行<template v-if="channel === ''">（chat {{ byChannel.chat || 0 }} / task {{ byChannel.task || 0 }} / sys {{ byChannel.sys || 0 }}）</template>/ 每频道容量 {{ capacity }}

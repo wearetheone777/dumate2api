@@ -35,13 +35,18 @@
         </template>
       </div>
       <a-space v-if="channel === 'traework' || hasRate">
-        <a-switch
+        <!-- 小尺寸 a-switch 不渲染 checked-children 文字（CLAUDE.md 纪律），
+             状态写在外部标签上 -->
+        <label
           v-if="channel === 'traework'"
-          v-model:checked="visibleOnly"
-          size="small"
-          checked-children="仅可见"
-          un-checked-children="全部"
-        />
+          class="flex items-center gap-1.5 cursor-pointer"
+          title="开启：只显示对当前账号可见的模型；关闭：显示全部"
+        >
+          <span class="text-xs whitespace-nowrap" :class="visibleOnly ? 'text-cyan-600 dark:text-cyan-400' : 'text-slate-500'">
+            {{ visibleOnly ? '仅可见' : '全部' }}
+          </span>
+          <a-switch v-model:checked="visibleOnly" size="small" />
+        </label>
         <!-- 清缓存重取：换了会员等级 / 新加账号后不必等 TTL 到期 -->
         <a-button v-if="channel === 'traework'" size="small" @click="emit('clear-cache')">
           清缓存重取
