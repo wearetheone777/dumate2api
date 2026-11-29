@@ -184,6 +184,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { App } from 'ant-design-vue'
+import { quietError, clearQuietError } from '@/utils/quietToast'
 import { useRouter } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
 import client from '@/api/client'
@@ -241,8 +242,11 @@ async function load() {
     scheduleMinutes.value = data.schedule_minutes
     scheduleActive.value = data.schedule_active
     active.value = data.active || []
+    clearQuietError('ops-alerts')
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '读取告警配置失败')
+    // load() 挂在 useAutoRefresh 上：连续失败只弹第一次（10s 档坏接口 =
+    // 每分钟 6 条同样的 toast），成功后复位。手动保存/评估的报错不走这里
+    quietError(message.error, 'ops-alerts', e?.response?.data?.error || '读取告警配置失败')
   } finally {
     loading.value = false
   }

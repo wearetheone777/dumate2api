@@ -121,6 +121,7 @@ import client from '@/api/client'
 import { SERIES, INK, TOOLTIP_BASE, axisStyle, compactNum, exactNum } from '@/utils/chartTheme'
 import { useAutoRefresh } from '@/stores/ui'
 import { smartPrecision } from '@/utils/statPrecision'
+import { quietError, clearQuietError } from '@/utils/quietToast'
 
 // ECharts 按需引入：折线图需要的模块
 import * as echarts from 'echarts/core'
@@ -351,10 +352,13 @@ async function load() {
       }
       webNames.value = m
     } catch { /* 显示名解析失败不挡主视图，键原样显示 */ }
+    clearQuietError('balance-trend')
     await nextTick()
     renderChart()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '读取余额流水失败')
+    // load() 挂在 useAutoRefresh 上：连续失败只弹第一次（10s 档坏接口 =
+    // 每分钟 6 条同样的 toast），成功后复位。手动观测的报错不走这里
+    quietError(message.error, 'balance-trend', e?.response?.data?.error || '读取余额流水失败')
   } finally {
     loading.value = false
   }
