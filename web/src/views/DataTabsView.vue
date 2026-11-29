@@ -14,26 +14,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useTabQuery } from '@/utils/useTabQuery'
 import BackupView from './BackupView.vue'
 import StorageView from './StorageView.vue'
 
-const route = useRoute()
-const router = useRouter()
-
-const TABS = ['backup', 'storage']
-function initial(): string {
-  const t = String(route.query.tab || '')
-  return TABS.includes(t) ? t : 'backup'
-}
-const tab = ref(initial())
-
-watch(() => route.query.tab, (v) => {
-  const t = String(v || '')
-  if (TABS.includes(t) && t !== tab.value) tab.value = t
-})
-watch(tab, (t) => {
-  if (String(route.query.tab || '') !== t) router.replace({ query: { ...route.query, tab: t } })
-})
+const tab = useTabQuery(['backup', 'storage'])
 </script>

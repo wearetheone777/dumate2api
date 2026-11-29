@@ -14,27 +14,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
 import { isAdmin } from '@/stores/auth'
+import { useTabQuery } from '@/utils/useTabQuery'
 import KeysView from './KeysView.vue'
 import AgentSetupView from './AgentSetupView.vue'
 
-const route = useRoute()
-const router = useRouter()
-
-const TABS = isAdmin ? ['keys', 'setup'] : ['keys']
-function initial(): string {
-  const t = String(route.query.tab || '')
-  return TABS.includes(t) ? t : 'keys'
-}
-const tab = ref(initial())
-
-watch(() => route.query.tab, (v) => {
-  const t = String(v || '')
-  if (TABS.includes(t) && t !== tab.value) tab.value = t
-})
-watch(tab, (t) => {
-  if (String(route.query.tab || '') !== t) router.replace({ query: { ...route.query, tab: t } })
-})
+const tab = useTabQuery(isAdmin ? ['keys', 'setup'] : ['keys'])
 </script>
