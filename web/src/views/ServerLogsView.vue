@@ -133,10 +133,15 @@ function doExport() {
   window.open(logsApi.exportUrl(exportDays.value))
 }
 
+// 竞态守卫：筛选/通道/关键字防抖并发触发，慢响应晚到会覆盖新结果
+let logSeq = 0
+
 async function load() {
+  const seq = ++logSeq
   loading.value = true
   try {
     const { data } = await logsApi.list({ level: level.value, keyword: keyword.value, channel: channel.value, limit: 500 })
+    if (seq !== logSeq) return // 旧筛选的慢响应，作废
     rows.value = data.rows
     byChannel.value = data.byChannel || {}
     capacity.value = data.capacity

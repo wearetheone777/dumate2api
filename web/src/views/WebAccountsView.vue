@@ -563,7 +563,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import TrashButton from '@/components/TrashButton.vue'
 import ExpiringTag from '@/components/ExpiringTag.vue'
@@ -648,6 +648,10 @@ const addMode = ref<'browser' | 'manual'>('browser')
 const browserAvailable = ref(true)
 const loginSession = ref<any>(null)
 let pollTimer: any = null
+// 连续失败计数：后端重启期间恒定 1.5s 重打是风暴，指数退避封顶 15s
+let pollFails = 0
+// 「保存成功 → 1.2s 后关弹窗」的定时器句柄（卸载时清）
+let addCloseTimer: ReturnType<typeof setTimeout> | null = null
 
 const loginAlertType = computed(() => {
   const s = loginSession.value?.status
@@ -898,16 +902,29 @@ async function startBrowserLogin() {
 
 async function pollLogin() {
   const q = form.name ? `?name=${encodeURIComponent(form.name)}` : ''
-  const { data } = await client.get(`/web-accounts/login/poll${q}`)
-  loginSession.value = data
-  if (data.status === 'saved') {
-    stopPoll()
-    message.success(`已添加账号：${data.account?.name ?? ''}`)
-    await load()
-    setTimeout(() => { addOpen.value = false }, 1200)
-  } else if (data.status === 'failed' || data.status === 'cancelled') {
-    stopPoll()
-    if (data.status === 'failed') message.error(data.message || '登录失败')
+  try {
+    const { data } = await client.get(`/web-accounts/login/poll${q}`)
+    loginSession.value = data
+    if (data.status === 'saved') {
+      stopPoll()
+      pollFails = 0
+      message.success(`已添加账号：${data.account?.name ?? ''}`)
+      await load()
+      if (addCloseTimer) clearTimeout(addCloseTimer)
+      addCloseTimer = setTimeout(() => { addOpen.value = false }, 1200)
+    } else if (data.status === 'failed' || data.status === 'cancelled') {
+      stopPoll()
+      if (data.status === 'failed') message.error(data.message || '登录失败')
+    } else {
+      pollFails = 0
+    }
+  } catch (e: any) {
+    // 原实现无 catch：一次网络错误 = 游离 rejection，且 interval 不停、每 tick 再抛
+    pollFails += 1
+    if (pollFails >= 3) {
+      stopPoll()
+      message.error(e?.response?.data?.error || '轮询登录状态失败，已停止（可重新点「浏览器登录」）')
+    }
   }
 }
 
@@ -1078,6 +1095,12 @@ async function openDetail(a: WebAccount) {
 // 在 Qoder / WorkBuddy 通道下打开本页会去打搭子的 /web-accounts 与
 // /login-url（无账号时 502/空数据），纯属多余请求。
 const isDirectView = () => isTw.value || isQw.value || isQd.value || isWb.value
+
+// 浏览器登录等待中切走页面：不清理的话轮询与关弹窗定时器在卸载后继续跑
+onBeforeUnmount(() => {
+  stopPoll()
+  if (addCloseTimer) { clearTimeout(addCloseTimer); addCloseTimer = null }
+})
 
 onMounted(async () => {
   if (isDirectView()) return

@@ -2381,7 +2381,7 @@ function renderChart() {
 
 // 千问办公的数据单独拉：它走的是 /qwenwork/* 而不是搭子那套接口，
 // 两者混在一个 Promise.all 里会让任一通道故障拖垮整页。
-async function refreshQw() {
+async function refreshQw(seq = 0) {
   loading.value = true
   error.value = ''
   try {
@@ -2396,6 +2396,7 @@ async function refreshQw() {
       // 这样切通道时看到的是同一套指标，不用重新适应。
       client.get(`/usage/overview?days=14&channel=qwenwork`).catch(() => ({ data: null })),
     ])
+    if (seq && seq !== dashSeq) return // 旧通道的慢响应，作废
     qw.value = c.data
     qwDaily.value = d.data.rows
     qwAccounts.value = (a.data && a.data.accounts) || []
@@ -2416,7 +2417,7 @@ async function refreshQw() {
   }
 }
 
-async function refreshQd() {
+async function refreshQd(seq = 0) {
   loading.value = true
   error.value = ''
   try {
@@ -2433,6 +2434,7 @@ async function refreshQd() {
       // 今日用量：与其它通道同一数据源（按当前区域过滤）
       client.get(`/usage/overview?days=14&channel=qoder${r ? `&region=${r}` : ''}`).catch(() => ({ data: null })),
     ])
+    if (seq && seq !== dashSeq) return // 旧通道的慢响应，作废
     qdDashAccounts.value = (d.data.accounts || []) as QoderDashboardAccount[]
     qdSummary.value = d.data.summary || null
     if (c) {
@@ -2464,7 +2466,7 @@ async function refreshQd() {
 // TRAE Work 的数据分三路拉：额度（/traework/credits）、用量（/usage 按通道
 // 过滤）、通道元信息（system/status）。与千问分开是因为两者的账完全不同，
 // 混在一个 Promise.all 里会让任一通道故障拖垮整页。
-async function refreshTw() {
+async function refreshTw(seq = 0) {
   loading.value = true
   error.value = ''
   try {
@@ -2478,6 +2480,7 @@ async function refreshTw() {
       traeworkApi.dashboard(r).catch(() => ({ data: null })),
       traeworkApi.creditRecords(200, r).catch(() => ({ data: { rows: [], window: { cost: 0, requests: 0, exact: 0 } } })),
     ])
+    if (seq && seq !== dashSeq) return // 旧通道的慢响应，作废
     twRows.value = c.data.rows || []
     twSummary.value = c.data.summary || null
     twExpiring.value = c.data.expiring || []
@@ -2500,7 +2503,7 @@ async function refreshTw() {
 
 // WorkBuddy 仪表盘：指标卡（本地 dashboard + credits）+ 趋势 + 账号健康快照。
 // 签到仅国内版有；国际视图不显示签到统计
-async function refreshWb() {
+async function refreshWb(seq = 0) {
   loading.value = true
   error.value = ''
   try {
@@ -2510,6 +2513,7 @@ async function refreshWb() {
       client.get(`/usage/overview?days=14&channel=workbuddy${r ? `&region=${r}` : ''}`).catch(() => ({ data: null })),
       workbuddyApi.credits(r).catch(() => ({ data: { rows: [] } })),
     ])
+    if (seq && seq !== dashSeq) return // 旧通道的慢响应，作废
     wbDash.value = d.data
     usage.value = u.data
     wbCreditRows.value = c.data?.rows || []
@@ -2635,14 +2639,20 @@ async function onTestNotify() {
   }
 }
 
+// 竞态守卫：切换通道/区域时多个分支并发在途，慢的旧响应晚到会把
+// usage/loading 等共享 ref 覆盖成旧通道数据（图表画成别的通道的曲线）。
+// 每次 refresh 领号，各分支落库前比对。
+let dashSeq = 0
+
 async function refresh(force = false) {
   // 跨通道额度卡与当前通道无关（五个分支看同一张卡），页头刷新一并触发；
   // 不 await——它是独立的慢查询，不该拖住当前通道自己的首屏
   balanceCard.value?.load(force)
-  if (isTw.value) return refreshTw()
-  if (isQw.value) return refreshQw()
-  if (isQd.value) return refreshQd()
-  if (isWb.value) return refreshWb()
+  const seq = ++dashSeq
+  if (isTw.value) return refreshTw(seq)
+  if (isQw.value) return refreshQw(seq)
+  if (isQd.value) return refreshQd(seq)
+  if (isWb.value) return refreshWb(seq)
   loading.value = true
   error.value = ''
   try {
@@ -2662,6 +2672,7 @@ async function refresh(force = false) {
       // 健康横幅：端点失败静默降级为「不显示横幅」，不进 error 流
       fetchKeepaliveHealth().catch(() => null),
     ])
+    if (seq !== dashSeq) return // 旧通道的慢响应，作废
     status.value = s.data
     points.value = p.data
     accounts.value = a.data

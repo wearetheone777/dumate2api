@@ -1608,7 +1608,12 @@ const twTotals = computed(() => {
   }
 })
 
+// 竞态守卫：切通道/区域时两组并发在途，慢的旧响应晚到会把 rows/loading
+// 覆盖成旧通道数据。所有分支共用同一个序号：任何新触发都让旧响应作废。
+let ptsSeq = 0
+
 async function loadTw() {
+  const seq = ++ptsSeq
   loading.value = true
   try {
     const r = regionParam() as 'cn' | 'intl' | undefined
@@ -1618,6 +1623,7 @@ async function loadTw() {
       })),
       traeworkApi.credits(r).catch(() => ({ data: { count: 0, rows: [] } })),
     ])
+    if (seq !== ptsSeq) return // 旧通道的慢响应，作废
     twStatus.value = s.data as TraeworkStatus
     twRows.value = c.data.rows || []
     // 逐笔明细单独拉：额度表与明细是两个端点，一个失败不该拖垮另一个
@@ -1745,6 +1751,7 @@ const qdRecordColumns = [
 ]
 
 async function loadQd() {
+  const seq = ++ptsSeq
   loading.value = true
   try {
     const r = regionParam() as 'cn' | 'intl' | undefined
@@ -1761,6 +1768,7 @@ async function loadQd() {
         data: { rows: [] as QoderCreditRecord[], window: { cost: 0, requests: 0, exact: 0 }, since: null, recorded: 0 },
       })),
     ])
+    if (seq !== ptsSeq) return // 旧通道的慢响应，作废
     qdRows.value = c.data.rows || []
     qdExpiring.value = {
       count: c.data.summary?.expiringCount || 0,
@@ -1864,6 +1872,7 @@ const wbColumns = [
 ]
 
 async function loadWb(uids?: number[]) {
+  const seq = ++ptsSeq
   loading.value = true
   try {
     const r = regionParam() as 'cn' | 'intl' | undefined
@@ -1872,6 +1881,7 @@ async function loadWb(uids?: number[]) {
       // 点名补刷（P0-3）：只替换被点名的行，其余行保留当前显示值——接口只
       // 返回被刷新的账号，整表覆盖会让「没点名的行」凭空消失。
       const byId = new Map((data.rows || []).map((x) => [x.id, x]))
+      if (seq !== ptsSeq) return // 旧通道的慢响应，作废
       wbRows.value = wbRows.value.map((row) => byId.get(row.id) || row)
       const missed = uids.filter((id) => !byId.has(id))
       if (missed.length) wbMissingHint.value = `${missed.length} 个账号未返回结果（可能已停用或被删除）`
@@ -2099,6 +2109,7 @@ function opCheckinText(r?: string) {
 }
 
 async function loadOps() {
+  const seq = ++ptsSeq
   opLoading.value = true
   opError.value = ''
   try {
@@ -2109,6 +2120,7 @@ async function loadOps() {
     params.set('limit', '500')
     const { data } = await client.get(`/web-accounts/records?${params}`)
     // rowKey：ts 可能撞（同一毫秒多条），补上类型与序号
+    if (seq !== ptsSeq) return // 旧通道的慢响应，作废
     ops.value = {
       ...data,
       rows: (data.rows || []).map((r: any, i: number) => ({ ...r, rowKey: `${r.ts}-${r.type}-${i}` })),
@@ -2142,12 +2154,14 @@ async function loadOpAccounts() {
 }
 
 async function loadQw() {
+  const seq = ++ptsSeq
   loading.value = true
   try {
     const [credits, records] = await Promise.all([
       qwenworkApi.credits().catch((e: any) => ({ data: { ok: false, error: e?.message || '取不到千问积分' } })),
       qwenworkApi.creditRecords(200).catch(() => ({ data: { rows: [], window: { total: 0, requests: 0 } } })),
     ])
+    if (seq !== ptsSeq) return // 旧通道的慢响应，作废
     qwCredits.value = credits.data as QwCredits
     qwRecords.value = records.data.rows || []
     qwWindow.value = records.data.window || { total: 0, requests: 0 }
@@ -2331,12 +2345,14 @@ function pkgStateColor(p: PointsPackage) {
 }
 
 async function load(force = false) {
+  const seq = ++ptsSeq
   loading.value = true
   error.value = ''
   try {
     // 多账号（网页凭证）与单账号（本地后端）分别拉：一个失败不影响另一个显示
     try {
       const { data: ap } = await client.get('/web-accounts/points-all' + (force ? '?refresh=1' : ''))
+      if (seq !== ptsSeq) return // 旧通道的慢响应，作废
       allPoints.value = ap
     } catch (e) { /* 账号管理没配也不影响下面的明细 */ }
 

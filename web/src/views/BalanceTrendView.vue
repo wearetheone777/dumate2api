@@ -330,7 +330,11 @@ const eventColumns = [
 
 const selectedSet = computed(() => new Set(selected.value))
 
+// 竞态守卫：时间窗/自动刷新并发触发，慢响应晚到会按旧窗口重算选中集
+let balSeq = 0
+
 async function load() {
+  const seq = ++balSeq
   loading.value = true
   try {
     const now = Date.now()
@@ -342,6 +346,7 @@ async function load() {
       balanceApi.timeline({ from, limit: 0 }),
       balanceApi.timeline({ to: from, limit: 2000 }).catch(() => ({ data: { rows: [] as BalanceEvent[] } })),
     ])
+    if (seq !== balSeq) return // 旧窗口的慢响应，作废
     windowRows.value = win.data.rows || []
     const carryMap = new Map<string, BalanceEvent>()
     for (const r of preRes.data.rows || []) {

@@ -258,6 +258,8 @@ async function loadAccountAlerts() {
   if (channelStore.current !== 'traework') { accountAlerts.value = 0; return }
   try {
     const { data } = await client.get('/traework/status')
+    // 请求在途期间切走了通道：晚到的 TRAE 计数不能挂到别的通道上
+    if (channelStore.current !== 'traework') return
     const a = data.alerts || {}
     accountAlerts.value = (a.needRelogin || 0) + (a.exhausted || 0) + (a.disabled || 0)
   } catch { accountAlerts.value = 0 }

@@ -1225,7 +1225,9 @@ const wbColumns = [
   { title: '多模态', key: 'multimodal', width: '8%' },
 ]
 
+let modelsSeq = 0
 async function loadWb(force = false) {
+  const seq = ++modelsSeq
   const r = regionParam() as 'cn' | 'intl' | undefined
   try {
     const [m, c, s] = await Promise.all([
@@ -1235,6 +1237,7 @@ async function loadWb(force = false) {
       workbuddyApi.credits(r).catch((e: any) => ({ data: { count: 0, rows: [], error: e?.response?.data?.error || e?.message || '查询失败' } })),
       workbuddyApi.status(r).catch(() => ({ data: { ready: false, accounts: 0, rows: [] } })),
     ])
+    if (seq !== modelsSeq) return // 旧区域的慢响应，作废
     wbModels.value = m.data.models || []
     wbError.value = m.data.error || ''
     wbCredits.value = c.data.rows || []
@@ -1380,6 +1383,7 @@ const qdTotals = computed(() => {
 })
 
 async function loadQd(force = false) {
+  const seq = ++modelsSeq
   try {
     // 三份并行：/qoder/models（倍率 + 上下文，顶部计数用）、
     // /models/info?channel=qoder（统一形状，表格与倍率排序用）、额度。
@@ -1390,6 +1394,7 @@ async function loadQd(force = false) {
         .catch(() => ({ data: { rows: [] as ModelInfoRow[], error: '' } })),
       qoderApi.credits(regionStore.current).catch((e: any) => ({ data: { rows: [] as QoderCreditRow[], error: e?.response?.data?.error || e?.message || '查询失败' } })),
     ])
+    if (seq !== modelsSeq) return // 旧区域的慢响应，作废
     qdModels.value = (m.data.models || []).slice().sort((a, b) => (a.rate ?? 99) - (b.rate ?? 99))
     qdError.value = m.data.error || ''
     qdInfoRows.value = info.data.rows || []
@@ -1827,6 +1832,7 @@ const twReasoningModels = computed(() => twModels.value.filter((m: any) => m.rea
 const twMaxModels = computed(() => twModels.value.filter((m: any) => m.maxMode))
 
 async function loadTwModels(force = false) {
+  const seq = ++modelsSeq
   const [m, credits, usage, info, links] = await Promise.all([
     traeworkApi.models({ refresh: force, region: twRegion.value })
       .catch((e: any) => ({ data: { models: [], total: 0, error: e?.message || '取模型列表失败', fetchedAt: 0, rateNote: '' } })),
@@ -1837,6 +1843,7 @@ async function loadTwModels(force = false) {
       .catch(() => ({ data: { rows: [], error: '' } })),
     traeworkApi.links().catch(() => ({ data: null as TraeworkLinks | null })),
   ])
+  if (seq !== modelsSeq) return // 旧区域的慢响应，作废
   twModels.value = m.data.models || []
   twFetchedAt.value = m.data.fetchedAt || 0
   twError.value = m.data.error || ''

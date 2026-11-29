@@ -347,7 +347,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { App } from 'ant-design-vue'
 import PageHeader from '@/components/PageHeader.vue'
 import TrashButton from '@/components/TrashButton.vue'
@@ -471,6 +471,8 @@ const loginExpiresAt = ref(0)
 const loginRemain = ref(0)
 const cancelLoading = ref(false)
 let loginTimer: ReturnType<typeof setTimeout> | null = null
+// 连续失败计数：供轮询退避用（成功后清零）
+let loginPollFails = 0
 let loginTick: ReturnType<typeof setInterval> | null = null
 // 账号区域跟随顶栏切换器（当前区域视图）——两个独立视图各登各区的账号
 const loginRegion = computed<'cn' | 'intl'>(() => regionStore.current)
@@ -702,7 +704,7 @@ function gotoPaste() {
 }
 
 /** 轮询回环登录状态直到终态 */
-function scheduleLoginPoll() {
+function scheduleLoginPoll(delayMs = 1500) {
   const sid = loginSessionId.value
   if (!sid) return
   loginTimer = setTimeout(async () => {
@@ -724,12 +726,15 @@ function scheduleLoginPoll() {
         if (data.error) loginError.value = data.error
         return
       }
+      loginPollFails = 0
       scheduleLoginPoll()
     } catch (e: any) {
-      // 网络抖动不该打死整个流程：继续轮询（终态由后端给）
-      scheduleLoginPoll()
+      // 网络抖动不该打死整个流程：继续轮询（终态由后端给）。
+      // 但恒定 1.5s 重打在后端重启期间是持续风暴——连续失败指数退避，封顶 15s
+      loginPollFails += 1
+      scheduleLoginPoll(Math.min(1500 * 2 ** (loginPollFails - 1), 15000))
     }
-  }, 1500)
+  }, delayMs)
 }
 
 /** 取消这次回环登录：停轮询 + 让后端关掉监听 */
@@ -826,6 +831,10 @@ async function submitCallback() {
 
 // 本页只在 TRAE 通道下有意义——其余通道由 WebAccountsView 的对应分支渲染
 onMounted(() => { if (isTraework()) load() })
+// 用户停在登录弹窗直接切路由：不清理的话轮询链与倒计时在卸载后继续跑
+onBeforeUnmount(() => {
+  stopLoginTimers()
+})
 watch(() => channelStore.current, () => { selectedIds.value = []; if (isTraework()) load() })
 // 切区域重拉：账号列表与额度都按当前区域视图。选中集合一并清空——批量操作
 // 只应作用于当前视图里看得见的账号。

@@ -697,7 +697,13 @@ function onTableChange(p: { current: number }) {
   load()
 }
 
+// 竞态守卫：筛选/通道/区域/翻页/自动刷新五处触发，慢响应晚到会覆盖新条件。
+// 消费明细是独立接口，与主列表各领各的序号（共用一个会互相取消）。
+let reqlogSeq = 0
+let pointsSeq = 0
+
 async function load() {
+  const seq = ++reqlogSeq
   if (tab.value === 'points') return loadPoints()
   loading.value = true
   try {
@@ -715,6 +721,7 @@ async function load() {
     const r = regionParam()
     if (r) params.set('region', r)
     const { data: d } = await client.get('/reqlogs?' + params.toString())
+    if (seq !== reqlogSeq) return // 旧条件的慢响应，作废
     data.value = d
     clearQuietError('reqlogs')
     loadError.value = ''
@@ -729,6 +736,7 @@ async function load() {
 }
 
 async function loadPoints() {
+  const seq = ++pointsSeq
   pointsLoading.value = true
   try {
     const params = new URLSearchParams({
@@ -744,6 +752,7 @@ async function loadPoints() {
       ...r,
       rowKey: `${r.account_id}-${r.ts}-${r.points}-${i}`,
     }))
+    if (seq !== pointsSeq) return // 旧条件的慢响应，作废
     points.value = { ...d, rows }
     clearQuietError('reqlogs-points')
     pointsError.value = ''

@@ -1049,7 +1049,12 @@ function refresh() {
   load()
 }
 
+// 竞态守卫：days/通道/区域/自动刷新四处都能并发触发，慢的旧响应晚到
+// 会把 data/credits 覆盖成旧筛选条件的结果
+let usageSeq = 0
+
 async function load() {
+  const seq = ++usageSeq
   loading.value = true
   // 每次加载都重置 TRAE 的「已取到」标志：切通道时旧值 true 会先闪一次空态
   twLoaded.value = false
@@ -1069,6 +1074,7 @@ async function load() {
       // 全价窗口与 overview 对齐（hours=days*24）；失败不影响主视图
       client.get(`/usage/agg?hours=${days.value * 24}${ch ? `&channel=${ch}` : ''}`).catch(() => null),
     ])
+    if (seq !== usageSeq) return // 旧条件的慢响应，作废
     data.value = usage.data
     agg.value = (aggRes as any)?.data || null
     if (isTw.value) {
