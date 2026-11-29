@@ -520,6 +520,7 @@ import type { ReqLogRow, ReqLogsData, PointsRecord, PointsRecordsData } from '@/
 import { useAutoRefresh } from '@/stores/ui'
 import { App } from 'ant-design-vue'
 import { quietError, clearQuietError } from '@/utils/quietToast'
+import { fmtTime, fmtMs, fmtQw } from '@/utils/format'
 
 const { message } = App.useApp()
 
@@ -658,15 +659,9 @@ const pagination = computed(() => ({
   showTotal: (t: number) => `共 ${t} 条`,
 }))
 
-const fmtTime = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: false })
 const fmtNum = (n: number) => (n || 0).toLocaleString('zh-CN')
-// 千问积分保留 4 位：实测单次消耗 0.0025，按 2 位显示会变成 0
-const fmtQw = (n: number | null | undefined) =>
-  n == null ? '—' : Number(n).toLocaleString('zh-CN', { maximumFractionDigits: 4 })
 // 千问不再区分扣费池：上游停发每日免费额度后只剩付费池一个来源，
 // 「每日免费 / 付费」两栏恒为 0 与全额。
-const fmtMs = (ms: number | null | undefined) =>
-  typeof ms !== 'number' ? '—' : ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms}ms`
 const compact = (n: number) => (n >= 10000 ? `${(n / 1000).toFixed(1)}k` : String(n ?? 0))
 
 function uaShort(ua?: string) {

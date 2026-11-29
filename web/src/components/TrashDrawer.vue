@@ -87,6 +87,7 @@ import { computed, ref, watch } from 'vue'
 import { App, Modal } from 'ant-design-vue'
 import { trashApi, type TrashEntry, type TrashList, type TrashChannel } from '@/api/trash'
 import { CHANNELS } from '@/stores/channel'
+import { fmtTime } from '@/utils/format'
 
 // message 走 App.useApp() 的上下文（App.vue 已包 <a-app>），静态方法拿不到主题上下文
 const { message } = App.useApp()
@@ -108,11 +109,6 @@ const cols = [
   { title: '可恢复至', key: 'expiresAt', width: 140 },
   { title: '操作', key: 'action', width: 170 },
 ]
-
-function fmtTime(ts: number | null): string {
-  if (!ts) return '—'
-  return new Date(ts).toLocaleString('zh-CN', { hour12: false })
-}
 
 async function load() {
   loading.value = true

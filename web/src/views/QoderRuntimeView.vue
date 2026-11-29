@@ -447,6 +447,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import { qoderApi } from '@/api/qoder'
 import type { QoderAccount, QoderAutoCheckin, QoderRuntime, QoderRuntimeConfig, QoderModelLocks } from '@/api/qoder'
 import { regionParam, regionStore } from '@/stores/region'
+import { fmtTime } from '@/utils/format'
 import { isAdmin } from '@/stores/auth'
 
 const { message } = App.useApp()
@@ -565,10 +566,7 @@ function fmtQ(v: number | null | undefined) {
   const n = Number(v)
   return Math.abs(n) >= 100 ? n.toFixed(0) : n.toFixed(2)
 }
-function dateText(ts: number | null) {
-  if (!ts) return '—'
-  return new Date(ts).toLocaleString('zh-CN', { hour12: false })
-}
+const dateText = fmtTime
 function triggerText(t: string) {
   return ({ scheduled: '定时', catchup: '补跑', manual: '手动', enable: '启用即跑' } as Record<string, string>)[t] || t
 }

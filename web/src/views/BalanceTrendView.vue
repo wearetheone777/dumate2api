@@ -128,6 +128,7 @@ import * as echarts from 'echarts/core'
 import { LineChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent, LegendComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
+import { fmtTime } from '@/utils/format'
 
 echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer])
 
@@ -257,7 +258,6 @@ function keyOf(key: string): string {
   return `${CH_LABEL[key.slice(0, i)] || key.slice(0, i)} · #${key.slice(i + 1)}`
 }
 
-const fmtTime = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: false })
 
 // ---- 窗口消耗（口径同 balance-hist.rate()：带符号 delta 汇总，基线行跳过）----
 // 只数「被观测到的变动」——未观测时段的消耗没被记账，所以这是下界

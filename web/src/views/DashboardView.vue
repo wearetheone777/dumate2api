@@ -2191,8 +2191,6 @@ const qwRecordColumns = [
 const fmt = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
 // 千问的积分单位很小（单次请求 0.0025 级别），两位小数会把它们全显示成 0.00。
 // 所以这个通道单独用四位小数——与 PointsView 的口径一致。
-const fmtQw = (n: number | null | undefined) =>
-  n == null ? '—' : n.toLocaleString('zh-CN', { maximumFractionDigits: 4 })
 const dateTimeText = (ts: number) =>
   new Date(ts).toLocaleString('zh-CN', { hour12: false })
 
@@ -2202,10 +2200,6 @@ const dateTimeText = (ts: number) =>
 // 无时间戳（旧数据）一律当陈旧，有时间戳则过 30 分钟算陈旧。
 const errFresh = (a: { lastError?: string; lastErrorAt?: number | null }) => lastErrorFresh(a)
 const errTimeText = (ts: number | null | undefined) => errorWhen(ts)
-const compact = (n: number) =>
-  n >= 1e9 ? (n / 1e9).toFixed(2) + 'B'
-    : n >= 1e6 ? (n / 1e6).toFixed(2) + 'M'
-    : n >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : String(n)
 
 const todayTokensText = computed(() =>
   stats.value ? compact(stats.value.today.total_tokens) : '—')
@@ -2301,6 +2295,7 @@ import {
   GridComponent, TooltipComponent, LegendComponent, DataZoomComponent,
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
+import { compact, fmtQw } from '@/utils/format'
 
 echarts.use([
   LineChart, GridComponent, TooltipComponent, LegendComponent,

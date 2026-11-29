@@ -677,6 +677,7 @@ import { CanvasRenderer } from 'echarts/renderers'
 import { SERIES, INK, TOOLTIP_BASE, axisStyle, countAxis, exactNum, barSeries } from '@/utils/chartTheme'
 import { quietError, clearQuietError } from '@/utils/quietToast'
 import { useAutoRefresh } from '@/stores/ui'
+import { fmtMs, compact, fmtQw } from '@/utils/format'
 
 echarts.use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
 
@@ -911,9 +912,6 @@ const wbColumns = [
   { title: '今日签到', key: 'checkin' },
 ]
 
-// 积分保留 2~4 位：实测单次消耗 0.0025，按 2 位显示会变成 0
-const fmtQw = (n: number | null | undefined) =>
-  n == null ? '—' : Number(n).toLocaleString('zh-CN', { maximumFractionDigits: 4 })
 
 // 额度刷新时刻（上游 active_wallet 的 valid_to = 月度额度刷新点）
 const fmtReset = (s: string) => {
@@ -925,11 +923,6 @@ const fmtReset = (s: string) => {
 
 // 「未标注」= channel 字段上线前的历史记录。不并入任一通道——那会让
 // 搭子的历史数字凭空变大，而用户无从察觉。
-// 首字延迟的展示格式：与请求日志页保持一致（秒/毫秒自动切换）
-function fmtMs(ms?: number | null) {
-  if (ms == null) return '—'
-  return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms}ms`
-}
 
 // 已按单通道过滤时服务端不返回 by_channel（只会得到一行自己的数据），
 // 此时不再显示「按通道」区块
@@ -970,10 +963,6 @@ const twColumns = [
 ]
 
 const fmt = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
-const compact = (n: number) =>
-  n >= 1e9 ? (n / 1e9).toFixed(1) + 'B'
-    : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M'
-    : n >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : String(n)
 
 const successRateText = computed(() => {
   const r = data.value?.cards.today.success_rate

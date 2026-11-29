@@ -327,6 +327,7 @@ import client from '@/api/client'
 import { channelStore, isTraework, isQwenwork, isQoder, channelLabel } from '@/stores/channel'
 import { isAdmin } from '@/stores/auth'
 import type { ApiKey, KeysData } from '@/api/keys'
+import { fmtTime, compact } from '@/utils/format'
 
 const data = ref<KeysData | null>(null)
 const loading = ref(false)
@@ -445,9 +446,7 @@ function quotaText(k: ApiKey) {
   return { used, over, text: parts.join(' · ') }
 }
 
-const compact = (n: number) =>
-  n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : String(n)
-const dateText = (ts: number) => new Date(ts).toLocaleString('zh-CN')
+const dateText = fmtTime
 
 function stateText(k: ApiKey) {
   if (!k.enabled) return '已停用'

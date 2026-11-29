@@ -1,0 +1,53 @@
+// web/src/utils/format.ts - 展示格式化的统一口径（纯函数，无依赖）
+//
+// 为什么收敛：同一批 token 数 / 耗时 / 时间戳在各页各写一份 toLocaleString，
+// 阈值与位数各自漂移（compact 有 4 份：1e4/k、1e3/K、1e6/M(2)、1e6/M(1)；
+// fmtMs 有 1 位与 2 位两种）——同一列数字跨页对不上，读者会怀疑显示坏了。
+//
+// 口径对齐现状中的多数派，迁移后各页显示以这里为准：
+//   - compact：B/M 两位小数、K 一位（与 Dashboard/Keys 现状一致；
+//     UsageView 的 B/M 一位小数升为两位，更精确）
+//   - fmtMs：≥1s 显示两位小数的秒，否则毫秒（PointsView 的一位小数升为两位）
+//   - 时间一律 24 小时制（控制台语境；AccountView/KeysView 的 dateText
+//     原为 12 小时制，迁移后统一 24h）
+//   - 千问积分 4 位小数（单次消耗 0.0025 级，2 位会全显示成 0）
+//
+// ReqLogsView 的 compact（阈值 1e4、小写 k）刻意**不迁移**：请求日志表
+// 高频出现 4 位数 token 数，按 1e3 缩写会把 9876 显示成 9.9K——那是
+// 该页的刻意行为，不是漂移。
+
+/** 全量时间戳：zh-CN 24 小时制（yyyy/M/d hh:mm:ss）；空值如实 '—' */
+export function fmtTime(ts: number | null | undefined): string {
+  if (ts == null || !Number.isFinite(ts)) return '—'
+  return new Date(ts).toLocaleString('zh-CN', { hour12: false })
+}
+
+/** 短时间戳：月/日 时:分（列表里同一天的行占多数时用，省宽度） */
+export function fmtTimeShort(ts: number | null | undefined): string {
+  if (ts == null || !Number.isFinite(ts)) return '—'
+  return new Date(ts).toLocaleString('zh-CN', {
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  })
+}
+
+/** 耗时：秒/毫秒自动切换；空值如实 '—' */
+export function fmtMs(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms)) return '—'
+  return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms}ms`
+}
+
+/** 文本版紧凑数：12.3K / 4.56M / 1.23B（轴上用的在 chartTheme.compactNum，别混用） */
+export function compact(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return '—'
+  const abs = Math.abs(n)
+  if (abs >= 1e9) return `${(n / 1e9).toFixed(2)}B`
+  if (abs >= 1e6) return `${(n / 1e6).toFixed(2)}M`
+  if (abs >= 1e3) return `${(n / 1e3).toFixed(1)}K`
+  return String(n)
+}
+
+/** 千问积分：4 位小数（实测单次消耗 0.0025，按 2 位显示会变成 0） */
+export function fmtQw(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return '—'
+  return Number(n).toLocaleString('zh-CN', { maximumFractionDigits: 4 })
+}

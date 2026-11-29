@@ -156,6 +156,10 @@ import { channelStore, isQoder } from '@/stores/channel'
 import { qoderApi } from '@/api/qoder'
 import type { QoderStatus, QoderAccount } from '@/api/qoder'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
+import { fmtTime } from '@/utils/format'
+
+// 时间戳格式化统一走 utils/format（原 dateText 与它同口径，24 小时制）
+const dateText = fmtTime
 
 const router = useRouter()
 const status = ref<QoderStatus | null>(null)
@@ -168,7 +172,7 @@ const subText = computed(() =>
   status.value?.ready ? 'Qoder 登录态与 token 到期（凭证自持，无需客户端）' : 'Qoder 登录态 · 不可用')
 
 const expired = (ts: number | null) => !!ts && Date.now() >= ts
-const dateText = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: false })
+
 // lastError 的新鲜度判定收敛在 utils/lastError（无时间戳=陈旧）
 const errFresh = (a: QoderAccount) => lastErrorFresh(a)
 const errTime = (ts: number | null) => errorWhen(ts)

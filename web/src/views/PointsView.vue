@@ -1527,6 +1527,7 @@ import type { WorkBuddyCreditRow, WorkBuddyBusy, WorkBuddyGrowth, WorkBuddyUsage
 import type { PointsData, PointsPackage, AllPointsData, AccountPoints } from '@/api/points'
 import type { RecordsData } from '@/api/records'
 import { SERIES, INK, TOOLTIP_BASE, axisStyle, compactNum, exactNum, barSeries } from '@/utils/chartTheme'
+import { fmtMs, fmtQw } from '@/utils/format'
 
 echarts.use([BarChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer])
 
@@ -2087,8 +2088,6 @@ const opTypeText = (t: string) => ops.value?.types?.[t] || t
 const opTypeColor = (t: string) =>
   t === 'checkin' ? 'green' : t === 'task' ? 'blue' : t === 'draw' ? 'orange'
     : t === 'grant' ? 'cyan' : 'default'
-// 任务耗时：秒/毫秒自动切换
-const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`)
 
 // 「今日已签」不等于这次发了分：签到是幂等的，已签就不再打发放接口，
 // 所以这行没有本次发放金额。当天额度通常已由服务端在 00:00 自动发过，
@@ -2264,9 +2263,6 @@ const pkgRows = computed(() =>
     .map((p, i) => ({ ...p, rowKey: `${p.source}-${p.granted_at}-${i}` })))
 
 const fmt = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
-// 千问积分保留 4 位：实测单次消耗 0.0025，按 2 位显示会变成 0
-const fmtQw = (n: number | null | undefined) =>
-  n == null ? '—' : Number(n).toLocaleString('zh-CN', { maximumFractionDigits: 4 })
 /** 额度刷新时刻（上游 active_wallet 的 valid_to）。空值显示 —，不编日期 */
 const fmtReset = (iso?: string | null) => {
   const t = Date.parse(iso || '')

@@ -399,6 +399,10 @@ import WorkBuddyLoginState from '@/components/workbuddy/WorkBuddyLoginState.vue'
 import { qwenworkApi } from '@/api/qwenwork'
 import type { QwLogin } from '@/api/qwenwork'
 import type { AccountData } from '@/api/account'
+import { fmtTime } from '@/utils/format'
+
+// 时间戳格式化统一走 utils/format（24 小时制；原 dateText 是 12 小时制，统一口径）
+const dateText = fmtTime
 
 const data = ref<AccountData | null>(null)
 // 千问办公的登录态：来自官方客户端 auth-v2.dat，只读
@@ -462,7 +466,7 @@ const activeAccount = computed(
   () => data.value?.login.accounts?.find((a) => a.active) ?? null,
 )
 
-const dateText = (ts: number) => new Date(ts).toLocaleString('zh-CN')
+
 
 // 登录态总体判断：refresh 过期最严重（无法续期），其次 access 过期
 const tokenStateText = computed(() => {

@@ -154,6 +154,10 @@ import { regionStore } from '@/stores/region'
 import { workbuddyApi } from '@/api/workbuddy'
 import type { WorkBuddyAccount, WorkBuddyStatus } from '@/api/workbuddy'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
+import { fmtTime } from '@/utils/format'
+
+// 时间戳格式化统一走 utils/format（原 dateText 与它同口径，24 小时制）
+const dateText = fmtTime
 const router = useRouter()
 const status = ref<WorkBuddyStatus | null>(null)
 const loading = ref(false)
@@ -173,7 +177,7 @@ function expired(ts: number | null) {
   return !!ts && Date.now() >= ts
 }
 
-const dateText = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: false })
+
 
 // lastError 的新鲜度判定收敛在 utils/lastError（无时间戳=陈旧）。
 const errFresh = (a: WorkBuddyAccount) => lastErrorFresh(a)

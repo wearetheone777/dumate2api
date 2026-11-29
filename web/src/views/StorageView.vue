@@ -163,6 +163,7 @@ import {
   type CleanupItem,
   type CleanupRefused,
 } from '@/api/storage'
+import { fmtTime } from '@/utils/format'
 
 const { message } = App.useApp()
 
@@ -222,11 +223,6 @@ function fmtBytes(n: number | undefined): string {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
   return `${(n / 1024 / 1024).toFixed(2)} MB`
 }
-function fmtTime(ts: number | null | undefined): string {
-  if (!ts) return '—'
-  return new Date(ts).toLocaleString('zh-CN', { hour12: false })
-}
-
 function togglePick(name: string, on: boolean) {
   const set = new Set(selected.value)
   if (on) set.add(name)

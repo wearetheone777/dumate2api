@@ -80,6 +80,7 @@ import { App } from 'ant-design-vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { logsApi } from '@/api/traeruntime'
 import type { ServerLogRow, ServerLogChannel } from '@/api/traeruntime'
+import { fmtTime } from '@/utils/format'
 
 const { message } = App.useApp()
 const rows = ref<ServerLogRow[]>([])
@@ -117,7 +118,6 @@ const columns = [
   { title: '内容', key: 'text' },
 ]
 
-const fmtTime = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: false })
 const chColor = (ch: ServerLogChannel) => (ch === 'chat' ? 'blue' : ch === 'task' ? 'purple' : 'default')
 
 // 后端 logbuffer 存的是原始 console 行（带 `[ISO时间戳]` 前缀——归档与频道

@@ -319,6 +319,7 @@ async function loadWbModels() {
 // 单选器统一用 'cn'|'intl'，发请求时按通道映射（qoder/workbuddy 的后端都认 intl）
 import { regionStore } from '@/stores/region'
 import { watch as vueWatch } from 'vue'
+import { fmtMs } from '@/utils/format'
 
 function regionParam(): 'cn' | 'intl' | 'global' | undefined {
   if (labChannel.value === 'traework' || labChannel.value === 'workbuddy') return regionStore.current
@@ -490,7 +491,6 @@ const modelOptions = computed(() => {
 const modelCount = computed(() => modelOptions.value.length)
 
 const fmtNum = (n: number) => (n || 0).toLocaleString('zh-CN')
-const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms}ms`)
 
 async function loadModels() {
   modelsLoading.value = true

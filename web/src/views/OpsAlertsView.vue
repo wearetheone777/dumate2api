@@ -192,6 +192,7 @@ import { alertsApi, ALERT_RULES, ALERT_TUNING, metricsPaths } from '@/api/alerts
 import type { ActiveAlert, AlertConfig } from '@/api/alerts'
 import { isAdmin } from '@/stores/auth'
 import { useAutoRefresh } from '@/stores/ui'
+import { fmtTime } from '@/utils/format'
 
 const { message } = App.useApp()
 const router = useRouter()
@@ -228,7 +229,6 @@ const activeColumns = [
   { title: '推送时刻', key: 'notified', width: 170 },
 ]
 
-const fmtTime = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: false })
 function ruleLabel(rule: string) {
   return ALERT_RULES.find((r) => r.rule === rule)?.label || rule
 }

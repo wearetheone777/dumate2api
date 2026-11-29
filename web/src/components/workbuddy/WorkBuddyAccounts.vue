@@ -744,6 +744,10 @@ import {
   DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS, clampPage, pageCount, pageSlice, sameSig, sortRows,
 } from '@/utils/paging'
 import type { RowSort } from '@/utils/paging'
+import { fmtTime } from '@/utils/format'
+
+// 时间戳格式化统一走 utils/format（原 dateText 与它同口径，24 小时制）
+const dateText = fmtTime
 
 const { message } = App.useApp()
 
@@ -961,7 +965,7 @@ async function doSaveGroup() {
   }
 }
 
-const dateText = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: false })
+
 
 // ---- 自动化与护栏（P0-1 / P1-6 / P2-11）：三块运行期配置 ----
 const autock = reactive<WorkBuddyAutoCheckin>({

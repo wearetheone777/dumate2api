@@ -264,6 +264,10 @@ import type { QwAccount, QwLoginPoll } from '@/api/qwenwork'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
 import ExpiringTag from '@/components/ExpiringTag.vue'
 import { useExpiring } from '@/utils/expiringBadge'
+import { fmtTime } from '@/utils/format'
+
+// 时间戳格式化统一走 utils/format（原 dateText 与它同口径，24 小时制）
+const dateText = fmtTime
 
 // message 走 App.useApp() 的实例（App.vue 已包 <a-app>），静态 import 拿不到上下文
 const { message } = App.useApp()
@@ -306,7 +310,7 @@ function fmt(v: number | null | undefined) {
   return Number(v).toFixed(2)
 }
 
-const dateText = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: false })
+
 
 // lastError 只在换票/请求成功时才清空，会停在旧错误上。新鲜度判定收敛到
 // utils/lastError.ts（无时间戳的旧数据一律当陈旧，不当成当前故障）：
