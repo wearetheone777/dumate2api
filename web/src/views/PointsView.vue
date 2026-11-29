@@ -51,7 +51,7 @@
               <a-statistic
                 title="剩余额度合计"
                 :value="twTotals.remain ?? '—'"
-                :precision="twTotals.remain != null && !Number.isInteger(twTotals.remain) ? 2 : undefined"
+                :precision="smartPrecision(twTotals.remain)"
               />
               <div class="text-xs text-slate-500 mt-2">
                 <template v-if="isIntlRegion()">国际版订阅制按请求数计，无积分口径</template>
@@ -955,7 +955,7 @@
               <a-statistic
                 title="剩余积分合计"
                 :value="wbTotals.remain ?? '—'"
-                :precision="wbTotals.remain != null && !Number.isInteger(wbTotals.remain) ? 2 : undefined"
+                :precision="smartPrecision(wbTotals.remain)"
                 value-style="color:var(--lab-primary)"
               />
               <div class="text-xs text-slate-500 mt-2">
@@ -979,7 +979,7 @@
               <a-statistic
                 title="7 天内到期积分"
                 :value="wbExpiring.amount"
-                :precision="wbExpiring.amount != null && !Number.isInteger(wbExpiring.amount) ? 2 : undefined"
+                :precision="smartPrecision(wbExpiring.amount)"
                 :value-style="wbExpiring.amount > 0 ? 'color:var(--lab-warn)' : ''"
               />
               <div class="text-xs text-slate-500 mt-2">
@@ -1112,7 +1112,7 @@
               <a-statistic
                 title="账号总余额"
                 :value="allPoints.totals.left"
-                :precision="2"
+                :precision="smartPrecision(allPoints.totals.left)"
               />
               <div class="text-xs text-slate-500 mt-2">
                 {{ allPoints.totals.ok_accounts }} / {{ allPoints.totals.accounts }} 个账号取到数据
@@ -1121,13 +1121,13 @@
           </a-col>
           <a-col :span="8">
             <a-card :bordered="false" class="h-full">
-              <a-statistic title="账号总量" :value="allPoints.totals.total" :precision="2" />
+              <a-statistic title="账号总量" :value="allPoints.totals.total" :precision="smartPrecision(allPoints.totals.total)" />
               <div class="text-xs text-slate-500 mt-2">由上游额度包累计</div>
             </a-card>
           </a-col>
           <a-col :span="8">
             <a-card :bordered="false" class="h-full">
-              <a-statistic title="账号已用" :value="allPoints.totals.used" :precision="2" />
+              <a-statistic title="账号已用" :value="allPoints.totals.used" :precision="smartPrecision(allPoints.totals.used)" />
               <div class="text-xs text-slate-500 mt-2">由上游额度包累计</div>
             </a-card>
           </a-col>
@@ -1235,7 +1235,7 @@
         <a-card :bordered="false">
           <a-spin v-if="loading && !current" size="small" />
           <template v-else>
-            <a-statistic title="可用余额" :value="current?.left ?? '—'" :precision="2" />
+            <a-statistic title="可用余额" :value="current?.left ?? '—'" :precision="smartPrecision(current?.left)" />
             <div class="text-xs text-slate-500 mt-2">
               共 {{ current ? fmt(current.total) : '—' }} · 已用 {{ current ? fmt(current.used) : '—' }}
             </div>
@@ -1508,6 +1508,7 @@ import ReconcileCard from '@/components/ReconcileCard.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import CheckinDetailCard from '@/components/CheckinDetailCard.vue'
 import client from '@/api/client'
+import { smartPrecision } from '@/utils/statPrecision'
 import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy } from '@/stores/channel'
 import { regionParam, isIntlRegion } from '@/stores/region'
 import { traeworkApi } from '@/api/traework'

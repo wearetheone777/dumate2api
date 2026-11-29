@@ -48,7 +48,7 @@
             <a-statistic
               title="即将过期积分"
               :value="twExpiringPoints"
-              :precision="2"
+              :precision="smartPrecision(twExpiringPoints)"
               :value-style="twExpiringPoints > 0 ? 'color:var(--lab-warn)' : ''"
             />
             <div class="text-xs text-slate-500 mt-2">
@@ -62,7 +62,7 @@
         </a-col>
         <a-col :xs="12" :sm="12" :xl="5">
           <a-card :bordered="false" class="h-full">
-            <a-statistic title="额度余额" :value="twSummary?.remainTotal ?? '—'" :precision="2" />
+            <a-statistic title="额度余额" :value="twSummary?.remainTotal ?? '—'" :precision="smartPrecision(twSummary?.remainTotal)" />
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="twSummary?.limitTotal">上限合计 {{ fmt(twSummary.limitTotal) }}</template>
               <span v-else>上游未给出额度上限</span>
@@ -240,7 +240,7 @@
         </template>
         <a-row :gutter="[16, 16]" class="mb-3">
           <a-col :xs="24" :sm="12" :lg="6">
-            <a-statistic title="今日消耗" :value="twToday?.cost ?? '—'" :precision="2" />
+            <a-statistic title="今日消耗" :value="twToday?.cost ?? '—'" :precision="smartPrecision(twToday?.cost)" />
             <div class="text-xs text-slate-500 mt-1">按相邻账号游标差值算出</div>
           </a-col>
           <a-col :xs="24" :sm="12" :lg="6">
@@ -378,7 +378,7 @@
             <a-statistic
               title="剩余积分合计"
               :value="wbCreditsTotals.remain ?? '—'"
-              :precision="wbCreditsTotals.remain != null && !Number.isInteger(wbCreditsTotals.remain) ? 2 : undefined"
+              :precision="smartPrecision(wbCreditsTotals.remain)"
               value-style="color:var(--lab-primary)"
             />
             <div class="text-xs text-slate-500 mt-2">
@@ -391,7 +391,7 @@
             <a-statistic
               title="7 天内到期积分"
               :value="wbExpiring.amount"
-              :precision="wbExpiring.amount != null && !Number.isInteger(wbExpiring.amount) ? 2 : undefined"
+              :precision="smartPrecision(wbExpiring.amount)"
               :value-style="wbExpiring.amount > 0 ? 'color:var(--lab-warn)' : ''"
             />
             <div class="text-xs text-slate-500 mt-2">
@@ -571,14 +571,14 @@
             <a-statistic
               title="签到积分合计"
               :value="qdTotals?.addOn ?? '—'"
-              :precision="4"
+              :precision="smartPrecision(qdTotals?.addOn)"
             />
             <div class="text-xs text-slate-500 mt-2">签到/赠送，免费用户实际可用</div>
           </a-card>
         </a-col>
         <a-col :xs="12" :sm="12" :lg="8" :xl="4">
           <a-card :bordered="false" class="h-full">
-            <a-statistic title="套餐内额度合计" :value="qdTotals?.user ?? '—'" :precision="4" />
+            <a-statistic title="套餐内额度合计" :value="qdTotals?.user ?? '—'" :precision="smartPrecision(qdTotals?.user)" />
             <div class="text-xs text-slate-500 mt-2">订阅套餐内（Free 恒为 0）</div>
           </a-card>
         </a-col>
@@ -587,7 +587,7 @@
             <a-statistic
               title="即将过期积分"
               :value="qdCreditsSummary?.expiringAmount ?? '—'"
-              :precision="4"
+              :precision="smartPrecision(qdCreditsSummary?.expiringAmount)"
               :value-style="(qdCreditsSummary?.expiringAmount ?? 0) > 0 ? 'color:var(--lab-warn)' : ''"
             />
             <div class="text-xs text-slate-500 mt-2">
@@ -917,7 +917,7 @@
             <a-statistic
               title="即将过期积分"
               :value="qwSummary?.expiringSoonPoints ?? '—'"
-              :precision="4"
+              :precision="smartPrecision(qwSummary?.expiringSoonPoints, 4)"
               :value-style="(qwSummary?.expiringSoonPoints ?? 0) > 0 ? 'color:var(--lab-warn)' : ''"
             />
             <div class="text-xs text-slate-500 mt-2">
@@ -931,7 +931,7 @@
         </a-col>
         <a-col :xs="12" :sm="12" :xl="5">
           <a-card :bordered="false" class="h-full">
-            <a-statistic title="积分余额" :value="qwSummary?.pointsTotal ?? '—'" :precision="2" />
+            <a-statistic title="积分余额" :value="qwSummary?.pointsTotal ?? '—'" :precision="smartPrecision(qwSummary?.pointsTotal)" />
             <div class="text-xs text-slate-500 mt-2">
               <!-- 与下方三个池子卡**同一个口径**（全账号合计），两处数字应当相等。
                    对不上时说明有账号余额没查到——那种情况池子卡会标出失败账号数 -->
@@ -1005,7 +1005,7 @@
       <a-row :gutter="[16, 16]">
         <a-col v-for="w in qwWallets" :key="w.id" :xs="12" :sm="12" :lg="6" :xl="6">
           <a-card :bordered="false" class="h-full">
-            <a-statistic :title="w.label" :value="w.balance ?? '—'" :precision="2">
+            <a-statistic :title="w.label" :value="w.balance ?? '—'" :precision="smartPrecision(w.balance)">
               <template #suffix><span class="text-sm text-slate-400">积分</span></template>
             </a-statistic>
             <div class="text-xs text-slate-500 mt-2">
@@ -1049,7 +1049,7 @@
 
         <a-col :xs="12" :sm="12" :lg="6" :xl="6">
           <a-card :bordered="false" class="h-full">
-            <a-statistic title="经本网关消耗" :value="qw?.today.total ?? '—'" :precision="4" />
+            <a-statistic title="经本网关消耗" :value="qw?.today.total ?? '—'" :precision="smartPrecision(qw?.today.total, 4)" />
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="qw">
                 <a-tag :color="(qw.today.total ?? 0) > 0 ? 'orange' : 'green'" class="mr-1">
@@ -1422,7 +1422,7 @@
           <a-statistic
             title="即将过期积分"
             :value="dash?.summary.expiring_points ?? '—'"
-            :precision="2"
+            :precision="smartPrecision(dash?.summary.expiring_points)"
             :value-style="(dash?.summary.expiring_points ?? 0) > 0 ? 'color:var(--lab-warn)' : ''"
           />
           <div class="text-xs text-slate-500 mt-2">
@@ -1439,7 +1439,7 @@
 
       <a-col :xs="12" :sm="12" :xl="5">
         <a-card :bordered="false" class="h-full">
-          <a-statistic title="积分余额" :value="dash ? dash.summary.points_left : '—'" :precision="2" />
+          <a-statistic title="积分余额" :value="dash ? dash.summary.points_left : '—'" :precision="smartPrecision(dash?.summary.points_left)" />
           <div class="text-xs text-slate-500 mt-2">
             <template v-if="dash">
               <a-tag v-if="dash.summary.low_points" color="orange">
@@ -1682,6 +1682,7 @@ import { qoderApi, type QoderDashboardAccount, type QoderCreditRow, type QoderGr
 import { qwenworkApi, type QwCredits, type QwDailyRow, type QwAccount, type QwCreditRecord, type QwAccountsSummary } from '@/api/qwenwork'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
 import { remainText, remainColor } from '@/utils/remain'
+import { smartPrecision } from '@/utils/statPrecision'
 import { traeworkApi } from '@/api/traework'
 import { workbuddyApi, type WorkBuddyDashAccount, type WorkBuddyCreditRow, type WorkBuddyRestriction } from '@/api/workbuddy'
 import { regionStore, regionParam, isIntlRegion } from '@/stores/region'

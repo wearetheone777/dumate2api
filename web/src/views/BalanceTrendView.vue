@@ -52,25 +52,25 @@
            而这里是「窗口内一条观测都没有」（null ≠ 0 的同一纪律） -->
       <a-col :span="6">
         <a-card :bordered="false" size="small">
-          <a-statistic v-if="rateStat.samples" title="窗口消耗（下界）" :value="rateStat.consumed" :precision="2" />
+          <a-statistic v-if="rateStat.samples" title="窗口消耗（下界）" :value="rateStat.consumed" :precision="smartPrecision(rateStat.consumed)" />
           <a-statistic v-else title="窗口消耗（下界）" :value="0" :formatter="() => '—'" />
         </a-card>
       </a-col>
       <a-col :span="6">
         <a-card :bordered="false" size="small">
-          <a-statistic v-if="rateStat.samples" title="窗口获取" :value="rateStat.gained" :precision="2" />
+          <a-statistic v-if="rateStat.samples" title="窗口获取" :value="rateStat.gained" :precision="smartPrecision(rateStat.gained)" />
           <a-statistic v-else title="窗口获取" :value="0" :formatter="() => '—'" />
         </a-card>
       </a-col>
       <a-col :span="6">
         <a-card :bordered="false" size="small">
-          <a-statistic v-if="rateStat.samples" title="净变动" :value="rateStat.net" :precision="2" />
+          <a-statistic v-if="rateStat.samples" title="净变动" :value="rateStat.net" :precision="smartPrecision(rateStat.net)" />
           <a-statistic v-else title="净变动" :value="0" :formatter="() => '—'" />
         </a-card>
       </a-col>
       <a-col :span="6">
         <a-card :bordered="false" size="small">
-          <a-statistic v-if="rateStat.samples" title="每小时消耗（下界）" :value="rateStat.perHour" :precision="2" />
+          <a-statistic v-if="rateStat.samples" title="每小时消耗（下界）" :value="rateStat.perHour" :precision="smartPrecision(rateStat.perHour)" />
           <a-statistic v-else title="每小时消耗（下界）" :value="0" :formatter="() => '—'" />
           <div class="text-xs text-slate-400 mt-1">按 {{ rateStat.samples }} 条带符号变动汇总，未观测时段不计入</div>
         </a-card>
@@ -120,6 +120,7 @@ import type { BalanceEvent } from '@/api/points'
 import client from '@/api/client'
 import { SERIES, INK, TOOLTIP_BASE, axisStyle, compactNum, exactNum } from '@/utils/chartTheme'
 import { useAutoRefresh } from '@/stores/ui'
+import { smartPrecision } from '@/utils/statPrecision'
 
 // ECharts 按需引入：折线图需要的模块
 import * as echarts from 'echarts/core'

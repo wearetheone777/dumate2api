@@ -71,12 +71,12 @@
                     ? (wbTotals.remain ?? '—')
                     : (data?.cards.today.consumed_points ?? '—')"
               :precision="isTw
-                ? (twTotals.remain != null && !Number.isInteger(twTotals.remain) ? 2 : undefined)
+                ? smartPrecision(twTotals.remain)
                 : isQw
                   ? undefined
                   : isWb
-                    ? (wbTotals.remain != null && !Number.isInteger(wbTotals.remain) ? 2 : undefined)
-                    : (data?.cards.today.consumed_points == null ? undefined : 2)"
+                    ? smartPrecision(wbTotals.remain)
+                    : smartPrecision(data?.cards.today.consumed_points)"
               :value-style="isQw || isTw || isWb ? 'color:var(--lab-primary)' : undefined"
             />
             <div class="text-xs text-slate-500 mt-2">
@@ -642,6 +642,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import client from '@/api/client'
+import { smartPrecision } from '@/utils/statPrecision'
 import { channelStore, CHANNELS, isTraework, isQwenwork, isWorkBuddy, channelParam } from '@/stores/channel'
 import { regionParam, isIntlRegion } from '@/stores/region'
 import { qwenworkApi } from '@/api/qwenwork'
