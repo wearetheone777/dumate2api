@@ -40,7 +40,9 @@
     <template v-if="isTw">
       <a-empty
         v-if="!twRows.length"
-        :description="twStatus?.ready ? '还没有 TRAE Work 账号' : (twStatus?.error || '通道不可用')"
+        :description="twStatus == null
+          ? '正在读取通道状态与额度…'
+          : twStatus.ready ? '还没有 TRAE Work 账号' : (twStatus.error || '通道不可用')"
       />
       <template v-else>
         <a-row :gutter="[16, 16]">
@@ -354,7 +356,7 @@
     <template v-else-if="isQd">
       <a-empty
         v-if="!qdRows.length"
-        :description="qdError || '还没有 Qoder 账号'"
+        :description="qdError || (qdLoaded ? '还没有 Qoder 账号' : '正在读取 Qoder 积分…')"
       />
       <template v-else>
         <!-- 真实消耗放最上面：这三个数字是上游 quota/usage 直接给的累积值，
@@ -920,7 +922,7 @@
 
       <a-empty
         v-if="!wbRows.length"
-        :description="wbError || `还没有${isIntlRegion() ? '国际' : '国内'}版账号`"
+        :description="wbError || (wbLoaded ? `还没有${isIntlRegion() ? '国际' : '国内'}版账号` : '正在读取 WorkBuddy 额度…')"
       />
       <template v-else>
         <a-row :gutter="[16, 16]">
@@ -1628,6 +1630,9 @@ async function loadTw() {
 const isQd = computed(() => isQoder())
 const qdRows = ref<QoderCreditRow[]>([])
 const qdError = ref('')
+/** 首次加载完成前，空态显示「正在读取」而不是「还没有账号」——
+    加载窗口里的「还没有」会被读成「确认没有」 */
+const qdLoaded = ref(false)
 const qdRecords = ref<QoderCreditRecord[]>([])
 const qdWindow = ref({ cost: 0, requests: 0, exact: 0 })
 /** 账本起点。本功能上线前的请求没有逐笔记录，必须标出来 */
@@ -1765,10 +1770,12 @@ async function loadQd() {
     qdWindow.value = rec.data.window || { cost: 0, requests: 0, exact: 0 }
     qdSince.value = rec.data.since ?? null
     qdError.value = ''
+    qdLoaded.value = true
   } catch (e: any) {
     qdRows.value = []
     qdRecords.value = []
     qdError.value = e?.response?.data?.error || e?.message || '读取 Qoder 积分失败'
+    qdLoaded.value = true
   } finally {
     loading.value = false
   }
@@ -1778,6 +1785,7 @@ async function loadQd() {
 const isWb = computed(() => isWorkBuddy())
 const wbRows = ref<WorkBuddyCreditRow[]>([])
 const wbError = ref('')
+const wbLoaded = ref(false)
 /** FEFO 快照新鲜度（后端 expiring.info()；at=null = 还没有快照） */
 const wbFefo = ref<{ at: number | null; fresh: boolean; accounts: number; windowDays: number } | null>(null)
 
@@ -1870,10 +1878,12 @@ async function loadWb(uids?: number[]) {
     }
     wbFefo.value = data.fefo || null
     wbError.value = ''
+    wbLoaded.value = true
   } catch (e: any) {
     if (!uids || !uids.length) wbRows.value = []
     wbFefo.value = uids && uids.length ? wbFefo.value : null
     wbError.value = e?.response?.data?.error || e?.message || '读取 WorkBuddy 额度失败'
+    wbLoaded.value = true
   } finally {
     loading.value = false
   }

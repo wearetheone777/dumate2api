@@ -44,6 +44,11 @@
         :loading="loading"
         :columns="columns"
         :data-source="visibleRows"
+        :locale="{
+          emptyText: channel !== '' || level !== '' || keyword !== ''
+            ? '没有匹配的行——放宽频道 / 级别 / 关键字筛选，或等新日志到达'
+            : '缓冲区还没有日志（管理端刚启动或刚清过缓冲）',
+        }"
         row-key="seq"
         :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }"
         :scroll="{ y: 520 }"

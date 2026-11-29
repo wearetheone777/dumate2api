@@ -62,6 +62,11 @@
       :loading="loading"
       :scroll="{ x: 860 }"
       :sticky="{ offsetHeader: 58 }"
+      :locale="{
+        emptyText: error
+          ? '模型数据读取失败——看上方错误说明'
+          : '该通道还没有模型数据——点右上「刷新」重取',
+      }"
       :pagination="rows.length > 30 ? { pageSize: 30, size: 'small', showSizeChanger: false } : false"
       :data-source="displayRows"
       :columns="columns"
