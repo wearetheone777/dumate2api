@@ -1130,6 +1130,9 @@ async function saveAutock(patch: { enabled?: boolean; hour?: number; minute?: nu
   }
 }
 
+// 卸载后停止轮询：20 × 1.5s 的循环不该在切走页面后继续打接口
+let alive = true
+
 async function runAutock() {
   autockRunning.value = true
   try {
@@ -1137,6 +1140,7 @@ async function runAutock() {
     // 触发式：结果靠轮询（一轮可能几秒到几十秒）
     for (let i = 0; i < 20; i++) {
       await new Promise((r) => setTimeout(r, 1500))
+      if (!alive) return // 已切走页面：循环到此为止
       await loadAutomation()
       if (!autock.running) break
     }
@@ -1564,6 +1568,7 @@ watch(() => regionStore.current, () => {
   if (isWorkBuddy()) { load(); loadAutomation(); loadBusy(true) }
 })
 onBeforeUnmount(() => {
+  alive = false
   stopOauth()
   stopPoll()
   if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
