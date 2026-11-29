@@ -224,6 +224,7 @@ import {
   type DumateTemplatesResp,
   type LocalFileEntry,
 } from '@/api/dumate'
+import { fmtTimeShort } from '@/utils/format'
 
 // 后端三处查询互相独立（sessions/projects/connectors 各自 pickCookieAccount），
 // 一个失败不影响其余——catch 成空对象，Tab 上显示数量 0 而不是整卡空白。
@@ -251,8 +252,7 @@ const connectorColumns = [
   { title: '服务地址', key: 'serverUrl', ellipsis: true },
 ]
 
-const fmtTime = (ts: number | null) =>
-  ts ? new Date(ts).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'
+const fmtTime = fmtTimeShort
 
 async function loadAll() {
   loading.value = true

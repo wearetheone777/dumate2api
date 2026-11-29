@@ -112,8 +112,9 @@
             <template v-if="column.key === 'id'">
               <span class="mono">{{ record.id }}</span>
             </template>
-            <template v-else-if="column.key === 'added'"><span class="num" :class="record.added ? 'text-emerald-400' : ''">{{ record.added }}</span></template>
-            <template v-else-if="column.key === 'overwritten'"><span class="num" :class="record.overwritten ? 'text-amber-400' : ''">{{ record.overwritten }}</span></template>
+            <!-- 700 档浅色可读；深色由 style.css 的 html.dark 重映射回 400 档提亮 -->
+            <template v-else-if="column.key === 'added'"><span class="num" :class="record.added ? 'text-emerald-700' : ''">{{ record.added }}</span></template>
+            <template v-else-if="column.key === 'overwritten'"><span class="num" :class="record.overwritten ? 'text-amber-700' : ''">{{ record.overwritten }}</span></template>
             <template v-else-if="column.key === 'skipped'"><span class="num">{{ record.skipped }}</span></template>
             <template v-else-if="column.key === 'conflicts'">
               <span class="num">{{ record.conflicts }}</span>

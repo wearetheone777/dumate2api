@@ -1156,6 +1156,7 @@ import type { PointsData } from '@/api/points'
 import { modelInfoApi, type ModelInfoRow } from '@/api/modelinfo'
 import ModelInfoTable from '@/components/ModelInfoTable.vue'
 import { isAdmin } from '@/stores/auth'
+import { fmtTimeShort } from '@/utils/format'
 
 // viewer 只读：计费自检 / 输出上限探测 / 测免费模型都是 POST 且真实消耗积分，
 // 映射编辑整个是运维配置——对 viewer 一律不给入口（服务端本就 403）
@@ -1722,10 +1723,7 @@ const capsColumns = [
   { title: '学习时间', key: 'learned_at', width: 160 },
 ]
 
-function fmtTime(ts: number | null) {
-  if (ts == null) return '—'
-  return new Date(ts).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
-}
+const fmtTime = fmtTimeShort
 
 async function loadCaps() {
   capsLoading.value = true

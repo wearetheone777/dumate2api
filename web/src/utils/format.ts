@@ -22,11 +22,11 @@ export function fmtTime(ts: number | null | undefined): string {
   return new Date(ts).toLocaleString('zh-CN', { hour12: false })
 }
 
-/** 短时间戳：月/日 时:分（列表里同一天的行占多数时用，省宽度） */
+/** 短时间戳：月/日 时:分（列表里同一天的行占多数时用，省宽度）。24 小时制 */
 export function fmtTimeShort(ts: number | null | undefined): string {
   if (ts == null || !Number.isFinite(ts)) return '—'
   return new Date(ts).toLocaleString('zh-CN', {
-    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+    hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   })
 }
 

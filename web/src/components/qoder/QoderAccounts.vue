@@ -314,6 +314,7 @@ import { qoderApi } from '@/api/qoder'
 import type { QoderAccount, QoderCreditRow, QoderGrant } from '@/api/qoder'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
 import { remainText, remainColor } from '@/utils/remain'
+import { fmtTimeShort } from '@/utils/format'
 
 // message 走 App.useApp() 的实例，App.vue 已包 <a-app>（静态 import 会拿不到上下文主题）
 const { message } = App.useApp()
@@ -428,8 +429,7 @@ function checkinNextText(a: QoderAccount) {
   const m = Math.floor((ms % 3600000) / 60000)
   return `· ${h > 0 ? `${h} 小时 ${m} 分` : `${m} 分`}后可再签`
 }
-const dateText = (ts: number) =>
-  new Date(ts).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+const dateText = fmtTimeShort
 
 // ---- 登录 ----
 const loginOpen = ref(false)
