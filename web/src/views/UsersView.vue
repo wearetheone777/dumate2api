@@ -232,6 +232,7 @@ import { App as AntApp } from 'ant-design-vue'
 import PageHeader from '@/components/PageHeader.vue'
 import client from '@/api/client'
 import { auth } from '@/stores/auth'
+import { fmtTimeCompact } from '@/utils/format'
 
 // message 走 App.useApp() 的上下文实例（App.vue 已包 <a-app>）。
 // 不能解构 App 组件对象本身——那是 undefined，调用 message.success()
@@ -265,12 +266,7 @@ const pwdOpen = ref(false)
 const pwdTarget = ref<AdminUser | null>(null)
 const pwdForm = reactive({ password: '' })
 
-function fmtTime(t?: number) {
-  if (!t) return '—'
-  const d = new Date(t)
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
-}
+const fmtTime = fmtTimeCompact
 
 async function load() {
   loading.value = true

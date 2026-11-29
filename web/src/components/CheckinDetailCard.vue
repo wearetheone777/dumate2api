@@ -148,6 +148,7 @@ import { channelStore, isQwenwork } from '@/stores/channel'
 import { regionStore } from '@/stores/region'
 import type { CheckinAccount, CheckinDetailData } from '@/api/checkin'
 import { traeworkApi } from '@/api/traework'
+import { fmtTimeCompact } from '@/utils/format'
 
 const now = new Date()
 const year = ref(now.getFullYear())
@@ -271,11 +272,8 @@ function cells(a: CheckinAccount) {
   return out
 }
 
-function dateTime(ts: number): string {
-  const d = new Date(ts)
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
-}
+// yyyy-MM-dd HH:mm 紧凑口径收敛在 format.ts（无秒：签到时刻到分已够定位）
+const dateTime = fmtTimeCompact
 
 function pickMonth(m: number) {
   month.value = m

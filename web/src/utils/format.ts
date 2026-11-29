@@ -22,6 +22,15 @@ export function fmtTime(ts: number | null | undefined): string {
   return new Date(ts).toLocaleString('zh-CN', { hour12: false })
 }
 
+/** 紧凑时间戳：yyyy-MM-dd HH:mm（补零、无秒）。表格窄列里秒位没有信息量时用——
+ *  「上次登录/上次签到」只到分。与 fmtTime 的区别刻意保留，别互相替换 */
+export function fmtTimeCompact(ts: number | null | undefined): string {
+  if (ts == null || !Number.isFinite(ts)) return '—'
+  const d = new Date(ts)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
 /** 短时间戳：月/日 时:分（列表里同一天的行占多数时用，省宽度）。24 小时制 */
 export function fmtTimeShort(ts: number | null | undefined): string {
   if (ts == null || !Number.isFinite(ts)) return '—'
