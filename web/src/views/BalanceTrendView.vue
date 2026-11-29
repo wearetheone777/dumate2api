@@ -28,7 +28,8 @@
         <!-- 临期快捷筛选：命中才显示（无临期时常驻一个点不出的按钮是噪音）。
              与手动多选叠加生效，四个视图（曲线/速率/变动表/账号数）一致 -->
         <a-tag v-if="expiringHit" :color="onlyExpiring ? 'orange' : 'default'" class="cursor-pointer select-none"
-          :title="`只看 ${EXPIRING_DAYS} 天内到期的账号（来自临期快照）`" @click="onlyExpiring = !onlyExpiring">
+          :title="`只看 ${EXPIRING_DAYS} 天内到期的账号（来自临期快照${expiringFresh ? '' : '；快照已陈旧，账号集合可能过时'}）`"
+          @click="onlyExpiring = !onlyExpiring">
           临期 ≤{{ EXPIRING_DAYS }} 天 · {{ expiringHit }} 账号
         </a-tag>
         <span class="text-xs text-slate-400">{{ rangeHint }}</span>
