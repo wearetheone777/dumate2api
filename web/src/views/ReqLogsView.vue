@@ -47,9 +47,11 @@
     </a-tabs>
 
     <a-card v-if="tab === 'gateway'" :bordered="false">
+      <a-alert v-if="loadError" type="error" show-icon :message="loadError" class="mb-3" />
       <a-table
         size="small"
         :data-source="data?.rows ?? []"
+        :locale="{ emptyText: reqlogsEmpty }"
         :columns="columns"
         row-key="ts"
         :scroll="{ x: 1180 }"
@@ -215,6 +217,7 @@
         全部账号时每个账号各显示最新 {{ pointsPageSize }} 条（合计 {{ points?.total ?? 0 }} 笔）；
         要看更早的记录请选定某个账号再翻页。
       </div>
+      <a-alert v-if="pointsError" type="error" show-icon :message="pointsError" class="mb-3" />
       <a-table
         size="small"
         :data-source="points?.rows ?? []"
@@ -515,9 +518,16 @@ import { channelStore, CHANNELS, isDirectChannel, channelParam } from '@/stores/
 import { regionParam } from '@/stores/region'
 import type { ReqLogRow, ReqLogsData, PointsRecord, PointsRecordsData } from '@/api/reqlogs'
 import { useAutoRefresh } from '@/stores/ui'
+import { App } from 'ant-design-vue'
+import { quietError, clearQuietError } from '@/utils/quietToast'
+
+const { message } = App.useApp()
 
 const data = ref<ReqLogsData | null>(null)
 const loading = ref(false)
+/** load() 原来没有 catch：失败变成游离 rejection 只留 console，表格停在旧数据。
+    现在顶横幅明示失败原因，自动刷新连续失败时 toast 只弹第一次 */
+const loadError = ref('')
 const days = ref(7)
 const filterStatus = ref('all')
 const page = ref(1)
@@ -526,6 +536,7 @@ const pageSize = 50
 const tab = ref<'gateway' | 'points'>('gateway')
 const points = ref<PointsRecordsData | null>(null)
 const pointsLoading = ref(false)
+const pointsError = ref('')
 const pointsPage = ref(1)
 const pointsPageSize = 50
 const filterAccount = ref<number | null>(null)
@@ -575,6 +586,13 @@ const statusOptions = [
   { label: '仅成功', value: 'ok' },
   { label: '仅失败', value: 'err' },
 ]
+/** 空态区分「筛选太窄」和「真没日志」——两种情况用户该做的动作不同 */
+const reqlogsEmpty = computed(() => {
+  if (filterStatus.value !== 'all') {
+    return `状态筛选「${filterStatus.value === 'ok' ? '仅成功' : '仅失败'}」下没有日志——切回「全部状态」或加大天数再看`
+  }
+  return '所选天数内没有请求日志（记录按天滚动保留）'
+})
 const dayOptions = [
   { label: '近 24 小时', value: 1 },
   { label: '近 7 天', value: 7 },
@@ -703,6 +721,13 @@ async function load() {
     if (r) params.set('region', r)
     const { data: d } = await client.get('/reqlogs?' + params.toString())
     data.value = d
+    clearQuietError('reqlogs')
+    loadError.value = ''
+  } catch (e: any) {
+    // load() 挂在 useAutoRefresh 上：连续失败只弹第一次 + 顶横幅明示
+    // （原实现没有 catch，失败变成游离 rejection 只留 console）
+    loadError.value = e?.response?.data?.error || '读取请求日志失败'
+    quietError(message.error, 'reqlogs', loadError.value)
   } finally {
     loading.value = false
   }
@@ -725,6 +750,11 @@ async function loadPoints() {
       rowKey: `${r.account_id}-${r.ts}-${r.points}-${i}`,
     }))
     points.value = { ...d, rows }
+    clearQuietError('reqlogs-points')
+    pointsError.value = ''
+  } catch (e: any) {
+    pointsError.value = e?.response?.data?.error || '读取积分消费明细失败'
+    quietError(message.error, 'reqlogs-points', pointsError.value)
   } finally {
     pointsLoading.value = false
   }
@@ -741,10 +771,18 @@ function onPointsTableChange(p: { current: number }) {
 }
 
 // 天数或账号筛选变了要重新拉；页码回到第一页，否则会停在越界的空页上
-watch([days, filterAccount], () => {
-  if (tab.value !== 'points') return
-  pointsPage.value = 1
-  loadPoints()
+// 天数/账号/状态任一变化都要重拉（2026-11-30 修：原来 days 只在 points
+// tab 生效、filterStatus 完全没接 watch——网关日志 tab 改「近 24 小时」
+// 或「仅失败」都停留在上一次查询的旧行，实测 29.5h 前的行顶在「近 24
+// 小时」筛选下不动）。days 两个 tab 共用一份 ref，各自回第一页重拉
+watch([days, filterAccount, filterStatus], () => {
+  if (tab.value === 'points') {
+    pointsPage.value = 1
+    loadPoints()
+  } else {
+    page.value = 1
+    load()
+  }
 })
 
 // 切通道：日志要按新通道重拉，并回到第一页——新通道的总条数不同，
