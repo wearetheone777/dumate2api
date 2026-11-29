@@ -5,6 +5,7 @@
         <a-button size="small" class="ghost-btn" :loading="checkinLoading" :disabled="readonly" @click="checkinAll">
           一键签到
         </a-button>
+        <TrashButton channel="qoder" @restored="load" />
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
         <AccountTransferCard v-if="!readonly" @imported="load" />
         <a-button v-if="!readonly" type="primary" size="small" @click="openLogin">添加账号</a-button>
@@ -304,6 +305,7 @@
 import { computed, onMounted, reactive, ref, watch, onUnmounted } from 'vue'
 import { App } from 'ant-design-vue'
 import PageHeader from '@/components/PageHeader.vue'
+import TrashButton from '@/components/TrashButton.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import { channelStore, isQoder } from '@/stores/channel'
 import { isAdmin } from '@/stores/auth'

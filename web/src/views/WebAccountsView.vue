@@ -1,30 +1,24 @@
 <template>
   <div class="page">
-    <!-- 回收站入口（批次十六）：五通道共用一个抽屉，按当前通道取各自的后端。
-         放在通道分支之上——它是唯一一个所有通道账号页都要有的公共动作。
-         restoredTick：恢复成功后重挂子组件，让账号列表立刻反映结果。 -->
-    <div class="flex justify-end">
-      <a-button size="small" @click="trashOpen = true">
-        <template #icon><DeleteOutlined /></template>
-        回收站
-      </a-button>
-    </div>
-
     <!-- ============ TRAE Work：凭证自持，多账号可增删 ============ -->
-    <TraeworkAccounts v-if="isTw" :key="`tw-${restoredTick}`" />
+    <TraeworkAccounts v-if="isTw" />
 
     <!-- ============ 千问办公：多账号池，凭证自持（可增删、可设主账号） ============ -->
-    <QwenworkAccounts v-else-if="isQw" :key="`qw-${restoredTick}`" />
+    <QwenworkAccounts v-else-if="isQw" />
 
     <!-- ============ Qoder：多账号池，凭证自持（device flow，不需要客户端） ============ -->
-    <QoderAccounts v-else-if="isQd" :key="`qd-${restoredTick}`" />
+    <QoderAccounts v-else-if="isQd" />
 
     <!-- ============ WorkBuddy：第五通道，双区域，登录流程后置期用导入 ============ -->
-    <WorkBuddyAccounts v-else-if="isWb" :key="`wb-${restoredTick}`" />
+    <WorkBuddyAccounts v-else-if="isWb" />
 
     <!-- ============ 百度搭子：原有页面 ============ -->
     <template v-else>
-    <PageHeader title="账号管理" sub="网页凭证账号池：签到、抽奖、积分与模型轮询" />
+    <PageHeader title="账号管理" sub="网页凭证账号池：签到、抽奖、积分与模型轮询">
+      <template #actions>
+        <TrashButton channel="dumate" @restored="load" />
+      </template>
+    </PageHeader>
 
     <a-alert type="info" show-icon>
       <template #message>百度搭子账号管理</template>
@@ -565,16 +559,13 @@
     <SessionBrowser />
 
     </template>
-
-    <!-- 回收站抽屉（批次十六）：五通道共用壳，channel 是唯一取数维度 -->
-    <TrashDrawer v-model:open="trashOpen" :channel="channelStore.current as TrashChannel" @restored="onRestored" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { DeleteOutlined } from '@ant-design/icons-vue'
 import PageHeader from '@/components/PageHeader.vue'
+import TrashButton from '@/components/TrashButton.vue'
 import ExpiringTag from '@/components/ExpiringTag.vue'
 import { useExpiring } from '@/utils/expiringBadge'
 import { App } from 'ant-design-vue'
@@ -587,8 +578,6 @@ import QoderAccounts from '@/components/qoder/QoderAccounts.vue'
 import WorkBuddyAccounts from '@/components/workbuddy/WorkBuddyAccounts.vue'
 import SessionBrowser from '@/components/SessionBrowser.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
-import TrashDrawer from '@/components/TrashDrawer.vue'
-import type { TrashChannel } from '@/api/trash'
 import type { WebAccount, AccountStatus, PoolData, PoolAccount } from '@/api/webaccounts'
 import { isAdmin } from '@/stores/auth'
 
@@ -606,15 +595,6 @@ const isTw = computed(() => isTraework())
 const isQw = computed(() => isQwenwork())
 const isQd = computed(() => isQoder())
 const isWb = computed(() => isWorkBuddy())
-
-// 回收站（批次十六）：抽屉开合 + 恢复后的列表刷新信号。
-// 搭子（内联模板）直接调本页的 load()；其余通道重挂子组件（它们自己拉数据）。
-const trashOpen = ref(false)
-const restoredTick = ref(0)
-function onRestored() {
-  if (isTw.value || isQw.value || isQd.value || isWb.value) restoredTick.value++
-  else load()
-}
 
 const accounts = ref<WebAccount[]>([])
 /** load() 原来主请求无 catch：失败只剩 console，页面呈「静默空列表」——

@@ -29,6 +29,7 @@
         <a-button v-if="!isIntl" size="small" class="ghost-btn" :loading="tasksSweepLoading" @click="sweepTasks">
           成长任务补领
         </a-button>
+        <TrashButton channel="workbuddy" @restored="load" />
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
         <AccountTransferCard v-if="!readonly" @imported="load" />
         <a-button v-if="!readonly" type="primary" size="small" :loading="oauthLoading" :disabled="oauthPolling" @click="startOauthLogin">
@@ -729,6 +730,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { App } from 'ant-design-vue'
 import { EditOutlined } from '@ant-design/icons-vue'
 import PageHeader from '@/components/PageHeader.vue'
+import TrashButton from '@/components/TrashButton.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import { channelStore, isWorkBuddy } from '@/stores/channel'
 import { regionStore, regionParam } from '@/stores/region'
