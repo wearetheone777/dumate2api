@@ -97,6 +97,7 @@
           :data-source="twExpiring"
           :columns="expiringColumns"
           row-key="key"
+          :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'account'">
@@ -691,6 +692,7 @@
           :data-source="qdGrants"
           :columns="qdGrantColumns"
           row-key="grantId"
+          :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'account'">
@@ -973,6 +975,7 @@
           :data-source="qwExpiringRows"
           :columns="expiringColumns"
           row-key="key"
+          :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'account'">
@@ -1484,6 +1487,7 @@
         :data-source="dashExpiringShown"
         :columns="dashExpiringColumns"
         row-key="key"
+        :sticky="{ offsetHeader: 58 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'account'">

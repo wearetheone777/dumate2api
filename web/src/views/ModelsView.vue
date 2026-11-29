@@ -297,6 +297,7 @@
           :columns="modelColumns"
           row-key="id"
           class="mt-3"
+          :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'enabled'">
@@ -659,7 +660,8 @@
 
       <a-empty v-if="!wbModels.length && !loading" :description="wbError || '未取到模型列表'" />
       <a-table v-else size="small" :data-source="wbModels" :columns="wbColumns" row-key="id"
-        :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }">
+        :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }"
+        :sticky="{ offsetHeader: 58 }">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
             <span>{{ record.name }}</span>

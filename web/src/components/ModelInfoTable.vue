@@ -61,6 +61,7 @@
       size="small"
       :loading="loading"
       :scroll="{ x: 860 }"
+      :sticky="{ offsetHeader: 58 }"
       :pagination="rows.length > 30 ? { pageSize: 30, size: 'small', showSizeChanger: false } : false"
       :data-source="displayRows"
       :columns="columns"
@@ -309,7 +310,10 @@ const sortOptions = [
 ]
 
 const columns = computed(() => [
-  { title: '#', key: 'rank', width: '5%' },
+  // 排名列只在有倍率数据时出现：rank 是「按实测倍率的排名」，没有倍率的
+  // 行全渲染成空壳（搭子倍率缓存过期时整列死重 5% 宽）。与排序下拉同用
+  // hasRate 信号——下拉出现时列才有意义，两者必须同进退。
+  ...(hasRate.value ? [{ title: '#', key: 'rank', width: '5%' }] : []),
   { title: '模型', key: 'name', width: '20%' },
   // 搭子专用：多个模型名常指向同一个后端（model-text / deepseek-v41-flash /
   // dm-auto-model/*.L0 全是 deepseek-v4.1-flash）。不标出来会让人以为
