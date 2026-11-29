@@ -25,7 +25,7 @@
         <a-switch v-model:checked="follow" size="small" checked-children="跟随" un-checked-children="暂停" />
         <a-tag :color="connected ? 'green' : 'default'">{{ connected ? 'SSE 已连接' : 'SSE 未连接' }}</a-tag>
         <span class="text-xs text-slate-400">
-          共 {{ total }} 行<template v-if="channel === ''">（chat {{ byChannel.chat || 0 }} / task {{ byChannel.task || 0 }} / sys {{ byChannel.sys || 0 }}）</template>/ 每频道容量 {{ capacity }}
+          共 {{ visibleRows.length }} 行<template v-if="channel === ''">（chat {{ byChannel.chat || 0 }} / task {{ byChannel.task || 0 }} / sys {{ byChannel.sys || 0 }}）</template>/ 每频道容量 {{ capacity }}
         </span>
         <span class="flex-1" />
         <a-select v-model:value="exportDays" size="small" style="width: 110px" :options="exportDayOptions" />
@@ -36,7 +36,7 @@
         size="small"
         :loading="loading"
         :columns="columns"
-        :data-source="rows"
+        :data-source="visibleRows"
         row-key="seq"
         :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }"
         :scroll="{ y: 520 }"
@@ -54,7 +54,7 @@
             <a-tag :color="chColor(record.ch)">{{ record.ch }}</a-tag>
           </template>
           <template v-else-if="column.key === 'text'">
-            <code class="log-line">{{ record.text }}</code>
+            <code class="log-line">{{ stripTs(record.text) }}</code>
           </template>
         </template>
       </a-table>
@@ -63,7 +63,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { App } from 'ant-design-vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { logsApi } from '@/api/traeruntime'
@@ -71,7 +71,6 @@ import type { ServerLogRow, ServerLogChannel } from '@/api/traeruntime'
 
 const { message } = App.useApp()
 const rows = ref<ServerLogRow[]>([])
-const total = ref(0)
 const byChannel = ref<Record<string, number>>({})
 const capacity = ref(0)
 const loading = ref(false)
@@ -106,6 +105,14 @@ const columns = [
 const fmtTime = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: false })
 const chColor = (ch: ServerLogChannel) => (ch === 'chat' ? 'blue' : ch === 'task' ? 'purple' : 'default')
 
+// 后端 logbuffer 存的是原始 console 行（带 `[ISO时间戳]` 前缀——归档与频道
+// 判定都需要原文），但左侧「时间」列已经显示过时刻了，内容列再带一份是
+// 纯重复（2026-11-29 截图核对）。展示层剥掉；剥完为空的行（console.log('')
+// 的排版空行）直接过滤，不占表格行。
+const TS_PREFIX = /^\[\d{4}-\d{2}-\d{2}T[^\]]+\]\s*/
+const stripTs = (t: string) => String(t || '').replace(TS_PREFIX, '').trim()
+const visibleRows = computed(() => rows.value.filter((r) => stripTs(r.text) !== ''))
+
 // 导出按天数取，频道筛选只作用于当前视图（ZIP 是原始归档，不再二次过滤）
 function doExport() {
   window.open(logsApi.exportUrl(exportDays.value))
@@ -116,7 +123,6 @@ async function load() {
   try {
     const { data } = await logsApi.list({ level: level.value, keyword: keyword.value, channel: channel.value, limit: 500 })
     rows.value = data.rows
-    total.value = data.total
     byChannel.value = data.byChannel || {}
     capacity.value = data.capacity
   } catch (e: any) {
@@ -139,7 +145,6 @@ function connect() {
       try {
         const e = JSON.parse(ev.data) as ServerLogRow
         rows.value = [...rows.value.filter((x) => x.seq !== e.seq), e].sort((a, b) => a.seq - b.seq).slice(-500)
-        total.value = rows.value.length
       } catch { /* 非法帧跳过 */ }
     }
   } catch (e: any) {

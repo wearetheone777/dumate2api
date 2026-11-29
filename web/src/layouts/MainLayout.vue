@@ -11,16 +11,66 @@
         <span class="logo-mark"><AppLogo :size="19" /></span>
         <span v-if="!collapsed" class="logo-text">DuMate<span class="logo-accent">控制台</span></span>
       </div>
-      <a-menu theme="light" mode="inline" :selected-keys="selectedKeys" @click="onMenu">
-        <!-- 17 个入口平铺实测扫不动（截图核对过的结论）：按「回答什么问题」
-             分成 5 组，组标题只是分隔不是可点目标。分组后各项仍用原来的
-             key——路由跳转与选中态逻辑零改动。
-             通道专属页（TRAE/Qoder 运行策略、模型规则）固定排在「通道风控」
-             后面，不再随通道漂移到不同位置。 -->
-        <a-menu-item-group v-if="showMenu('dashboard')" title="总览">
-          <a-menu-item key="dashboard">
-            <template #icon><DashboardOutlined /></template>
-            <span>仪表盘</span>
+      <a-menu theme="light" mode="inline" :selected-keys="selectedKeys" :open-keys="openKeys" @open-change="onOpenChange" @click="onMenu">
+        <!-- 平铺 20 项实测扫不动（用户反馈「太凌乱」）。收敛原则：**功能一个不删**，
+             只是分层——高频的 9 项留在顶层一眼可达；低频的配置/系统页收进
+             「更多」「系统」两个折叠子菜单，点开才展开，不再常驻侧栏。
+             各项仍用原来的 key，路由跳转与选中态逻辑零改动；当前路由落在
+             子菜单里时自动展开（openKeys watch），直接输 URL 进来也能看到选中项。 -->
+        <a-menu-item v-if="showMenu('dashboard')" key="dashboard">
+          <template #icon><DashboardOutlined /></template>
+          <span>仪表盘</span>
+        </a-menu-item>
+        <a-menu-item v-if="showMenu('usage')" key="usage">
+          <template #icon><BarChartOutlined /></template>
+          <span>用量统计</span>
+        </a-menu-item>
+        <a-menu-item v-if="showMenu('reqlogs')" key="reqlogs">
+          <template #icon><FileTextOutlined /></template>
+          <span>请求日志</span>
+        </a-menu-item>
+        <!-- 聊天测试台只对 admin 有意义：真实消耗积分（与管理端同账号池），
+             服务端把它的 POST 归入普通写操作（viewer 403）。路由已标
+             adminOnly，菜单这里同样按角色隐藏——不然 viewer 点进去是
+             一个满屏可发、发了必失败的页面 -->
+        <a-menu-item v-if="isAdmin && showMenu('chatlab')" key="chatlab">
+          <template #icon><CommentOutlined /></template>
+          <span>聊天测试台</span>
+        </a-menu-item>
+        <a-menu-item v-if="showMenu('models')" key="models">
+          <template #icon><DeploymentUnitOutlined /></template>
+          <span>模型管理</span>
+        </a-menu-item>
+        <a-menu-item v-if="showMenu('keys')" key="keys">
+          <template #icon><KeyOutlined /></template>
+          <span>API Key</span>
+        </a-menu-item>
+        <a-menu-item v-if="showMenu('account')" key="account">
+          <template #icon><UserOutlined /></template>
+          <span>登录态</span>
+        </a-menu-item>
+        <a-menu-item v-if="showMenu('points')" key="points">
+          <template #icon><WalletOutlined /></template>
+          <span>积分明细</span>
+        </a-menu-item>
+        <a-menu-item v-if="showMenu('web-accounts')" key="web-accounts">
+          <template #icon><TeamOutlined /></template>
+          <a-badge :count="accountAlerts" :show-zero="false" :offset="[10, 0]" :number-style="badgeStyle">
+            <span>账号管理</span>
+          </a-badge>
+        </a-menu-item>
+
+        <!-- 更多：低频工具与配置。admin 项按角色隐藏，viewer 只剩余额趋势与
+             运维告警；最低限度也剩余额趋势（全角色可见），不存在空组 -->
+        <a-sub-menu key="sub-more">
+          <template #icon><AppstoreOutlined /></template>
+          <template #title><span>更多</span></template>
+          <!-- 媒体与搜索：生图/TTS/视频 + 联网搜索/图搜（批次二十六）。与
+               chatlab 同定位（真实消耗、admin 专属），通道无关所以不走
+               menuKeys 白名单 -->
+          <a-menu-item v-if="isAdmin" key="media">
+            <template #icon><PictureOutlined /></template>
+            <span>媒体与搜索</span>
           </a-menu-item>
           <!-- 余额趋势：余额流水的采样折线（批次十九）。账本覆盖网页账号与各通道
                池账号，全局视图、与通道无关，viewer 可看，不走 menuKeys 白名单 -->
@@ -35,65 +85,11 @@
               <span>运维告警</span>
             </a-badge>
           </a-menu-item>
-        </a-menu-item-group>
-
-        <a-menu-item-group title="流量观测">
-          <a-menu-item v-if="showMenu('usage')" key="usage">
-            <template #icon><BarChartOutlined /></template>
-            <span>用量统计</span>
-          </a-menu-item>
-          <a-menu-item v-if="showMenu('reqlogs')" key="reqlogs">
-            <template #icon><FileTextOutlined /></template>
-            <span>请求日志</span>
-          </a-menu-item>
-          <!-- 聊天测试台只对 admin 有意义：真实消耗积分（与管理端同账号池），
-               服务端把它的 POST 归入普通写操作（viewer 403）。路由已标
-               adminOnly，菜单这里同样按角色隐藏——不然 viewer 点进去是
-               一个满屏可发、发了必失败的页面 -->
-          <a-menu-item v-if="isAdmin && showMenu('chatlab')" key="chatlab">
-            <template #icon><CommentOutlined /></template>
-            <span>聊天测试台</span>
-          </a-menu-item>
-        </a-menu-item-group>
-
-        <a-menu-item-group title="模型与接入">
-          <a-menu-item v-if="showMenu('models')" key="models">
-            <template #icon><DeploymentUnitOutlined /></template>
-            <span>模型管理</span>
-          </a-menu-item>
-          <!-- 媒体与搜索：生图/TTS/视频 + 联网搜索/图搜（批次二十六）。与
-               chatlab 同定位（真实消耗、admin 专属），通道无关所以不走
-               menuKeys 白名单 -->
-          <a-menu-item v-if="isAdmin" key="media">
-            <template #icon><PictureOutlined /></template>
-            <span>媒体与搜索</span>
-          </a-menu-item>
-          <a-menu-item v-if="showMenu('keys')" key="keys">
-            <template #icon><KeyOutlined /></template>
-            <span>API Key</span>
-          </a-menu-item>
           <!-- 接入配置：写本机 Claude Code / Codex 配置，admin 专属、与通道无关，
                不走 menuKeys 的通道白名单 -->
           <a-menu-item v-if="isAdmin" key="setup">
             <template #icon><ApiOutlined /></template>
             <span>接入配置</span>
-          </a-menu-item>
-        </a-menu-item-group>
-
-        <a-menu-item-group title="账号与通道">
-          <a-menu-item v-if="showMenu('account')" key="account">
-            <template #icon><UserOutlined /></template>
-            <span>登录态</span>
-          </a-menu-item>
-          <a-menu-item v-if="showMenu('points')" key="points">
-            <template #icon><WalletOutlined /></template>
-            <span>积分明细</span>
-          </a-menu-item>
-          <a-menu-item v-if="showMenu('web-accounts')" key="web-accounts">
-            <template #icon><TeamOutlined /></template>
-            <a-badge :count="accountAlerts" :show-zero="false" :offset="[10, 0]" :number-style="badgeStyle">
-              <span>账号管理</span>
-            </a-badge>
           </a-menu-item>
           <!-- 通道风控（P1-9）：并发/间隔/重试/限流上限 + 通道级复位，admin 专属 -->
           <a-menu-item v-if="isAdmin" key="channel-policy">
@@ -119,10 +115,12 @@
             <template #icon><BlockOutlined /></template>
             <span>模型规则</span>
           </a-menu-item>
-        </a-menu-item-group>
+        </a-sub-menu>
 
-        <!-- 系统：全部 admin 专属，viewer 下整组隐藏（不能只藏项留一个空组标题） -->
-        <a-menu-item-group v-if="isAdmin" title="系统">
+        <!-- 系统：全部 admin 专属，viewer 下整个子菜单隐藏 -->
+        <a-sub-menu v-if="isAdmin" key="sub-system">
+          <template #icon><SettingOutlined /></template>
+          <template #title><span>系统</span></template>
           <!-- 运行日志：进程 console -->
           <a-menu-item key="logs">
             <template #icon><CodeOutlined /></template>
@@ -144,7 +142,7 @@
             <template #icon><UsergroupAddOutlined /></template>
             <span>账户管理</span>
           </a-menu-item>
-        </a-menu-item-group>
+        </a-sub-menu>
       </a-menu>
       <div v-if="!collapsed" class="lab-sider-foot">
         <span class="dot" />
@@ -264,7 +262,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { DashboardOutlined, DeploymentUnitOutlined, KeyOutlined, UserOutlined, WalletOutlined, TeamOutlined, BarChartOutlined, FileTextOutlined, CommentOutlined, UsergroupAddOutlined, ApiOutlined, ControlOutlined, CodeOutlined, AlertOutlined, SafetyCertificateOutlined, BlockOutlined, DatabaseOutlined, HddOutlined, LineChartOutlined, PictureOutlined } from '@ant-design/icons-vue'
+import { DashboardOutlined, DeploymentUnitOutlined, KeyOutlined, UserOutlined, WalletOutlined, TeamOutlined, BarChartOutlined, FileTextOutlined, CommentOutlined, UsergroupAddOutlined, ApiOutlined, ControlOutlined, CodeOutlined, AlertOutlined, SafetyCertificateOutlined, BlockOutlined, DatabaseOutlined, HddOutlined, LineChartOutlined, PictureOutlined, AppstoreOutlined, SettingOutlined } from '@ant-design/icons-vue'
 import AppLogo from '@/components/AppLogo.vue'
 import client from '@/api/client'
 import { auth, isAdmin } from '@/stores/auth'
@@ -317,6 +315,24 @@ const selectedKeys = computed(() => [String(route.meta.key || 'dashboard')])
 // 面包屑当前段：取自路由 meta，避免顶栏与页内标题各写一份文案
 const currentTitle = computed(() => String(route.meta.title || '仪表盘'))
 
+// ---- 折叠子菜单（更多 / 系统）：低频入口收进去，侧栏只留高频项 ----
+// key → 所属子菜单。当前路由落在子菜单里时自动展开它——直接输 URL、
+// 刷新、后退进来都能看到选中项在哪个分组里，不用先瞎点。
+const SUB_OF: Record<string, string> = {
+  media: 'sub-more', 'balance-trend': 'sub-more', alerts: 'sub-more',
+  setup: 'sub-more', 'channel-policy': 'sub-more',
+  'trae-runtime': 'sub-more', 'qoder-runtime': 'sub-more', 'model-rules': 'sub-more',
+  logs: 'sub-system', backup: 'sub-system', storage: 'sub-system', users: 'sub-system',
+}
+const openKeys = ref<string[]>([])
+watch(() => String(route.meta.key || ''), (k) => {
+  const sub = SUB_OF[k]
+  if (sub && !openKeys.value.includes(sub)) openKeys.value = [...openKeys.value, sub]
+}, { immediate: true })
+// 用户手动展开/收起：整组替换（inline 模式 openChange 给的就是全量 key 数组）
+function onOpenChange(keys: (string | number)[]) {
+  openKeys.value = keys.map(String)
+}
 // 菜单按通道过滤：搭子有账号池/积分/密钥，千问没有——与其让用户点进去
 // 看到一片空，不如直接隐藏。白名单定义在 stores/channel.ts。
 function showMenu(key: string): boolean {
@@ -363,6 +379,9 @@ function dotClass(id: string): string {
 }
 
 function onMenu({ key }: { key: string }) {
+  // 子菜单标题（sub-more / sub-system）的展开收起不走路由——AntD 的 inline
+  // 子菜单标题点击不会触发 @click，这里是兜底守卫，防将来键名撞车误跳转
+  if (key.startsWith('sub-')) return
   router.push(key === 'dashboard' ? '/' : `/${key}`)
 }
 
@@ -473,25 +492,30 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   border-inline-end: none !important;
   padding: 10px 10px 0;
 }
-/* 分组标题：不是可点目标，只做扫读锚点——比正文项小一档、灰一档，
-   首组上方不加多余空隙（logo 下沿已有分隔线） */
-.lab-sider :deep(.ant-menu-item-group-title) {
-  font-size: 10.5px;
-  letter-spacing: 1.2px;
-  color: var(--lab-text-mute);
-  padding: 12px 14px 4px;
-  user-select: none;
+/* 折叠子菜单标题（更多 / 系统）：与普通项同一行高与圆角，视觉上只是
+   「还能再展开的一项」，不再用分组标题把页面切成五段 */
+.lab-sider :deep(.ant-menu-submenu) {
+  margin-top: 6px;
 }
-.lab-sider :deep(.ant-menu-item-group:first-of-type .ant-menu-item-group-title) {
-  padding-top: 4px;
+.lab-sider :deep(.ant-menu-submenu-title) {
+  border-radius: 9px;
+  margin: 2px 0;
+  height: 40px;
+  line-height: 40px;
+  font-size: 13px;
 }
-/* 折叠态（icon-only）：组标题会被截成「流…」这类残字夹在图标之间——
-   直接隐藏，改用组间距做分隔（80px 宽度下文字本来就放不下） */
-.lab-sider.ant-layout-sider-collapsed :deep(.ant-menu-item-group-title) {
-  display: none;
+.lab-sider :deep(.ant-menu-submenu-title:hover) {
+  background: var(--lab-primary-dim) !important;
 }
-.lab-sider.ant-layout-sider-collapsed :deep(.ant-menu-item-group + .ant-menu-item-group) {
-  margin-top: 10px;
+.lab-sider :deep(.ant-menu-sub) {
+  background: transparent;
+}
+.lab-sider :deep(.ant-menu-sub .ant-menu-item) {
+  padding-left: 44px !important;
+}
+/* 折叠态（icon-only）：子菜单自动变弹出式，无内联展开残留可清 */
+.lab-sider.ant-layout-sider-collapsed :deep(.ant-menu-submenu) {
+  margin-top: 2px;
 }
 .lab-sider :deep(.ant-menu-item) {
   border-radius: 9px;

@@ -143,7 +143,11 @@
     <!-- TRAE 的额度：与千问的三个池子不同，这里是每个账号独立的一份 credits，
          签到领取。放在模型页是因为「这个模型花什么」和「还剩多少」是同一问题的两面 -->
     <a-card v-if="isTw" title="TRAE Work 额度" :bordered="false">
-      <a-empty v-if="!twRows.length" description="还没有 TRAE Work 账号" />
+      <a-empty v-if="!twRows.length && !twCreditsError" description="还没有 TRAE Work 账号" />
+      <a-alert v-else-if="!twRows.length" type="error" show-icon class="mb-3">
+        <template #message>额度查询失败：{{ twCreditsError }}</template>
+        <template #description>上方模型表来自通道状态（账号文件仍在），是查询失败不是没有账号——点「刷新」重试。</template>
+      </a-alert>
       <template v-else>
         <a-row :gutter="[16, 16]">
           <a-col :xs="24" :sm="12" :lg="12">
@@ -590,7 +594,11 @@
     <!-- Qoder 的额度：userQuota（订阅内）与 addOnQuota（签到/赠送）**分开显示**，
          不能相加——Free 套餐的 userQuota 恒为 0，免费用户实际能用的就是 addOnQuota -->
     <a-card v-if="isQd" title="Qoder 额度" :bordered="false">
-      <a-empty v-if="!qdCredits.length" description="还没有 Qoder 账号" />
+      <a-empty v-if="!qdCredits.length && !qdCreditsError" description="还没有 Qoder 账号" />
+      <a-alert v-else-if="!qdCredits.length" type="error" show-icon class="mb-3">
+        <template #message>额度查询失败：{{ qdCreditsError }}</template>
+        <template #description>是查询失败不是没有账号——点「刷新」重试。</template>
+      </a-alert>
       <template v-else>
         <a-row :gutter="[16, 16]">
           <a-col :xs="24" :sm="12" :lg="12">
@@ -697,7 +705,11 @@
 
     <!-- WorkBuddy 额度：billing 域的套餐包（签到仅国内版） -->
     <a-card v-if="isWb" title="WorkBuddy 额度" :bordered="false">
-      <a-empty v-if="!wbCredits.length" description="还没有 WorkBuddy 账号" />
+      <a-empty v-if="!wbCredits.length && !wbCreditsError" description="还没有 WorkBuddy 账号" />
+      <a-alert v-else-if="!wbCredits.length" type="error" show-icon class="mb-3">
+        <template #message>额度查询失败：{{ wbCreditsError }}</template>
+        <template #description>是查询失败不是没有账号——点「刷新」重试。</template>
+      </a-alert>
       <template v-else>
         <a-row :gutter="[16, 16]">
           <a-col :xs="24" :sm="12" :lg="12">
@@ -1180,6 +1192,10 @@ const isWb = computed(() => isWorkBuddy())
 const wbModels = ref<Array<any>>([])
 const wbError = ref('')
 const wbCredits = ref<Array<{ id: number; total: number | null; checkedIn: boolean | null }>>([])
+// 额度查询失败 ≠ 没有账号：catch 吞成空数组会把「查询失败」显示成
+// 「还没有账号」（2026-11-29 截图实锤：上方可用账号 2、下方额度卡空态）。
+// 错误态单独记，空态三岔显示。
+const wbCreditsError = ref('')
 const wbStatus = ref<{ accounts: number } | null>(null)
 const wbFreeCount = computed(() => wbModels.value.filter((m) => m.free).length)
 const wbTotals = computed(() => {
@@ -1209,12 +1225,13 @@ async function loadWb(force = false) {
       workbuddyApi.models({ refresh: force, region: r }).catch((e: any) => ({
         data: { models: [], total: 0, error: e?.message || '取模型列表失败', fetchedAt: 0, rateNote: '' },
       })),
-      workbuddyApi.credits(r).catch(() => ({ data: { count: 0, rows: [] } })),
+      workbuddyApi.credits(r).catch((e: any) => ({ data: { count: 0, rows: [], error: e?.response?.data?.error || e?.message || '查询失败' } })),
       workbuddyApi.status(r).catch(() => ({ data: { ready: false, accounts: 0, rows: [] } })),
     ])
     wbModels.value = m.data.models || []
     wbError.value = m.data.error || ''
     wbCredits.value = c.data.rows || []
+    wbCreditsError.value = (c.data as any).error || ''
     wbStatus.value = s.data as any
   } catch (e: any) {
     wbModels.value = []
@@ -1229,6 +1246,7 @@ const qdError = ref('')
 // 模型表、计费自检、额度全部按当前区域走
 const qdRegion = computed<'cn' | 'global'>(() => (regionStore.current === 'intl' ? 'global' : 'cn'))
 const qdCredits = ref<QoderCreditRow[]>([])
+const qdCreditsError = ref('')
 // 计费自检：对最低倍率模型发探针，比对实测倍率与标称（上游改路由的可见性）
 const billingChecking = ref(false)
 const billingResult = ref<Awaited<ReturnType<typeof qoderApi.billingCheck>>['data'] | null>(null)
@@ -1363,12 +1381,13 @@ async function loadQd(force = false) {
       qoderApi.models({ refresh: force, region: qdRegion.value }),
       modelInfoApi.list({ channel: 'qoder', refresh: force, region: qdRegion.value })
         .catch(() => ({ data: { rows: [] as ModelInfoRow[], error: '' } })),
-      qoderApi.credits(regionStore.current).catch(() => ({ data: { rows: [] as QoderCreditRow[] } })),
+      qoderApi.credits(regionStore.current).catch((e: any) => ({ data: { rows: [] as QoderCreditRow[], error: e?.response?.data?.error || e?.message || '查询失败' } })),
     ])
     qdModels.value = (m.data.models || []).slice().sort((a, b) => (a.rate ?? 99) - (b.rate ?? 99))
     qdError.value = m.data.error || ''
     qdInfoRows.value = info.data.rows || []
     qdCredits.value = (c.data.rows || []) as QoderCreditRow[]
+    qdCreditsError.value = (c.data as any).error || ''
     // 已探测的输出上限结论（本地落盘，不打上游）。**不阻塞主表**：
     // 读不到就不显示那行小字，不影响模型表本身
     loadProbes().catch(() => { /* 同上 */ })
@@ -1420,6 +1439,7 @@ function dumateTarget(id: string) {
 // channels.traework——/traework/status 给的是账号数组，没有聚合后的这些字段
 const twStatus = computed(() => channelStore.infos['traework'] || null)
 const twRows = ref<TraeworkCreditRow[]>([])
+const twCreditsError = ref('')
 const twUsage = ref<Array<{ model: string; ts: number }>>([])
 
 // 计费自检：对最便宜的对话模型发探针（消耗真实积分，故挑最低倍率档），
@@ -1805,7 +1825,7 @@ async function loadTwModels(force = false) {
   const [m, credits, usage, info, links] = await Promise.all([
     traeworkApi.models({ refresh: force, region: twRegion.value })
       .catch((e: any) => ({ data: { models: [], total: 0, error: e?.message || '取模型列表失败', fetchedAt: 0, rateNote: '' } })),
-    traeworkApi.credits().catch(() => ({ data: { count: 0, rows: [] } })),
+    traeworkApi.credits().catch((e: any) => ({ data: { count: 0, rows: [], error: e?.response?.data?.error || e?.message || '查询失败' } })),
     client.get('/reqlogs?days=7&status=all&channel=traework&limit=200&offset=0')
       .catch(() => ({ data: { rows: [] } })),
     modelInfoApi.list({ channel: 'traework', refresh: force, all: twShowAll.value, region: twRegion.value })
@@ -1817,6 +1837,7 @@ async function loadTwModels(force = false) {
   twError.value = m.data.error || ''
   twRateNote.value = m.data.rateNote || ''
   twRows.value = credits.data.rows || []
+  twCreditsError.value = (credits.data as any).error || ''
   twUsage.value = (usage.data.rows || []) as any
   twInfoRows.value = info.data.rows || []
   twInfoMeta.value = {
