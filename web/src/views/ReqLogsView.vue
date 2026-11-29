@@ -66,7 +66,10 @@
             <span class="text-xs">{{ fmtTime(record.ts) }}</span>
           </template>
           <template v-else-if="column.key === 'path'">
-            <span class="font-mono text-xs">{{ record.path }}</span>
+            <!-- 端点带 query string 时可能很长：tooltip 暴露全文，单行省略不折行 -->
+            <a-tooltip :title="record.path">
+              <span class="font-mono text-xs block truncate">{{ record.path }}</span>
+            </a-tooltip>
           </template>
           <template v-else-if="column.key === 'channel'">
             <!-- 历史记录没有 channel 字段（分通道之前产生的），如实显示「—」
@@ -82,7 +85,9 @@
             </a-tooltip>
           </template>
           <template v-else-if="column.key === 'model'">
-            <div class="text-xs">{{ record.model || '—' }}</div>
+            <a-tooltip :title="record.model || '—'">
+              <div class="text-xs truncate">{{ record.model || '—' }}</div>
+            </a-tooltip>
             <div v-if="record.mapped_model && record.mapped_model !== record.model" class="text-xs text-slate-500">
               → {{ record.mapped_model }}
             </div>
