@@ -955,7 +955,7 @@ Vue 3 + Vite + ant-design-vue 4 + Tailwind + ECharts（按需引入，不用全�
 |---|---|---|
 | `App.vue` 的 `ConfigProvider` | AntD `darkAlgorithm` + token | Select 下拉、Modal、DatePicker、Message 这些浮层不在卡片内，scoped 样式够不到，只有 token 能一次改干净 |
 | `src/style.css` 的 `--lab-*` | 分层底色、青色信号色、卡片/表格/按钮基线 | 各页面各写一遍圆角阴影必然漂移 |
-| `tailwind.config.js` | **把 `slate` 槽位整体重映射为控制台灰阶** | 全站 100+ 处 `text-slate-400` 这类工具类因此一次性换到深色语义。**新增页面继续用 `slate-*`，不要为了「准确」改成语义色名**——那样等于把这层映射废掉，回到逐页维护 |
+| `tailwind.config.js` | **`darkMode: 'class'`（`dark:` 变体跟 `theme.ts` 写的 `html.dark` 类走）+ 字体栈** | 不配这项 `dark:` 会按系统媒体查询解析，「应用浅色 + 系统深色」时渲染出错配样式（SessionBrowser/McpAccessCard 踩过）。**新增页面继续用 `slate-*` 工具类**——2026-11 起 slate 已恢复 Tailwind 原生语义（config 注释为准，旧的「整体重映射为控制台灰阶」描述作废），全站 100+ 处 `text-slate-400` 仍成立，别为了「准确」改成语义色名 |
 | `src/utils/chartTheme.ts` | 图表色板与轴样式 | 分类色按固定槽位取用、不按排名重排（否则筛掉一条序列会让其余序列换色，读者刚建立的对应关系就废了） |
 
 **通道切换是全局状态，不是各页各存一份。** `web/src/stores/channel.ts` 管「当前在看哪个通道」，持久化到 localStorage，顶栏切（不是侧栏——侧栏可折叠，折叠后切换器会消失，而通道是任何时候都不该丢的上下文）。`CHANNELS` 里的 `menuKeys` 是该通道**有意义**的菜单白名单：千问与 TRAE 都没有「操作流水」（无签到/抽奖/任务体系），账号管理只做只读展示。
