@@ -227,6 +227,18 @@ body::before {
 .ant-table-thead > tr > th::before {
   display: none !important;
 }
+/* 窄屏下顶栏折成多行（MainLayout 的 ≤1366px 媒体查询，与顶栏换行断点
+   必须一致），表格粘性表头的 58px 偏移不再对得齐顶栏底缘——窄屏干脆
+   关掉粘性，回到普通滚动。sticky 是桌面增强：桌面端长表才滚得深。
+   注意 sticky 落在表头容器（ant-table-sticky-holder，antd-vue 由它整体
+   钉住、th 跟随），不是 th 本身——选择器打 th 上永远无效（2026-11-29
+   仪表盘实测：th 无内联样式，holder 才有 position:sticky; top:58px）。 */
+@media (max-width: 1366px) {
+  .ant-table-sticky-holder {
+    position: static !important;
+    top: auto !important;
+  }
+}
 .ant-table-tbody > tr > td {
   border-bottom: 1px solid var(--lab-border);
   padding: 10px 12px !important;

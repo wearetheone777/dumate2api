@@ -669,7 +669,11 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
 /* 窄屏适配：顶栏允许换行。原来只给 overflow-x:auto，但 flex 子项
    （通道切换器 / 右侧按钮组）都 nowrap，实测 800px 下互相叠压成一团。
    改为两行布局：第一行切换器+当前页名，第二行右侧控件组。 */
-@media (max-width: 900px) {
+/* 顶栏单行放得下的下限实测约 1366px（lab-left 736 + 右侧控制区 ~390 +
+   侧栏 208 + 边距，2026-11-29 实测 1100px 下 lab-left 被压到 455px、
+   内部换行撑到 174px 高被 58px 顶栏裁切——通道按钮叠罗汉）。断点从
+   900px 提到 1366px：低于它整体换行（高顶栏），好过裁切。 */
+@media (max-width: 1366px) {
   .lab-header {
     flex-wrap: wrap;
     height: auto;
