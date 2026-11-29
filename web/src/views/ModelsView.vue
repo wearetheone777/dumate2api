@@ -1110,6 +1110,7 @@
         :data-source="gatewayList"
         :columns="gatewayColumns"
         row-key="id"
+        :locale="{ emptyText: gatewayError || '网关列表为空（上游未返回任何模型条目）' }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'owned'">
@@ -1678,6 +1679,7 @@ const saving = ref(false)
 const probing = ref(false)
 const loading = ref(false)
 const loadingGateway = ref(false)
+const gatewayError = ref('')
 const probeMap = ref<Record<string, ProbeResult>>({})
 const gatewayList = ref<Array<{ id: string; owned_by: string }>>([])
 // 「网关实际返回」用的 key（网关按 key 通道过滤模型，列表是这把 key 的视角）
@@ -1936,6 +1938,12 @@ async function loadGateway() {
     // 网关按 key 的通道绑定过滤模型（2026-11-01 起）：列表是这把 key 的
     // 视角，不是全量——不标出来会被读成「模型丢了」
     gatewayViaKey.value = data.via_key || ''
+    gatewayError.value = ''
+  } catch (e: any) {
+    // 原实现无 catch：失败变成游离 rejection。列表是 API Key 页的信息卡，
+    // 失败原因写进表格空态，不打断页面其余部分
+    gatewayError.value = e?.response?.data?.error || '读取网关列表失败——点「刷新」重试'
+    gatewayList.value = []
   } finally {
     loadingGateway.value = false
   }

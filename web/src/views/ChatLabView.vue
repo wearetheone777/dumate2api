@@ -17,6 +17,13 @@
       </template>
     </PageHeader>
 
+    <!-- 模型表加载失败：不挡对话区（历史消息仍可看），明示原因与重试入口 -->
+    <a-alert v-if="modelsError" type="error" show-icon class="mb-3" :message="modelsError">
+      <template #description>
+        <a @click="refreshModels" class="text-cyan-600">重试加载模型表</a>
+      </template>
+    </a-alert>
+
     <!-- P2-2：接入片段 Tab（只读展示，与一键配置同一份生成器） -->
     <a-tabs v-model:activeKey="labTab" class="lab-tabs" size="small">
       <a-tab-pane key="chat" tab="对话试调">
@@ -240,6 +247,7 @@ interface ChatMessage {
 
 const models = ref<ChatLabModels | null>(null)
 const modelsLoading = ref(false)
+const modelsError = ref('')
 const model = ref('')
 const input = ref('')
 const sending = ref(false)
@@ -487,12 +495,17 @@ async function loadModels() {
   try {
     const { data } = await client.get('/chatlab/models')
     models.value = data
+    modelsError.value = ''
     // 只在搭子通道下补默认值——直连通道的模型名不带前缀会跑到搭子上。
     // 用 isDirectChannel() 而不是逐个比对 id：Qoder 接入时这里漏过一次
     // （判定只写了 qwenwork / traework），漏了会把 Qoder 当搭子补默认值。
     if (!model.value && !isDirectChannel(labChannel.value)) {
       model.value = data.exposed?.[0]?.id || ''
     }
+  } catch (e: any) {
+    // 原实现无 catch：失败只剩 console（游离 rejection）。模型表是本页
+    // 一切操作的前提，失败要在页面里明示，不能让用户对着空下拉猜
+    modelsError.value = e?.response?.data?.error || '加载模型表失败'
   } finally {
     modelsLoading.value = false
   }
