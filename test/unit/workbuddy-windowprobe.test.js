@@ -67,6 +67,16 @@ const registerDue = (accountId, model, opts) => {
 // 里 hard_credit 先判，措辞撞上会误分类——code 6004 是唯一判据）
 const cap6004 = (wall) => JSON.stringify({ code: 6004, msg: `usage exceeds frequency limit, reset at ${wall}` });
 
+// 上游 6004 墙钟是「YYYY-MM-DD HH:mm:ss」本地时间文本。**写死绝对时刻的
+// 用例会在真实时间越过它的那天翻转行为**——rescheduled 的守卫是「新墙钟
+// 必须晚于 now」，'2026-11-29 12:00:00' 一过这条用例就变成 retry（实测
+// 稳定失败）。所以墙钟一律相对 now 生成。
+const futureWall = (msAhead = 3600_000) => {
+  const d = new Date(Date.now() + msAhead);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+};
+
 const sse = (frames) => Readable.from(frames.map((f) => `data: ${f}\n\n`));
 const rawSse = (text) => Readable.from([text]);
 
@@ -128,7 +138,7 @@ test('scanProbeStream：choices 帧 → opened（HTTP 200 里的限流不能只�
   assert.equal(r1.opened, true);
   assert.equal(r1.limited, false);
   // 6004 error 帧带墙钟 → limited + resetAt
-  const wall = '2026-11-29 12:00:00';
+  const wall = futureWall();
   const payload = cap6004(wall);
   const r2 = await wp.scanProbeStream(sse([payload]));
   assert.equal(r2.opened, false);
@@ -175,7 +185,7 @@ test('probeWindow opened：清 (账号,模型) 模型冷却 + 删记录', async 
 });
 
 test('probeWindow rescheduled：更晚 resetAt 换新墙钟、计数归零', async () => {
-  const wall = '2026-11-29 12:00:00';
+  const wall = futureWall();
   const payload = cap6004(wall);
   registerDue(ACC.id, 'glm-5.3', { region: 'cn' });
   wp.bumpAttempts(ACC.id, 'glm-5.3', 3);
