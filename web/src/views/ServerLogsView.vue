@@ -88,6 +88,9 @@ const follow = ref(true)
 const connected = ref(false)
 const exportDays = ref(7)
 let source: EventSource | null = null
+let retryTimer: ReturnType<typeof setTimeout> | null = null
+let retryDelay = 2000
+let kwTimer: ReturnType<typeof setTimeout> | null = null
 
 const channelOptions = [
   { label: '全部频道', value: '' },
@@ -140,14 +143,25 @@ async function load() {
 }
 
 function connect() {
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null }
   source?.close()
   source = null
   connected.value = false
   if (!follow.value) return
   try {
     source = new EventSource(logsApi.streamUrl(level.value, keyword.value, channel.value))
-    source.onopen = () => { connected.value = true }
-    source.onerror = () => { connected.value = false }
+    source.onopen = () => { connected.value = true; retryDelay = 2000 }
+    source.onerror = () => {
+      connected.value = false
+      // 瞬断（服务重启/网络抖动）浏览器原生会自动重连，不抢它的活；
+      // 只有 readyState 到 CLOSED 的致命失败（会话过期/端点变更——原生
+      // 遇 4xx 停止重试）才自己退避重连，否则流会永远死在「未连接」上。
+      // 重试判据读的是当前 source：期间若筛选变化已重开新连接，则不再补发。
+      if (source && source.readyState === EventSource.CLOSED) {
+        retryTimer = setTimeout(() => { retryTimer = null; connect() }, retryDelay)
+        retryDelay = Math.min(retryDelay * 2, 15000)
+      }
+    }
     source.onmessage = (ev) => {
       try {
         const e = JSON.parse(ev.data) as ServerLogRow
@@ -159,9 +173,20 @@ function connect() {
   }
 }
 
-watch([channel, level, keyword, follow], () => { load(); connect() })
+watch([channel, level, follow], () => { load(); connect() })
+// 关键字防抖：它在 watch 原始写法里是逐键触发——每敲一键就断流重连 SSE
+// 并全量拉一次 500 行，打一个词表格闪好几次。channel/level 是下拉离散
+// 值不会连发，keyword 是连续输入，只给它加 400ms 防抖
+watch(keyword, () => {
+  if (kwTimer) clearTimeout(kwTimer)
+  kwTimer = setTimeout(() => { kwTimer = null; load(); connect() }, 400)
+})
 onMounted(() => { load(); connect() })
-onUnmounted(() => { source?.close(); source = null })
+onUnmounted(() => {
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null }
+  if (kwTimer) { clearTimeout(kwTimer); kwTimer = null }
+  source?.close(); source = null
+})
 </script>
 
 <style scoped>
