@@ -156,6 +156,8 @@
               class="send-btn"
               :class="{ ready: input.trim() && !sending }"
               :disabled="!input.trim() || sending"
+              aria-label="发送"
+              :title="sending ? '生成中…' : '发送'"
               @click="send"
             >
               <LoadingOutlined v-if="sending" />

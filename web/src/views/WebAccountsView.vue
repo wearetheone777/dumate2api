@@ -38,6 +38,7 @@
     </a-alert>
 
     <a-card :bordered="false">
+      <a-alert v-if="loadError" type="error" show-icon :message="loadError" class="mb-3" />
       <div class="card-head-row">
         <div>
           <span class="section-title">账号列表</span>
@@ -47,6 +48,9 @@
         </div>
         <a-space>
           <a-tag v-if="readonly" color="default">viewer 只读</a-tag>
+          <!-- load() 只在挂载/切通道/操作后触发：列表本身没有手动刷新入口，
+               别处改了状态（如另一台设备登录）这里看不到。补一个与任务卡同款 -->
+          <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷 新</a-button>
           <a-button v-if="!readonly" :loading="checkingAll" :disabled="!enabledCount" @click="checkinAll">
             一键签到
           </a-button>
@@ -571,6 +575,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import ExpiringTag from '@/components/ExpiringTag.vue'
 import { useExpiring } from '@/utils/expiringBadge'
 import { App } from 'ant-design-vue'
+import { quietError, clearQuietError } from '@/utils/quietToast'
 import client from '@/api/client'
 import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy } from '@/stores/channel'
 import TraeworkAccounts from '@/components/traework/TraeworkAccounts.vue'
@@ -609,6 +614,10 @@ function onRestored() {
 }
 
 const accounts = ref<WebAccount[]>([])
+/** load() 原来主请求无 catch：失败只剩 console，页面呈「静默空列表」——
+    账号管理是主操作台，横幅明示失败原因 */
+const loadError = ref('')
+const loading = ref(false)
 
 // 临期角标（批次二十一）：快照通道之一，窗口 30 天（签到积分包天然落在
 // 25~30 天区间，窗口必须 ≥30 天才不会恒空）；按紧迫度把临期账号排前面
@@ -720,9 +729,19 @@ function checkinColor(r: string) {
 
 async function load() {
   loadExpiring() // 独立数据源（临期快照），不阻塞账号列表
-  const { data } = await client.get('/web-accounts')
-  accounts.value = data.accounts
-  loginUrl.value = data.login_url
+  loading.value = true
+  try {
+    const { data } = await client.get('/web-accounts')
+    accounts.value = data.accounts
+    loginUrl.value = data.login_url
+    clearQuietError('web-accounts')
+    loadError.value = ''
+  } catch (e: any) {
+    loadError.value = e?.response?.data?.error || '读取账号列表失败——点「刷新」重试'
+    quietError(message.error, 'web-accounts', loadError.value)
+  } finally {
+    loading.value = false
+  }
   // 池状态单独取：它依赖网关进程，网关没起时其余信息仍要能显示
   try {
     const { data: p } = await client.get('/web-accounts/pool')
