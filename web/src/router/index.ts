@@ -22,6 +22,11 @@ const ChannelPolicy = () => import('@/views/ChannelPolicyView.vue')
 
 const router = createRouter({
   history: createWebHashHistory(),
+  // 切页回顶：否则从长页（如模型管理 6000px）滚到深处点别的菜单，
+  // 新页面会从页面中部开始看——SPA 不加这个就是默认保留滚动位置
+  scrollBehavior() {
+    return { top: 0 }
+  },
   routes: [
     { path: '/login', component: Login, meta: { public: true } },
     {
@@ -83,6 +88,14 @@ router.beforeEach(async (to) => {
   // 这里只是别让用户停在一个必然失败的页面上
   if (to.meta.adminOnly && auth.user.role !== 'admin') return { path: '/' }
   return true
+})
+
+// 浏览器标签页标题跟随页面：多页签工作时（比如同时开着积分明细和运行日志）
+// 靠它分辨哪个标签是哪页。面包屑用的同一份 meta.title，单一来源
+const BASE_TITLE = 'DuMate 控制台'
+router.afterEach((to) => {
+  const t = to.meta.title as string | undefined
+  document.title = t ? `${t} · ${BASE_TITLE}` : BASE_TITLE
 })
 
 export default router

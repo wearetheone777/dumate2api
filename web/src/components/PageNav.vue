@@ -135,15 +135,15 @@ watch(() => regionStore.current, () => nextTick(rescan))
   align-items: center;
   justify-content: center;
   border-radius: 8px;
-  color: rgb(148 163 184);
-  background: rgba(15, 23, 42, 0.82);
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  color: var(--lab-text-mute);
+  background: var(--lab-surface);
+  border: 1px solid var(--lab-border);
   cursor: pointer;
   transition: color 0.15s ease, border-color 0.15s ease;
 }
 .pn-chips:hover .pn-toggle {
-  color: rgb(34 211 238);
-  border-color: rgba(34, 211, 238, 0.45);
+  color: var(--lab-primary);
+  border-color: var(--lab-primary-line);
 }
 /* 窄视口：chips 会悬浮盖住卡片内容（实测 820px 下盖住第二列统计卡），
    整列隐藏，只保留右下角的返回顶部 */
@@ -157,9 +157,9 @@ watch(() => regionStore.current, () => nextTick(rescan))
   line-height: 1;
   padding: 6px 8px;
   border-radius: 7px;
-  color: rgb(148 163 184);
-  background: rgba(15, 23, 42, 0.92);
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  color: var(--lab-text-mute);
+  background: var(--lab-surface);
+  border: 1px solid var(--lab-border);
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
@@ -168,13 +168,13 @@ watch(() => regionStore.current, () => nextTick(rescan))
   transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
 .pn-chip:hover {
-  color: rgb(226 232 240);
-  background: rgba(15, 23, 42, 0.95);
+  color: var(--lab-text);
+  background: var(--lab-surface-hover);
 }
 .pn-chip-on {
-  color: rgb(34 211 238);
-  border-color: rgba(34, 211, 238, 0.45);
-  background: rgba(34, 211, 238, 0.08);
+  color: var(--lab-primary);
+  border-color: var(--lab-primary-line);
+  background: var(--lab-primary-dim);
 }
 .pn-top {
   position: fixed;
@@ -186,15 +186,15 @@ watch(() => regionStore.current, () => nextTick(rescan))
   align-items: center;
   justify-content: center;
   border-radius: 9px;
-  color: rgb(148 163 184);
-  background: rgba(15, 23, 42, 0.82);
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  color: var(--lab-text-mute);
+  background: var(--lab-surface);
+  border: 1px solid var(--lab-border);
   cursor: pointer;
   z-index: 60;
   transition: color 0.15s ease, border-color 0.15s ease;
 }
 .pn-top:hover {
-  color: rgb(34 211 238);
-  border-color: rgba(34, 211, 238, 0.45);
+  color: var(--lab-primary);
+  border-color: var(--lab-primary-line);
 }
 </style>
