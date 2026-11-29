@@ -20,7 +20,9 @@ export default defineConfig({
         manualChunks(id: string) {
           if (!id.includes('node_modules')) return undefined
           if (id.includes('echarts') || id.includes('zrender')) return 'echarts'
-          if (id.includes('ant-design-vue') || id.includes('@ant-design') || id.includes('@ant-design-icons')) return 'antd'
+          // 图标不单独拆：实测拆出会形成 icons↔antd 循环块警告，不值得为
+          // 102KB 的稳定缓存冒初始化顺序的风险
+          if (id.includes('ant-design-vue') || id.includes('@ant-design')) return 'antd'
           if (id.includes('/@vue/') || id.includes('node_modules/vue/') || id.includes('vue-router')) return 'vue'
           return 'vendor'
         },

@@ -138,6 +138,10 @@ const FOLD_LIMIT = 200000
 const STRIDE_CAP = STRIDE0 * 1024
 
 const windowOptions = [
+  // 短档位（2h/6h）：账本刚起步时观测只有几条，7 天窗口下曲线挤在右端一片
+  // 空白里——短窗口让早期数据看起来是「一条线」而不是「一个点」
+  { label: '近 2 小时', value: 2 },
+  { label: '近 6 小时', value: 6 },
   { label: '近 24 小时', value: 24 },
   { label: '近 3 天', value: 72 },
   { label: '近 7 天', value: 168 },
@@ -173,6 +177,8 @@ const totalPoints = ref(0)
 const windowRows = ref<BalanceEvent[]>([]) // 所选窗口内流水（最新在前）
 // 每账号「窗口开始前的最新观测」（carry-in 基线）：让曲线从窗口起点就连续
 const carryIn = ref<Map<string, BalanceEvent>>(new Map())
+// 账本数据起点（窗口内 + carry-in 的最早观测）——给 rangeHint 的「数据自」
+const dataFrom = ref<number | null>(null)
 const webNames = ref<Map<string, string>>(new Map())
 const hasData = computed(() => accountKeys.value.length > 0)
 const rangeHint = computed(() => {
@@ -180,7 +186,11 @@ const rangeHint = computed(() => {
   // 数据量（桶数是采样网格的函数，与有没有账号无关）
   if (!accountKeys.value.length) return '窗口内没有余额观测'
   const buckets = Math.ceil((windowHours.value * 3600000) / strideMs.value)
-  return `${accountKeys.value.length} 个账号 · ${buckets} 桶/账号${strideMs.value > STRIDE0 ? ` · 步长已折叠到 ${Math.round(strideMs.value / 60000)} 分钟` : ''}`
+  let s = `${accountKeys.value.length} 个账号 · ${buckets} 桶/账号${strideMs.value > STRIDE0 ? ` · 步长已折叠到 ${Math.round(strideMs.value / 60000)} 分钟` : ''}`
+  // 数据起点：观测刚开始时曲线左半边必然是空的——不写明，会被当成缺数据排查
+  const from = dataFrom.value
+  if (from) s += ` · 数据自 ${fmtTime(from)}`
+  return s
 })
 
 // 账号下拉按通道分组（web 裸 id 归「百度搭子」，channel:id 归各自通道）；
@@ -313,6 +323,15 @@ async function load() {
       if (!carryMap.has(r.account)) carryMap.set(r.account, r) // 最新在前：首个即最新
     }
     carryIn.value = carryMap
+    // 数据起点：窗口内最早一条；窗口前有 carry-in 的账号按 carry-in 时间算
+    let earliest: number | null = null
+    for (const r of windowRows.value) {
+      if (earliest === null || r.ts < earliest) earliest = r.ts
+    }
+    for (const base of carryMap.values()) {
+      if (earliest === null || base.ts < earliest) earliest = base.ts
+    }
+    dataFrom.value = earliest
     // 账号键 = 窗口内有流水的 ∪ 有 carry-in 的
     const keys = new Set<string>()
     for (const r of windowRows.value) keys.add(r.account)
@@ -377,7 +396,10 @@ function renderChart() {
   const from = now - windowHours.value * 3600000
 
   // 折叠：总采样点超上限时倍增步长整体重建（所有账号共享同一网格）
-  let stride = STRIDE0
+  // 初始步长按窗口宽度取 ~96 桶，夹在 [2 分钟, 30 分钟]：短窗口自动用细网格
+  // （2h/30min=4 桶太粗，实测踩过），长窗口不细过 30 分钟；超限时上面的
+  // while 再倍增
+  let stride = Math.min(STRIDE0, Math.max(2 * 60000, Math.round((windowHours.value * 3600000) / 96)))
   const keys = chartKeys.value
   const evtsOf = new Map<string, BalanceEvent[]>()
   let total = 0

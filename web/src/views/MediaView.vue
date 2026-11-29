@@ -37,7 +37,10 @@
             <a-alert v-if="imageError" type="error" show-icon :message="imageError" class="mt-1" />
             <div v-if="imageUrls.length" class="image-grid">
               <a v-for="(u, i) in imageUrls" :key="i" :href="u" target="_blank" rel="noreferrer">
-                <img :src="u" alt="生成结果" loading="lazy" />
+                <div v-if="brokenImg[u]" class="img-broken">
+                  <span>图片加载失败</span>
+                </div>
+                <img v-else :src="u" alt="生成结果" loading="lazy" referrerpolicy="no-referrer" @error="markBroken(u)" />
               </a>
             </div>
             <div v-if="imageTaskId" class="text-xs text-slate-500">taskId: <span class="num">{{ imageTaskId }}</span></div>
@@ -103,7 +106,13 @@
             <div v-if="imgSearchItems.length" class="image-grid">
               <a v-for="(it, i) in imgSearchItems" :key="i" :href="it.sourceUrl || it.imageUrl" target="_blank"
                 rel="noreferrer" :title="it.title">
-                <img :src="it.imageUrl" alt="图搜结果" loading="lazy" />
+                <!-- 外站热链图必然有一部分已失效/防盗链（实测 4 张里 1 张 301 死链、
+                     其余慢加载），裂图标交给占位卡——链接仍指向源页面，布局不塌 -->
+                <div v-if="brokenImg[it.imageUrl]" class="img-broken">
+                  <span>原图不可用</span>
+                  <span class="text-xs">点击打开源页面</span>
+                </div>
+                <img v-else :src="it.imageUrl" alt="图搜结果" loading="lazy" referrerpolicy="no-referrer" @error="markBroken(it.imageUrl)" />
               </a>
             </div>
           </div>
@@ -171,6 +180,16 @@ const searchDone = ref(false)
 const searchError = ref('')
 const searchItems = ref<MediaSearchItem[]>([])
 
+// 裂图降级：imageUrl 加载失败 → 占位卡（链接保留指向源页面）。key 用 URL，
+// 新一轮搜索重置（runImage / runImageSearch 里清数组时一并清这里）
+const brokenImg = ref<Record<string, boolean>>({})
+function markBroken(u: string) {
+  brokenImg.value = { ...brokenImg.value, [u]: true }
+}
+function resetBroken() {
+  brokenImg.value = {}
+}
+
 const imgSearchForm = reactive({ query: '', count: 4 })
 const imgSearchBusy = ref(false)
 const imgSearchError = ref('')
@@ -222,6 +241,7 @@ async function runImage() {
   imageBusy.value = true
   imageError.value = ''
   imageUrls.value = []
+  resetBroken()
   imageTaskId.value = ''
   const stop = stopwatch()
   try {
@@ -317,6 +337,7 @@ async function runImageSearch() {
   imgSearchBusy.value = true
   imgSearchError.value = ''
   imgSearchItems.value = []
+  resetBroken()
   try {
     const r = await mediaApi.imageSearch({
       query: imgSearchForm.query.trim(),
@@ -355,6 +376,23 @@ onMounted(loadMeta)
   border-radius: 8px;
   border: 1px solid var(--lab-border);
   display: block;
+}
+/* 裂图占位：与 img 同尺寸的灰底卡，文字居中——布局不塌、链接保留 */
+.image-grid .img-broken {
+  width: 100%;
+  aspect-ratio: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--lab-text-mute);
+  background: var(--lab-surface-2);
+  border: 1px dashed var(--lab-border-strong);
+  border-radius: 8px;
+  text-align: center;
+  padding: 8px;
 }
 .search-list {
   display: flex;
