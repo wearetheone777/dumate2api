@@ -441,7 +441,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { App } from 'ant-design-vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { qoderApi } from '@/api/qoder'
@@ -727,19 +727,25 @@ async function toggleAuto(enabled?: boolean, includeIntl?: boolean) {
   }
 }
 
+// 触发后延迟回读的定时器句柄：4s 内切走页面时要在卸载时清掉
+let autoRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
 async function runAuto() {
   autoBusy.value = true
   try {
     await qoderApi.runAutocheckin()
     message.success('已触发，一轮完成后刷新可见结果')
     // 一轮要打上游若干次，给一点时间再回读
-    setTimeout(loadAuto, 4000)
+    autoRefreshTimer = setTimeout(loadAuto, 4000)
   } catch (e: any) {
     message.error(e?.response?.data?.error || '触发失败')
   } finally { autoBusy.value = false }
 }
 
 onMounted(loadAll)
+onBeforeUnmount(() => {
+  if (autoRefreshTimer) { clearTimeout(autoRefreshTimer); autoRefreshTimer = null }
+})
 </script>
 
 <style scoped>
