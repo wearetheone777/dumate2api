@@ -43,7 +43,7 @@ const srcLabel = (s: string) =>
 
 /** 千分位——256000 这种数字不加分隔符会读成 2560 或 2560000 */
 const fmt = (n: number | null | undefined) =>
-  n == null ? '—' : n.toLocaleString('en-US')
+  n == null ? '—' : n.toLocaleString('zh-CN')
 
 async function load() {
   loading.value = true
@@ -333,15 +333,15 @@ defineExpose({ openDialog })
                 <div class="cc-model-id mono">{{ record.prefixed }}</div>
               </template>
               <template v-else-if="column.key === 'rate'">
-                <span class="num">{{ record.rate ?? '—' }}</span>
+                <span class="num">{{ fmt(record.rate) }}</span>
               </template>
               <!-- 数值与来源标签分两层：挤在一行会连成数字串 -->
               <template v-else-if="column.key === 'ctx'">
                 <div class="num">
                   <template v-if="record.contextWindowMin && record.contextWindowMin !== record.contextWindow">
-                    {{ record.contextWindowMin }} ~ {{ record.contextWindow }}
+                    {{ fmt(record.contextWindowMin) }} ~ {{ fmt(record.contextWindow) }}
                   </template>
-                  <template v-else>{{ record.contextWindow ?? '—' }}</template>
+                  <template v-else>{{ fmt(record.contextWindow) }}</template>
                 </div>
                 <div class="cc-cell-src">
                   <span class="src-tag">{{ srcLabel(record.contextSource) }}</span>
@@ -349,7 +349,7 @@ defineExpose({ openDialog })
                 </div>
               </template>
               <template v-else-if="column.key === 'out'">
-                <div class="num">{{ record.maxTokens ?? '—' }}</div>
+                <div class="num">{{ fmt(record.maxTokens) }}</div>
                 <div class="cc-cell-src">
                   <span class="src-tag">{{ srcLabel(record.maxTokensSource) }}</span>
                 </div>

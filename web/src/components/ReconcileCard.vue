@@ -30,8 +30,8 @@
             </template>
             <template v-else-if="column.key === 'rate'">
               <span v-if="record.rate_median != null" class="num">
-                {{ record.rate_median }}
-                <span class="text-xs text-slate-400">（{{ record.rate_min }} ~ {{ record.rate_max }}，{{ record.rate_samples }} 样本）</span>
+                {{ fmtRate(record.rate_median) }}
+                <span class="text-xs text-slate-400">（{{ fmtRate(record.rate_min) }} ~ {{ fmtRate(record.rate_max) }}，{{ record.rate_samples }} 样本）</span>
               </span>
               <span v-else class="text-slate-300 text-xs">—</span>
             </template>
@@ -115,6 +115,10 @@ function columnsFor(ch: ReconcileChannel) {
 
 const fmtNum = (n: number | null | undefined) =>
   n == null ? '—' : n >= 1000 ? n.toLocaleString('zh-CN', { maximumFractionDigits: 1 }) : String(n)
+
+// 倍率中位数是除法产物，两位小数千分位（与 fmtNum 的大数口径互补）
+const fmtRate = (n: number | null | undefined) =>
+  n == null ? '—' : n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
 
 async function load() {
   loading.value = true

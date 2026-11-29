@@ -111,7 +111,7 @@
       </a-alert>
       <a-descriptions size="small" :column="1" class="max-w-2xl mb-3">
         <a-descriptions-item label="桌面客户端版本">
-          <a-tag color="blue">{{ dupeVersion || '读取中…' }}</a-tag>
+          <a-tag :color="versionErr ? 'red' : 'blue'">{{ dupeVersion || '读取中…' }}</a-tag>
           <span class="text-xs text-slate-400 ml-2">客户端自动升级会改变端点行为，升级后请复核模型探测与端口假设</span>
         </a-descriptions-item>
       </a-descriptions>
@@ -140,12 +140,23 @@
     <!-- 热配置开关（livecfg，admin-only 编辑）：保存即时生效（网关按 mtime 重读），
          不需要重启任何进程。viewer 看得到但控件禁用。 -->
     <a-card :bordered="false" title="运行时开关（热配置）" class="mt-4">
+      <!-- 读取失败必须拦住保存：saveLive 是整包 PUT，失败后表单停在默认值，
+           直接保存会把真实热配置覆盖成默认——宁可禁用也不要静默破坏 -->
+      <a-alert
+        v-if="liveLoadErr"
+        type="error"
+        show-icon
+        class="mb-3"
+        :message="liveLoadErr"
+        description="保存已禁用：当前表单显示的是默认值，不是网关的真实配置。请刷新重试，读到当前值后再改。"
+      />
       <template #extra>
         <a-button
           v-if="isAdmin"
           type="primary"
           size="small"
           :loading="liveSaving"
+          :disabled="!!liveLoadErr"
           @click="saveLive"
         >保存</a-button>
       </template>
@@ -386,6 +397,8 @@ async function loadAudit() {
 
 // ── 热配置开关（livecfg）──
 const liveSaving = ref(false)
+// 热配置读取失败标记：阻止整包保存把真实配置覆盖成默认值
+const liveLoadErr = ref('')
 const liveForm = reactive({
   recordClientInfo: true, hiddenModels: [] as string[], softCooldownMs: 0,
   reqlogRetention: { days: 0, maxLines: 0 },
@@ -395,7 +408,12 @@ async function loadLive() {
   try {
     const { data } = await client.get('/system/config')
     Object.assign(liveForm, data.config || {})
-  } catch (e) { /* 保持默认 */ }
+    liveLoadErr.value = ''
+  } catch (e: any) {
+    // 不能静默：saveLive 是整包 PUT，表单停在默认值时保存 = 把真实配置
+    // 覆盖成默认。标记失败并禁用保存按钮（模板）。
+    liveLoadErr.value = e?.response?.data?.error || e?.message || '读取热配置失败'
+  }
 }
 
 async function saveLive() {
@@ -412,13 +430,20 @@ async function saveLive() {
 
 // ── 运维动作（清单项 11/13/14）──
 const dupeVersion = ref('')
+// 版本读取失败标记：失败显示「读取失败」并标红，不与「未检出」混淆
+const versionErr = ref(false)
 const opsBusy = reactive({ revive: false, relaunch: false, backup: false, restore: false })
 
 async function loadVersion() {
   try {
     const { data } = await client.get('/system/dumate-version')
     dupeVersion.value = data.version || '未检出'
-  } catch (e) { dupeVersion.value = '未检出' }
+    versionErr.value = false
+  } catch (e) {
+    // 读取失败与「确实没检出」是两回事：标错误态，别让故障被读成结论
+    dupeVersion.value = '读取失败'
+    versionErr.value = true
+  }
 }
 
 async function reviveAll() {

@@ -564,14 +564,25 @@ async function load() {
 }
 
 async function toggle(a: TraeworkAccount, v: boolean) {
-  await traeworkApi.patchAccount(a.id, { enabled: v })
-  await load()
+  try {
+    await traeworkApi.patchAccount(a.id, { enabled: v })
+    await load()
+  } catch (e: any) {
+    // 失败要让开关回弹到真实状态（load 拿服务端数据覆盖）并说明原因
+    message.error(e?.response?.data?.error || e?.message || '切换失败')
+    await load()
+  }
 }
 
 /** 模型请求开关（P0-4）：与总闸分开，关闭后账号仍能签到领积分 */
 async function toggleModel(a: TraeworkAccount, v: boolean) {
-  await traeworkApi.patchAccount(a.id, { modelEnabled: v })
-  await load()
+  try {
+    await traeworkApi.patchAccount(a.id, { modelEnabled: v })
+    await load()
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || e?.message || '切换失败')
+    await load()
+  }
 }
 
 /** 单账号人工恢复：清冷却/熔断/401 计数并清掉 lastError 牌子 */
@@ -581,15 +592,21 @@ async function recover(a: TraeworkAccount) {
     const { data } = await traeworkApi.recoverAccount(a.id)
     message.success(data.revived ? '已恢复（冷却/熔断/计数已清）' : '已恢复（本来就没有冷却）')
     await load()
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || e?.message || '恢复失败')
   } finally {
     busy[a.id] = false
   }
 }
 
 async function remove(a: TraeworkAccount) {
-  await traeworkApi.removeAccount(a.id)
-  message.success('已移入回收站（30 天内可恢复）')
-  await load()
+  try {
+    await traeworkApi.removeAccount(a.id)
+    message.success('已移入回收站（30 天内可恢复）')
+    await load()
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || e?.message || '删除失败')
+  }
 }
 
 async function checkin(a: TraeworkAccount) {

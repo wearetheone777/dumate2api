@@ -5,9 +5,19 @@
         <!-- 观测一轮：真实查询全部账号余额并写入流水（只读，不消耗积分）。
              排程保活未开时这是唯一的主动观测入口 -->
         <a-button size="small" class="ghost-btn" :loading="observing" @click="observeNow">观测一轮</a-button>
-        <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
+        <a-button size="small" class="ghost-btn" :loading="loading" @click="refresh">刷新</a-button>
       </template>
     </PageHeader>
+
+    <!-- 读取失败横幅：quietError 只弹一次，之后失败靠它保持可见 -->
+    <a-alert
+      v-if="loadErr"
+      type="error"
+      show-icon
+      class="mb-3"
+      :message="loadErr"
+      description="读取余额流水失败；可点右上角「刷新」重试。"
+    />
 
     <a-alert type="info" show-icon class="mb-3">
       <template #message>怎么看这张图</template>
@@ -29,7 +39,8 @@
              与手动多选叠加生效，四个视图（曲线/速率/变动表/账号数）一致 -->
         <a-tag v-if="expiringHit" :color="onlyExpiring ? 'orange' : 'default'" class="cursor-pointer select-none"
           :title="`只看 ${EXPIRING_DAYS} 天内到期的账号（来自临期快照${expiringFresh ? '' : '；快照已陈旧，账号集合可能过时'}）`"
-          @click="onlyExpiring = !onlyExpiring">
+          role="button" tabindex="0"
+          @click="onlyExpiring = !onlyExpiring" @keydown.enter.prevent="onlyExpiring = !onlyExpiring">
           临期 ≤{{ EXPIRING_DAYS }} 天 · {{ expiringHit }} 账号
         </a-tag>
         <span class="text-xs text-slate-400">{{ rangeHint }}</span>
@@ -38,7 +49,9 @@
 
     <a-card :bordered="false" class="mb-3">
       <template #title>余额曲线</template>
-      <a-empty v-if="!hasData" description="窗口内没有余额观测——这里画的是观测流水，不是实时余额：余额只在签到 / 保活 / 手动刷新 / 手动观测时写入账本">
+      <a-spin v-if="loading && !loaded" size="small" />
+      <a-empty v-else-if="loadErr" description="读取失败，见上方横幅" />
+      <a-empty v-else-if="!hasData" description="窗口内没有余额观测——这里画的是观测流水，不是实时余额：余额只在签到 / 保活 / 手动刷新 / 手动观测时写入账本">
         <div class="flex flex-col items-center gap-2">
           <a-button type="primary" size="small" :loading="observing" @click="observeNow">立即观测一轮余额</a-button>
           <span class="text-xs text-slate-400">查询各通道全部账号的真实余额（只读，不消耗积分）；打开「每日保活排程」可自动积累观测</span>
@@ -153,6 +166,9 @@ const windowOptions = [
 ]
 
 const loading = ref(false)
+// 读取失败横幅 + 首次成功标记：空态只在「读到了、真没数据」时出现
+const loadErr = ref('')
+const loaded = ref(false)
 const observing = ref(false)
 
 // 立即观测一轮：逐账号限速的慢动作（可能十几秒以上），按钮 loading 全程按住；
@@ -220,6 +236,12 @@ const expiringKeys = ref<Set<string>>(new Set())
 const expiringFresh = ref(false)
 const onlyExpiring = ref(false)
 const EXPIRING_DAYS = 7
+// 手动刷新走 loud 路径：quietError 会把连续失败去重吞掉，手动动作每次都要有反馈
+function refresh() {
+  clearQuietError('balance-trend')
+  load()
+}
+
 async function loadExpiring() {
   try {
     const { data } = await client.get('/expiring')
@@ -353,12 +375,17 @@ async function load() {
       webNames.value = m
     } catch { /* 显示名解析失败不挡主视图，键原样显示 */ }
     clearQuietError('balance-trend')
+    loadErr.value = ''
+    loaded.value = true
     await nextTick()
     renderChart()
   } catch (e: any) {
     // load() 挂在 useAutoRefresh 上：连续失败只弹第一次（10s 档坏接口 =
-    // 每分钟 6 条同样的 toast），成功后复位。手动观测的报错不走这里
-    quietError(message.error, 'balance-trend', e?.response?.data?.error || '读取余额流水失败')
+    // 每分钟 6 条同样的 toast），成功后复位。手动观测的报错不走这里。
+    // 横幅另记一份：quietError 只弹一次，之后失败没有可见面，
+    // 空态会把「读取失败」读成「窗口内没有观测」
+    loadErr.value = e?.response?.data?.error || e?.message || '读取余额流水失败'
+    quietError(message.error, 'balance-trend', loadErr.value)
   } finally {
     loading.value = false
   }

@@ -54,7 +54,8 @@
             </a-popconfirm>
           </a-space>
         </div>
-        <div v-if="!clients.length && !loading" class="hint-text">没有探测到任何客户端</div>
+        <div v-if="loadErr" class="hint-text" style="color: var(--lab-danger)">读取失败：{{ loadErr }}（可点右上角刷新重试）</div>
+        <div v-else-if="!clients.length && !loading" class="hint-text">没有探测到任何客户端</div>
       </a-spin>
     </a-card>
 
@@ -73,13 +74,13 @@
         </a-descriptions-item>
         <a-descriptions-item label="默认模型">{{ lastResult.model || '—' }}</a-descriptions-item>
         <a-descriptions-item label="上下文窗口">
-          {{ lastResult.derived?.context_window ?? '—' }}
+          {{ fmtInt(lastResult.derived?.context_window) }}
         </a-descriptions-item>
         <a-descriptions-item label="压缩线">
-          {{ lastResult.derived?.compact_limit ?? '—' }}
+          {{ fmtInt(lastResult.derived?.compact_limit) }}
         </a-descriptions-item>
         <a-descriptions-item label="输出上限">
-          {{ lastResult.derived?.max_output ?? '—' }}
+          {{ fmtInt(lastResult.derived?.max_output) }}
         </a-descriptions-item>
       </a-descriptions>
       <div class="text-xs text-slate-500 mt-2">{{ lastResult.note }}</div>
@@ -176,6 +177,9 @@ import { isAdmin } from '@/stores/auth'
 const { message } = AntApp.useApp()
 
 const loading = ref(false)
+// 客户端探测失败横幅：失败与「真没装」必须分开
+const loadErr = ref('')
+const loaded = ref(false)
 const clients = ref<SetupClient[]>([])
 const gateway = ref('')
 
@@ -218,8 +222,13 @@ async function load() {
     const { data } = await agentSetupApi.clients()
     clients.value = data.clients || []
     gateway.value = data.gateway || ''
+    loadErr.value = ''
+    loaded.value = true
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '读取客户端状态失败')
+    // 横幅常驻 + toast 一次性：只 toast 的话刷新后失败面消失，
+    // 「没有探测到任何客户端」会被读成真没装
+    loadErr.value = e?.response?.data?.error || e?.message || '读取客户端状态失败'
+    message.error(loadErr.value)
   } finally {
     loading.value = false
   }
@@ -306,6 +315,10 @@ async function doRestore(c: SetupClient) {
   }
 }
 
+// 上下文窗口这类大数不加分隔符会读错（CcSwitchDialog 同款教训：256000 → 2560）
+const fmtInt = (n: number | null | undefined) =>
+  n == null ? '—' : n.toLocaleString('zh-CN')
+
 onMounted(async () => {
   await Promise.all([load(), loadKeys()])
 })
@@ -317,20 +330,20 @@ onMounted(async () => {
 .diff-box {
   max-height: 320px;
   overflow: auto;
-  border: 1px solid rgba(148, 163, 184, 0.28);
+  border: 1px solid var(--lab-border-strong);
   border-radius: 6px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   line-height: 1.55;
-  background: rgba(148, 163, 184, 0.06);
+  background: var(--lab-surface-2);
 }
 .diff-line { display: flex; gap: 6px; padding: 0 8px; white-space: pre; }
 /* 增删行底色走语义变量：深浅色各自有对应的 --lab-ok-dim / --lab-danger-dim，
    不随主题失明。+/− 符号是主判据，底色只是辅助 */
 .diff-add { background: var(--lab-ok-dim); }
 .diff-del { background: var(--lab-danger-dim); }
-.diff-ctx { color: #8b949e; }
-.diff-ln { width: 34px; text-align: right; color: #8b949e; flex: none; }
+.diff-ctx { color: var(--lab-text-mute); }
+.diff-ln { width: 34px; text-align: right; color: var(--lab-text-mute); flex: none; }
 .diff-sign { width: 10px; flex: none; }
 .diff-txt { overflow: hidden; text-overflow: ellipsis; }
 .setup-row {
@@ -339,7 +352,7 @@ onMounted(async () => {
   justify-content: space-between;
   gap: 16px;
   padding: 14px 0;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  border-bottom: 1px solid var(--lab-border);
 }
 .setup-row:last-child {
   border-bottom: none;

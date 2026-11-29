@@ -24,7 +24,7 @@
             </a-menu>
           </template>
         </a-dropdown>
-        <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
+        <a-button size="small" class="ghost-btn" :loading="loading" @click="refresh">刷新</a-button>
       </template>
     </PageHeader>
 
@@ -1041,6 +1041,12 @@ function renderChart() {
     // 那会把长度已经表达过的信息再用色相编码一遍，白白占掉唯一的颜色通道
     series: [barSeries({ data: rows.map((r) => r.total_tokens), color: SERIES[0] })],
   })
+}
+
+// 手动刷新走 loud 路径：quietError 会把连续失败去重吞掉，手动动作每次都要有反馈
+function refresh() {
+  clearQuietError('usage-overview')
+  load()
 }
 
 async function load() {

@@ -26,6 +26,8 @@
         {{ currentLabel }} 共 {{ currentTotal }} 个账号
       </span>
     </div>
+    <a-alert v-if="sumErr" type="error" show-icon class="mb-3" :message="sumErr"
+      description="账号概览读取失败：上面的「共 0 个」不可信（不代表真没号），导出按钮仍可用。" />
 
     <a-alert type="warning" show-icon class="mb-3">
       <template #message>导出文件含账号明文凭证（cookie / refresh token）</template>
@@ -165,6 +167,8 @@ const importMode = ref<'skip' | 'overwrite'>('skip')
 const importRegion = ref('')
 const importResult = ref<TransferImportResult | null>(null)
 const err = ref('')
+// 概览读取失败标记：数字不可信时如实说明，别让「共 0 个」被读成真没号
+const sumErr = ref('')
 
 const channel = computed(() => channelStore.current)
 const currentLabel = computed(() => channelLabel(channel.value))
@@ -192,8 +196,11 @@ async function loadSummary() {
   try {
     const { data } = await accountTransferApi.summary()
     summary.value = data.channels || []
-  } catch (e) {
-    /* 概览失败不阻断弹窗：导出按钮会显示 0，用户仍可直接导出 */
+    sumErr.value = ''
+  } catch (e: any) {
+    // 概览失败若静默，弹窗会显示「共 0 个账号」且导出按钮全禁——像没号可用。
+    // 保留可导出能力，但横幅说明数字不可信
+    sumErr.value = e?.response?.data?.error || e?.message || '读取账号概览失败'
   }
 }
 

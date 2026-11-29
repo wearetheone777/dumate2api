@@ -78,8 +78,11 @@ async function onSubmit() {
     if (status === 429) {
       const secs = e?.response?.data?.retry_after ?? 0
       error.value = `尝试次数过多，请 ${Math.ceil(secs / 60)} 分钟后再试`
-    } else {
+    } else if (e?.response) {
       error.value = '用户名或密码错误'
+    } else {
+      // 没有响应体 = 网络断/后端没起，如实报而不是冤枉密码
+      error.value = '无法连接管理端，请确认服务在跑'
     }
   } finally {
     loading.value = false

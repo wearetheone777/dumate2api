@@ -104,7 +104,7 @@
         <div class="flex items-center gap-2 mt-2">
           <a-button size="small" class="ghost-btn" :loading="usageLoading" @click="loadUsage">查看今日用量</a-button>
           <span v-if="usage" class="text-xs text-slate-500">
-            {{ usage.day }} · token 合计 {{ usage.totals.tokens ?? '—' }} · 积分合计 {{ usage.totals.credits ?? '—' }}
+            {{ usage.day }} · token 合计 {{ fmtCredit(usage.totals.tokens) }} · 积分合计 {{ fmtCredit(usage.totals.credits) }}
           </span>
         </div>
         <a-table
@@ -121,8 +121,11 @@
               <span class="num">{{ record.tokens ?? '—' }}</span>
               <div v-if="overOf(record, 'dailyTokens', record.tokens)" class="text-xs text-orange-500">已达上限</div>
             </template>
+            <template v-else-if="column.key === 'requests'">
+              <span class="num">{{ record.requests ?? '—' }}</span>
+            </template>
             <template v-else-if="column.key === 'credits'">
-              <span class="num">{{ record.credits ?? '—' }}</span>
+              <span class="num">{{ fmtCredit(record.credits) }}</span>
               <div v-if="overOf(record, 'dailyCredits', record.credits)" class="text-xs text-orange-500">已达上限</div>
             </template>
           </template>
@@ -211,11 +214,15 @@ const accounts = ref<any>({})
 const maxProbe = ref<any>(null)
 const usage = ref<any>(null)
 const usageLoading = ref(false)
+// TRAE credits 是 0.17 级小数，裸插值会露浮点长尾；token/请求数过千分位
+const fmtCredit = (n: number | null | undefined) =>
+  n == null ? '—' : n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+
 const usageColumns = [
   { title: '账号', key: 'name', dataIndex: 'name' },
   { title: '今日 token', key: 'tokens', width: 160 },
   { title: '今日积分', key: 'credits', width: 160 },
-  { title: '请求数', dataIndex: 'requests', width: 90 },
+  { title: '请求数', key: 'requests', width: 90 },
 ]
 async function loadUsage() {
   usageLoading.value = true
@@ -378,7 +385,7 @@ onMounted(load)
 
 <style scoped>
 .health-cell {
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  border: 1px solid var(--lab-border);
   border-radius: 8px;
   padding: 8px 12px;
 }

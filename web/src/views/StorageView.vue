@@ -164,6 +164,7 @@ import {
   type CleanupRefused,
 } from '@/api/storage'
 import { fmtTime } from '@/utils/format'
+import { fmtBytes } from '@/utils/format'
 
 const { message } = App.useApp()
 
@@ -217,12 +218,6 @@ function catColor(id: StorageCategoryId): string {
   return map[id]
 }
 
-function fmtBytes(n: number | undefined): string {
-  if (!n && n !== 0) return '—'
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
-  return `${(n / 1024 / 1024).toFixed(2)} MB`
-}
 function togglePick(name: string, on: boolean) {
   const set = new Set(selected.value)
   if (on) set.add(name)

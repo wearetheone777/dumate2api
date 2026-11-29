@@ -257,6 +257,7 @@
 import { computed, onMounted, reactive, ref, watch, onUnmounted } from 'vue'
 import { App } from 'ant-design-vue'
 import PageHeader from '@/components/PageHeader.vue'
+import { fmtQw } from '@/utils/format'
 import TrashButton from '@/components/TrashButton.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import { channelStore, isQwenwork } from '@/stores/channel'
@@ -307,9 +308,9 @@ const subText = computed(() => {
 const enabledCount = computed(() => rows.value.filter((a) => a.enabled).length)
 const waitedText = computed(() => `${Math.round(waitedMs.value / 1000)} 秒`)
 
+// 千问积分 0.0025 级，toFixed(2) 会全部显示成 0——走 format.ts 的 4 位口径
 function fmt(v: number | null | undefined) {
-  if (v == null) return '—'
-  return Number(v).toFixed(2)
+  return fmtQw(v)
 }
 
 

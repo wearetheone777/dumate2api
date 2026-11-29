@@ -6,6 +6,14 @@
       </template>
     </PageHeader>
 
+    <a-alert
+      v-if="metaError"
+      type="error"
+      show-icon
+      :message="metaError"
+      description="模型/音色元数据读取失败，各表单的下拉是空的；可点右上角「刷新」重试。"
+    />
+
     <a-alert type="info" show-icon>
       <template #message>与聊天测试台同一套规则</template>
       <template #description>
@@ -152,6 +160,7 @@ import { mediaApi } from '@/api/media'
 import type { MediaMeta, MediaSearchItem, MediaImageSearchItem } from '@/api/media'
 
 const loadingMeta = ref(false)
+const metaError = ref('')
 const meta = ref<MediaMeta | null>(null)
 
 const imageForm = reactive({ prompt: '', model: '', size: '1024x1024', n: 1 })
@@ -230,8 +239,9 @@ async function loadMeta() {
       // 默认音色取表里第一个（DEFAULT_VOICE 是映射后的长名，界面只列短名）
       ttsForm.voice = m.voices[0]
     }
-  } catch {
-    // 表单元数据拉不到时按钮自然禁用，不打断页面
+  } catch (e: any) {
+    // 拉不到时按钮自然禁用，但要说明原因——模型下拉全空会被读成「没有模型」
+    metaError.value = e?.response?.data?.error || e?.message || '读取模型/音色元数据失败'
   } finally {
     loadingMeta.value = false
   }

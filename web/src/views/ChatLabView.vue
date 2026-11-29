@@ -150,7 +150,8 @@
             <span class="hint num">共 {{ modelCount }} 个可用模型</span>
             <span class="hint session-cost">
               本次消耗
-              <b class="num">{{ sessionCost === null ? '—' : sessionCost }}</b>
+              <!-- 与单条消息同口径（max 6 位）：合计是浮点累加，不过 format 会露长尾 -->
+              <b class="num">{{ sessionCost === null ? '—' : sessionCost.toLocaleString('zh-CN', { maximumFractionDigits: 6 }) }}</b>
             </span>
             <button
               class="send-btn"
@@ -310,7 +311,11 @@ async function loadWbModels() {
   try {
     const { data } = await client.get(`/chatlab/workbuddy-models?region=${regionStore.current}`)
     wbModels.value = data.models || []
-  } catch { /* 拿不到就空列表，不阻断 */ } finally {
+    modelsError.value = ''
+  } catch (e: any) {
+    // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
+    modelsError.value = e?.response?.data?.error || e?.message || '加载WorkBuddy模型表失败'
+  } finally {
     wbModelsLoading.value = false
   }
 }
@@ -339,7 +344,11 @@ async function loadQdModels() {
   try {
     const { data } = await qoderApi.chatlabModels(regionParam() as 'cn' | 'global' | undefined)
     qdModels.value = data.models || []
-  } catch { /* 拿不到就空列表，不阻断 */ } finally {
+    modelsError.value = ''
+  } catch (e: any) {
+    // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
+    modelsError.value = e?.response?.data?.error || e?.message || '加载Qoder模型表失败'
+  } finally {
     qdModelsLoading.value = false
   }
 }
@@ -371,7 +380,11 @@ async function loadTwModels() {
       }
     }
     twModels.value = list
-  } catch { /* 拿不到就空列表，不阻断 */ } finally {
+    modelsError.value = ''
+  } catch (e: any) {
+    // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
+    modelsError.value = e?.response?.data?.error || e?.message || '加载TRAE模型表失败'
+  } finally {
     twModelsLoading.value = false
   }
 }
@@ -388,7 +401,11 @@ async function loadQwModels() {
     // 列表，测试台才能直接试 ACP；上游按账号/套餐定档，id 只是调用方标签。
     const acpEntry = { id: 'acp/auto', name: 'ACP 会话（agent 链路）', prefixed: 'qwen-acp/auto' }
     qwModels.value = list.some((m) => m.prefixed === 'qwen-acp/auto') ? list : [...list, acpEntry]
-  } catch { /* 拿不到就空列表，不阻断 */ } finally {
+    modelsError.value = ''
+  } catch (e: any) {
+    // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
+    modelsError.value = e?.response?.data?.error || e?.message || '加载千问模型表失败'
+  } finally {
     qwModelsLoading.value = false
   }
 }
@@ -680,11 +697,11 @@ onMounted(async () => {
 }
 .snippet-title {
   font-size: 12px;
-  color: #94a3b8;
+  color: var(--lab-text-mute);
   margin: 10px 0 4px;
 }
 .snippet-code {
-  background: rgba(0, 0, 0, 0.25);
+  background: var(--lab-bg-2);
   border: 1px solid var(--lab-border);
   border-radius: 6px;
   padding: 10px 12px;

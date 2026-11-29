@@ -51,3 +51,15 @@ export function fmtQw(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return '—'
   return Number(n).toLocaleString('zh-CN', { maximumFractionDigits: 4 })
 }
+
+/** 字节 → 人眼可读（B / KB 一位 / MB 与 GB 两位）。data/ 总量会过 1GB，必须有 GB 档。
+ *  ReqLogsView 另有一份本地 fmtBytes 刻意不迁移：它的口径与后端
+ *  image-budget.human 逐字对齐（KB 取整、无 B 档），前端单方面改就两处对不上。 */
+export function fmtBytes(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return '—'
+  const v = Math.max(0, n)
+  if (v < 1024) return `${v} B`
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`
+  if (v < 1024 ** 3) return `${(v / 1024 ** 2).toFixed(2)} MB`
+  return `${(v / 1024 ** 3).toFixed(2)} GB`
+}

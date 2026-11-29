@@ -5,10 +5,13 @@
        各页面用这两种标记写区块头，这里不做逐页登记，新页面自动获得导航 -->
   <template v-if="visible">
     <!-- 收纳式：默认只有一个 ≡ 按钮（不遮挡内容），悬停展开锚点列表。
-        常驻展开在 1440px 下会盖住表格右缘（实测踩中） -->
+        常驻展开在 1440px 下会盖住表格右缘（实测踩中）。
+        键盘可达：toggle 可用 Enter 翻转展开态，chip 可 Enter 跳转
+        （与 ChannelBalanceCard 的行点击同一套 role/tabindex 模式） -->
     <div class="pn-chips" :class="{ 'pn-open': expanded }"
       @mouseenter="expanded = true" @mouseleave="expanded = false">
-      <div class="pn-toggle" title="页面区块导航">
+      <div class="pn-toggle" title="页面区块导航" role="button" tabindex="0"
+        @keydown.enter.prevent="expanded = !expanded">
         <AppstoreOutlined />
       </div>
       <template v-if="expanded">
@@ -18,13 +21,16 @@
           class="pn-chip"
           :class="{ 'pn-chip-on': a.key === activeKey }"
           :title="a.label"
+          role="button"
+          tabindex="0"
           @click="go(a)"
+          @keydown.enter.prevent="go(a)"
         >
           {{ short(a.label) }}
         </div>
       </template>
     </div>
-    <div v-show="showTop" class="pn-top" title="返回顶部" @click="toTop">
+    <div v-show="showTop" class="pn-top" title="返回顶部" role="button" tabindex="0" @click="toTop" @keydown.enter.prevent="toTop">
       <VerticalAlignTopOutlined />
     </div>
   </template>

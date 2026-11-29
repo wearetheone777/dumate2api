@@ -161,13 +161,13 @@
               <div class="qw-pool">
                 <div class="qw-pool-label">签到积分</div>
                 <div class="qw-pool-value num text-cyan-700">
-                  {{ fmtQ(creditOf(a.id)!.addOnQuota?.remaining) }}
+                  {{ fmtQw(creditOf(a.id)!.addOnQuota?.remaining) }}
                 </div>
               </div>
               <div class="qw-pool">
                 <div class="qw-pool-label">套餐内额度</div>
                 <div class="qw-pool-value num">
-                  {{ fmtQ(creditOf(a.id)!.userQuota?.remaining) }}
+                  {{ fmtQw(creditOf(a.id)!.userQuota?.remaining) }}
                 </div>
               </div>
             </div>
@@ -177,9 +177,9 @@
               <span class="text-slate-500">团队共享池：</span>
               <span v-if="creditOf(a.id)!.orgResourcePackage!.unlimited" class="text-cyan-700">不限量</span>
               <span v-else class="num text-cyan-700">
-                {{ fmtQ(creditOf(a.id)!.orgResourcePackage!.remaining) }}
+                {{ fmtQw(creditOf(a.id)!.orgResourcePackage!.remaining) }}
                 <span class="text-slate-500">
-                  / {{ fmtQ(creditOf(a.id)!.orgResourcePackage!.cap) }}
+                  / {{ fmtQw(creditOf(a.id)!.orgResourcePackage!.cap) }}
                   <template v-if="!creditOf(a.id)!.orgResourcePackage!.available">（不可用）</template>
                 </span>
               </span>
@@ -194,7 +194,7 @@
               <span :class="remainColor(grantOf(a.id)!.expiresAt) === 'red' ? 'text-red-600' : remainColor(grantOf(a.id)!.expiresAt) === 'orange' ? 'text-orange-700' : 'text-slate-400'">
                 {{ new Date(grantOf(a.id)!.expiresAt).toLocaleDateString('zh-CN') }}
                 （{{ remainText(grantOf(a.id)!.expiresAt) }}，推算剩余
-                {{ grantOf(a.id)!.estimatedRemaining == null ? '—' : fmtQ(grantOf(a.id)!.estimatedRemaining) }}）
+                {{ grantOf(a.id)!.estimatedRemaining == null ? '—' : fmtQw(grantOf(a.id)!.estimatedRemaining) }}）
               </span>
               <!-- 归属核验（P0-2）：每日积分按账号各发一份，只有服务端判定
                    「同一个人」时才只发一份。所以「领过了」与「真领到了」是两回事。
@@ -314,7 +314,7 @@ import { qoderApi } from '@/api/qoder'
 import type { QoderAccount, QoderCreditRow, QoderGrant } from '@/api/qoder'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
 import { remainText, remainColor } from '@/utils/remain'
-import { fmtTimeShort } from '@/utils/format'
+import { fmtTimeShort, fmtQw } from '@/utils/format'
 
 // message 走 App.useApp() 的实例，App.vue 已包 <a-app>（静态 import 会拿不到上下文主题）
 const { message } = App.useApp()
@@ -384,8 +384,6 @@ const grantOf = (id: number): {
     verifyNote: g.verifyNote || '',
   }
 }
-const fmtQ = (n: number | null | undefined) =>
-  n == null ? '—' : n.toLocaleString('zh-CN', { maximumFractionDigits: 4 })
 
 // ---- 归属核验三态（P0-2）----
 // claimed      CLAIMED + grantId 一致 → 真进账
@@ -417,7 +415,7 @@ function checkinText(a: QoderAccount) {
   if (c.checkedIn == null) return '状态未查询'
   if (c.checkedIn) return '今日已签'
   // 有明确待领额度时说出来：「还能领 100」比「未签到」更可执行
-  return c.checkinPending ? `未签到 · 可领 ${fmtQ(c.checkinPending)}` : '未签到'
+  return c.checkinPending ? `未签到 · 可领 ${fmtQw(c.checkinPending)}` : '未签到'
 }
 /** 下次可签时刻。Qoder 是 10:00 (UTC+8) 刷新，不是 00:00——照抄千问会误导 */
 function checkinNextText(a: QoderAccount) {

@@ -7,6 +7,20 @@
       v-if="isQw || !(isTw || isQd || isWb)"
       title="登录态"
       :sub="isQw ? '千问办公账号池（自持凭证）' : '客户端当前状态（只读）'"
+    >
+      <template #actions>
+        <!-- 页面很长，读失败/怀疑过期时整页刷新太重，这里给个轻量重拉 -->
+        <a-button size="small" @click="load">刷新</a-button>
+      </template>
+    </PageHeader>
+
+    <!-- 搭子分支读取失败横幅：失败不能被读成「未登录 / 没有发现进程」 -->
+    <a-alert
+      v-if="!isQw && !(isTw || isQd || isWb) && accErr"
+      type="error"
+      show-icon
+      :message="accErr"
+      description="读取搭子客户端登录态失败；下面显示的是「未知」，不代表真实状态。可点右上角刷新重试。"
     />
 
     <!-- ============ TRAE Work：凭证自持，可自动续期（与千问的只读相反） ============ -->
@@ -405,6 +419,8 @@ import { fmtTime } from '@/utils/format'
 const dateText = fmtTime
 
 const data = ref<AccountData | null>(null)
+// 搭子分支读取失败横幅：失败不能被读成「未登录/没有进程」
+const accErr = ref('')
 // 千问办公的登录态：来自官方客户端 auth-v2.dat，只读
 const qw = ref<QwLogin | null>(null)
 // A4/A5：导入登录态 + 单号换指纹
@@ -497,8 +513,15 @@ async function load() {
     }
     return
   }
-  const { data: d } = await client.get('/account')
-  data.value = d
+  try {
+    const { data: d } = await client.get('/account')
+    data.value = d
+    accErr.value = ''
+  } catch (e: any) {
+    // 千问分支有 catch，搭子分支原来裸奔：失败 = unhandled rejection +
+    // 整页渲染成「未知 / 未登录」的假空态
+    accErr.value = e?.response?.data?.error || e?.message || '读取登录态失败'
+  }
 }
 
 watch(() => channelStore.current, load)

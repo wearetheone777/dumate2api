@@ -121,7 +121,7 @@
                     @click="openGroup(a)"
                   >{{ a.group }}</a-tag>
                   <!-- 改名：后端 PATCH 支持 nickname，此前一直没有入口 -->
-                  <a-button type="text" size="small" class="ml-1" style="padding: 0 4px" @click="openRename(a)">
+                  <a-button type="text" size="small" class="ml-1" style="padding: 0 4px" aria-label="改名" title="改名" @click="openRename(a)">
                     <EditOutlined />
                   </a-button>
                 </div>
@@ -152,7 +152,7 @@
             <div class="mt-3 grid grid-cols-2 gap-2 text-sm">
               <div>
                 <div class="text-xs text-slate-400">剩余积分</div>
-                <div class="num">{{ creditOf(a.id)?.total ?? '—' }}</div>
+                <div class="num">{{ fmtCredit(creditOf(a.id)?.total) }}</div>
                 <!-- 临期包：不用点开详情就该看见的风险（已用完的包不算） -->
                 <div v-if="soonPackText(a)" class="text-xs text-orange-700">{{ soonPackText(a) }}</div>
                 <!-- 建议优先使用（批次二十一）：快照里全频道最早到期的那张卡 -->
@@ -200,7 +200,7 @@
                 <span class="font-mono">{{ a.proxy }}</span>
               </a-tag>
               <span v-else class="text-slate-400">直连</span>
-              <a-button type="text" size="small" style="padding: 0 4px" @click="openProxy(a)">
+              <a-button type="text" size="small" style="padding: 0 4px" aria-label="配置代理" title="配置代理" @click="openProxy(a)">
                 <EditOutlined />
               </a-button>
             </div>
@@ -209,7 +209,7 @@
               <span class="text-slate-400">分组</span>
               <span v-if="a.group" class="text-slate-500">{{ a.group }}</span>
               <span v-else class="text-slate-400">未分组</span>
-              <a-button type="text" size="small" style="padding: 0 4px" @click="openGroup(a)">
+              <a-button type="text" size="small" style="padding: 0 4px" aria-label="配置分组" title="配置分组" @click="openGroup(a)">
                 <EditOutlined />
               </a-button>
             </div>
@@ -305,7 +305,7 @@
               <a-tag v-if="packSoon(p)" color="orange" class="ml-1" size="small">还剩 {{ packDaysLeft(p) }} 天</a-tag>
             </span>
             <span class="num">
-              {{ p.remainPrecise != null ? p.remainPrecise : p.remain }}
+              {{ fmtCredit(p.remainPrecise ?? p.remain) }}
               <span class="text-slate-400">/ {{ p.size || '—' }}</span>
               <span class="text-slate-400 ml-2">{{ p.expireAt ? `到期 ${new Date(p.expireAt).toLocaleDateString('zh-CN')}` : '到期未知' }}</span>
             </span>
@@ -380,6 +380,7 @@
       <template #extra>
         <span class="text-xs text-slate-400">保存即生效，无需重启</span>
       </template>
+      <a-alert v-if="automationErr" type="error" show-icon class="mb-3" :message="automationErr" />
       <a-row :gutter="[24, 16]">
         <!-- 自动签到 -->
         <a-col :xs="24" :lg="12">
@@ -846,6 +847,11 @@ function creditOf(id: number): WorkBuddyCreditRow | undefined {
   return credits.value?.rows.find((r) => r.id === id)
 }
 
+// 套餐余额两位小数千分位：上游余额是浮点（"1569.42"），累加会露
+// 1569.4200000000001 长尾——与下方 soonPackText 的口径一致
+const fmtCredit = (n: number | null | undefined) =>
+  n == null ? '—' : n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+
 function checkinColor(a: WorkBuddyAccount) {
   const c = creditOf(a.id)
   if (!c || c.checkedIn == null) return 'default'
@@ -974,6 +980,7 @@ const autock = reactive<WorkBuddyAutoCheckin>({
   enabled: false, hour: 0, minute: 0, jitter_minutes: 10, per_account_delay_ms: 2000,
   last_run_at: null, last_result: null, next_run_at: null, running: false,
 })
+const automationErr = ref('')
 const autockSaving = ref(false)
 const autockRunning = ref(false)
 const guard = reactive({ enabled: false, threshold: 1, creditFloor: 0 })
@@ -1088,6 +1095,10 @@ async function loadAutomation() {
     workbuddyApi.restrictionConfig().catch(() => null),
     workbuddyApi.balanceRefresh().catch(() => null),
   ])
+  // 四个全挂 = 自动化面板显示的是「默认全关」的假象——用户会以为功能没开。
+  // 单个挂不算：只提示全挂这种「整块不可信」的情形
+  if (!a && !g && !rc && !br) automationErr.value = '自动签到 / 护栏 / 连坐 / 余额刷新的配置全部读取失败，下面显示的是默认值，不是真实状态'
+  else automationErr.value = ''
   if (a) Object.assign(autock, a.data)
   if (g) {
     Object.assign(guard, g.data.config)
@@ -1300,14 +1311,24 @@ async function load(opts: { silent?: boolean; credits?: boolean } = {}) {
 }
 
 async function toggle(a: WorkBuddyAccount, v: boolean) {
-  await workbuddyApi.patchAccount(a.id, { enabled: v })
-  await load()
+  try {
+    await workbuddyApi.patchAccount(a.id, { enabled: v })
+    await load()
+  } catch (e: any) {
+    // 失败要让开关回弹到真实状态（load 拿服务端数据覆盖）并说明原因
+    message.error(e?.response?.data?.error || e?.message || '切换失败')
+    await load()
+  }
 }
 
 async function remove(a: WorkBuddyAccount) {
-  await workbuddyApi.removeAccount(a.id)
-  message.success('已移入回收站（30 天内可恢复）')
-  await load()
+  try {
+    await workbuddyApi.removeAccount(a.id)
+    message.success('已移入回收站（30 天内可恢复）')
+    await load()
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || e?.message || '删除失败')
+  }
 }
 
 async function checkin(a: WorkBuddyAccount) {

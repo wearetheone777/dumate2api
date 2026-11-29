@@ -224,7 +224,7 @@ import {
   type DumateTemplatesResp,
   type LocalFileEntry,
 } from '@/api/dumate'
-import { fmtTimeShort } from '@/utils/format'
+import { fmtTimeShort, fmtBytes } from '@/utils/format'
 
 // 后端三处查询互相独立（sessions/projects/connectors 各自 pickCookieAccount），
 // 一个失败不影响其余——catch 成空对象，Tab 上显示数量 0 而不是整卡空白。
@@ -294,8 +294,7 @@ const localColumns = [
   { title: '修改时间', key: 'mtime', width: 150 },
 ]
 
-const fmtSize = (n: number) =>
-  n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`
+const fmtSize = fmtBytes
 
 async function openLocalFiles(session: DumateSession) {
   localSession.value = session
