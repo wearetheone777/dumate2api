@@ -58,7 +58,7 @@
           </a-button>
         </a-space>
       </div>
-      <div v-if="mkError" class="mt-2 text-xs text-red-400">{{ mkError }}</div>
+      <div v-if="mkError" class="mt-2 text-xs text-red-600">{{ mkError }}</div>
       <div v-if="mk && mk.due.length" class="mt-2 text-xs text-slate-400">
         待补：<span v-for="(d, i) in mk.due" :key="d.id">{{ i ? '、' : '' }}{{ d.name }}</span>
       </div>
@@ -69,7 +69,7 @@
         <span
           v-for="(r, i) in mkRan"
           :key="r.id"
-          :class="r.ok ? 'text-emerald-500' : 'text-red-400'"
+          :class="r.ok ? 'text-emerald-600' : 'text-red-600'"
         >{{ i ? ' · ' : '' }}{{ r.name }}：{{ r.ok ? (r.already ? '上游已签' : `+${r.gained == null ? '已签' : r.gained}`) : (r.error || '失败') }}</span>
       </div>
     </div>

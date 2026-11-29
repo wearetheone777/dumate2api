@@ -41,7 +41,8 @@
         </div>
 
         <div class="cb-cell text-xs">
-          <span :class="r.accounts.fail ? 'text-orange-400' : 'text-slate-400'">
+          <!-- 700 档浅色可读；深色由 html.dark 重映射回 400 档提亮 -->
+          <span :class="r.accounts.fail ? 'text-orange-700' : 'text-slate-400'">
             {{ r.accounts.ok }}/{{ r.accounts.total }} 账号
           </span>
         </div>

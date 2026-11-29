@@ -308,7 +308,7 @@
                   :disabled="qwTesting"
                   @change="(v: boolean) => toggleQwModel(record.id, !v)"
                 />
-                <span :class="record.disabled ? 'text-slate-500' : 'text-green-400'">
+                <span :class="record.disabled ? 'text-slate-500' : 'text-green-700'">
                   {{ record.disabled ? '已关' : '启用' }}
                 </span>
               </label>
