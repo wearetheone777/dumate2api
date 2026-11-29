@@ -137,8 +137,11 @@
             <div v-if="quotaText(record).over" class="text-xs text-rose-500">已超限 · 429 至本地零点</div>
           </template>
           <template v-else-if="column.key === 'usage'">
-            <div class="num">{{ record.usage.requests }} 次</div>
-            <div class="num text-xs text-slate-400">{{ compact(record.usage.total_tokens) }} tokens</div>
+            <!-- 次数与 token 同一行：竖排会把行高撑到 5 行，表格一屏放不下几把 key -->
+            <div class="num">
+              {{ record.usage.requests }} 次
+              <span class="text-xs text-slate-400">· {{ compact(record.usage.total_tokens) }} tokens</span>
+            </div>
             <!-- 按通道拆开：同一把 key 可能两条通道都在用，合并就看不出分别跑了多少 -->
             <div v-if="record.usage.channels && Object.keys(record.usage.channels).length > 1" class="text-xs mt-1">
               <a-tag
