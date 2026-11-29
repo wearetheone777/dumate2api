@@ -28,6 +28,15 @@
       </template>
     </PageHeader>
 
+    <!-- 读取失败横幅：失败后页面保留旧数据（或显示 —），没有它会读成「窗口内没有请求」 -->
+    <a-alert
+      v-if="loadErr"
+      type="error"
+      show-icon
+      :message="loadErr"
+      description="统计数据来自网关埋点；可点右上角「刷新」重试。"
+    />
+
     <!-- 顶部卡片 -->
     <a-row :gutter="[16, 16]">
       <a-col :xs="24" :sm="12" :xl="6">
@@ -375,7 +384,7 @@
     <a-card title="模型 Top 10" :bordered="false" class="mt-4">
       <template #extra><span class="text-xs text-slate-400">窗口内 Token 消耗</span></template>
       <a-spin v-if="loading && !data" size="small" />
-      <a-empty v-else-if="!data || !data.by_model.length" description="暂无数据" />
+      <a-empty v-else-if="!data || !data.by_model.length" description="窗口内没有请求" />
       <div v-else ref="topChartEl" style="height: 300px"></div>
     </a-card>
 
@@ -384,7 +393,7 @@
       <a-col :xs="24" :md="12">
         <a-card title="按模型" :bordered="false">
           <a-spin v-if="loading && !data" size="small" />
-          <a-empty v-else-if="!data || !data.by_model.length" description="暂无数据" />
+          <a-empty v-else-if="!data || !data.by_model.length" description="窗口内没有请求" />
           <a-table
             v-else
             size="small"
@@ -412,7 +421,7 @@
       <a-col :xs="24" :md="12">
         <a-card title="按密钥" :bordered="false">
           <a-spin v-if="loading && !data" size="small" />
-          <a-empty v-else-if="!data || !data.by_key.length" description="暂无数据" />
+          <a-empty v-else-if="!data || !data.by_key.length" description="窗口内没有请求" />
           <a-table
             v-else
             size="small"
@@ -420,6 +429,7 @@
             :data-source="data.by_key"
             :columns="keyColumns"
             row-key="name"
+            :sticky="{ offsetHeader: 58 }"
           >
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'name'">
@@ -500,7 +510,9 @@
          不合并成一个「积分」区块——合并出来的数字没有任何一处对得上 -->
     <a-card v-if="isTw" title="TRAE Work 额度" :bordered="false" class="mt-4">
       <a-spin v-if="loading && !twLoaded" size="small" />
-      <a-empty v-else-if="!twRows.length" description="还没有 TRAE Work 账号" />
+      <!-- 三态：读取中 / 读取失败（twLoaded 还是 false） / 真没账号——
+           网络故障被读成「没有账号」正是 TRAE 段踩过的坑 -->
+      <a-empty v-else-if="!twRows.length" :description="twLoaded ? '还没有 TRAE Work 账号' : '读取 TRAE 额度失败，可点右上角「刷新」重试'" />
       <template v-else>
         <a-table
           size="small"
@@ -550,7 +562,7 @@
       <a-spin v-if="loading && !wbLoaded" size="small" />
       <a-empty
         v-else-if="!wbRows.length"
-        :description="`还没有${isIntlRegion() ? '国际' : '国内'}版账号`"
+        :description="wbLoaded ? `还没有${isIntlRegion() ? '国际' : '国内'}版账号` : '读取 WorkBuddy 额度失败，可点右上角「刷新」重试'"
       />
       <template v-else>
         <a-table
@@ -644,7 +656,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import client from '@/api/client'
 import { smartPrecision } from '@/utils/statPrecision'
 import { channelStore, CHANNELS, isTraework, isQwenwork, isWorkBuddy, channelParam } from '@/stores/channel'
-import { regionParam, isIntlRegion } from '@/stores/region'
+import { regionParam, regionStore, isIntlRegion } from '@/stores/region'
 import { qwenworkApi } from '@/api/qwenwork'
 import { traeworkApi } from '@/api/traework'
 import { workbuddyApi } from '@/api/workbuddy'
@@ -662,13 +674,17 @@ import * as echarts from 'echarts/core'
 import { BarChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import { SERIES, INK, TOOLTIP_BASE, axisStyle, compactNum, exactNum, barSeries } from '@/utils/chartTheme'
+import { SERIES, INK, TOOLTIP_BASE, axisStyle, countAxis, exactNum, barSeries } from '@/utils/chartTheme'
+import { quietError, clearQuietError } from '@/utils/quietToast'
 import { useAutoRefresh } from '@/stores/ui'
 
 echarts.use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
 
 const data = ref<UsageOverview | null>(null)
 const loading = ref(false)
+// 读取失败横幅：失败后页面保留旧数据（或显示 —），没有横幅会把「读取失败」
+// 读成「窗口内没有请求」。auto-refresh 挂着 load()，报错走 quietError 去重
+const loadErr = ref('')
 const lastRefresh = ref('')
 const days = ref(30)
 // 月度账单：月份列表来自服务端账本（只列真有数据的月份），空 = 全量
@@ -995,7 +1011,7 @@ function renderTopChart() {
           + `<div>请求 <b>${exactNum(row.requests)}</b>${row.failed ? ` · <span style="color:var(--lab-danger)">失败 ${exactNum(row.failed)}</span>` : ''}</div>`
       },
     },
-    xAxis: { type: 'value', ...axisStyle({ formatter: (v: number) => compactNum(v) }) },
+    xAxis: countAxis(),
     yAxis: {
       type: 'category',
       data: rows.map((r) => r.model),
@@ -1031,10 +1047,7 @@ function renderChart() {
       data: rows.map((r) => r.day.slice(5)),
       ...axisStyle({ showGrid: false }),
     },
-    yAxis: {
-      type: 'value',
-      ...axisStyle({ formatter: (v: number) => compactNum(v) }),
-    },
+    yAxis: countAxis(),
     // 单序列用槽位 1 一种颜色即可，不做「越大越深」的值映射——
     // 那会把长度已经表达过的信息再用色相编码一遍，白白占掉唯一的颜色通道
     series: [barSeries({ data: rows.map((r) => r.total_tokens), color: SERIES[0] })],
@@ -1072,12 +1085,18 @@ async function load() {
       wbLoaded.value = true
     }
     lastRefresh.value = new Date().toLocaleTimeString('zh-CN')
+    loadErr.value = ''
+    clearQuietError('usage-overview')
     await nextTick()
     renderChart()
     renderTopChart()
-  } catch {
+  } catch (e: any) {
     // 失败保留上一份数据（或显示 —），不把错误态伪装成加载态。
-    // 千问卡的错误说明由 qw.error 自带；这里静默即可。
+    // 横幅给一次性结论；toast 走 quietError 去重（auto-refresh 每 10s 重拉，
+    // 不去重 = 接口一坏每分钟弹 6 条同样的 toast）。
+    loadErr.value = e?.response?.data?.error || e?.message || '读取用量统计失败'
+    quietError(message.error, 'usage-overview', loadErr.value)
+    // 千问卡的错误说明由 qw.error 自带；这里不再重复弹。
   } finally {
     loading.value = false
   }
@@ -1091,6 +1110,9 @@ function onResize() {
 watch(days, load)
 // 切通道要重新拉数据（服务端过滤），不能只改前端显示
 watch(() => channelStore.current, load)
+// 切区域重拉（顶栏统一切换）：qoder/workbuddy/traework 的用量与额度按区域过滤；
+// 搭子/千问没有国际版（regionParam 为空），不用重拉
+watch(() => regionStore.current, () => { if (regionParam()) load() })
 
 // 主题切换（夜间模式）重绘：canvas 读不到 CSS 变量，按新主题常量重建 option
 function onThemePaint() {

@@ -293,7 +293,7 @@
               </span>
             </template>
             <template v-else-if="column.key === 'ms'">
-              <span class="text-xs text-slate-500">{{ record.ms != null ? record.ms + ' ms' : '—' }}</span>
+              <span class="text-xs text-slate-500 num">{{ record.ms != null ? record.ms + ' ms' : '—' }}</span>
             </template>
           </template>
         </a-table>
@@ -1269,7 +1269,7 @@
               </a-tooltip>
             </template>
             <template v-else-if="column.key === 'ms'">
-              <span class="text-xs text-slate-500">{{ record.ms != null ? record.ms + ' ms' : '—' }}</span>
+              <span class="text-xs text-slate-500 num">{{ record.ms != null ? record.ms + ' ms' : '—' }}</span>
             </template>
           </template>
         </a-table>
@@ -1706,7 +1706,7 @@ import type { SystemStatus } from '@/api/system'
 import type { PointsData, AccountsData } from '@/api/points'
 import type { StatsSummary, DailyRow } from '@/api/stats'
 import type { UsageOverview } from '@/api/usage'
-import { SERIES, INK, TOOLTIP_BASE, axisStyle, compactNum, exactNum, lineSeries } from '@/utils/chartTheme'
+import { SERIES, INK, TOOLTIP_BASE, axisStyle, countAxis, exactNum, lineSeries } from '@/utils/chartTheme'
 import { useAutoRefresh } from '@/stores/ui'
 
 interface DashAccount {
@@ -1884,7 +1884,7 @@ const wbTodos = computed(() => {
   if (wbExpiring.value.count > 0) {
     out.push({
       key: 'expiring',
-      label: `${wbExpiring.value.count} 个套餐包 7 天内到期（${wbExpiring.value.amount} 积分）`,
+      label: `${wbExpiring.value.count} 个套餐包 7 天内到期（${fmt(wbExpiring.value.amount)} 积分）`,
       to: '/points',
       urgent: true,
     })
@@ -2347,10 +2347,7 @@ function renderChart() {
         },
       },
       xAxis: { ...xAxisCommon, axisLabel: { show: false } },
-      yAxis: {
-        type: 'value',
-        ...axisStyle({ formatter: (v: number) => compactNum(v) }),
-      },
+      yAxis: countAxis(),
       series: [
         lineSeries({
           name: '请求数',
@@ -2374,10 +2371,7 @@ function renderChart() {
         },
       },
       xAxis: { ...xAxisCommon, axisLabel: { color: INK.muted, fontSize: 11 } },
-      yAxis: {
-        type: 'value',
-        ...axisStyle({ formatter: (v: number) => compactNum(v) }),
-      },
+      yAxis: countAxis(),
       series: [
         lineSeries({
           name: 'Token',
@@ -2708,7 +2702,7 @@ function renderTwChart() {
     axisLine: { show: true, lineStyle: { color: INK.axis } },
     axisTick: { show: false },
   }
-  const yAxis = { type: 'value' as const, ...axisStyle({ formatter: (v: number) => compactNum(v) }) }
+  const yAxis = countAxis()
   const tip = (fmtRow: (r: any) => string) => ({
     ...TOOLTIP_BASE,
     trigger: 'axis' as const,
@@ -2757,7 +2751,7 @@ function renderQdChart() {
     axisLine: { show: true, lineStyle: { color: INK.axis } },
     axisTick: { show: false },
   }
-  const yAxis = { type: 'value' as const, ...axisStyle({ formatter: (v: number) => compactNum(v) }) }
+  const yAxis = countAxis()
   const tip = (fmtRow: (r: any) => string) => ({
     ...TOOLTIP_BASE,
     trigger: 'axis' as const,
@@ -2805,7 +2799,7 @@ function renderWbChart() {
     axisLine: { show: true, lineStyle: { color: INK.axis } },
     axisTick: { show: false },
   }
-  const yAxis = { type: 'value' as const, ...axisStyle({ formatter: (v: number) => compactNum(v) }) }
+  const yAxis = countAxis()
   const tip = (fmtRow: (r: any) => string) => ({
     ...TOOLTIP_BASE,
     trigger: 'axis' as const,
@@ -2854,7 +2848,7 @@ function renderQwTokenChart() {
       },
     },
     xAxis: { type: 'category', data: rows.map((r) => r.day.slice(5)), ...axisStyle({ showGrid: false }) },
-    yAxis: { type: 'value', ...axisStyle({ formatter: (v: number) => compactNum(v) }) },
+    yAxis: countAxis(),
     series: [lineSeries({ name: 'Token', data: rows.map((r) => r.total_tokens), color: SERIES[1], area: true })],
   })
 }

@@ -186,7 +186,9 @@
 // 后端 /api/admin/backup（批次十四）——导出勾选与导入合并读同一张 SECTION_TABLE，
 // 本页不维护任何分区清单副本，一切以 GET /sections 返回为准。
 import { computed, onMounted, ref } from 'vue'
-import { message } from 'ant-design-vue'
+import { App } from 'ant-design-vue'
+
+const { message } = App.useApp()
 import PageHeader from '@/components/PageHeader.vue'
 import { backupApi, type BackupSectionRow, type BackupEnvelope, type BackupSectionResult } from '@/api/backup'
 

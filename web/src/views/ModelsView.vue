@@ -1110,6 +1110,7 @@
         :data-source="gatewayList"
         :columns="gatewayColumns"
         row-key="id"
+        :sticky="{ offsetHeader: 58 }"
         :locale="{ emptyText: gatewayError || '网关列表为空（上游未返回任何模型条目）' }"
       >
         <template #bodyCell="{ column, record }">
@@ -1137,7 +1138,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
-import { message } from 'ant-design-vue'
+import { App } from 'ant-design-vue'
+
+const { message } = App.useApp()
 import client from '@/api/client'
 import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy } from '@/stores/channel'
 import { regionStore, regionParam, isIntlRegion } from '@/stores/region'

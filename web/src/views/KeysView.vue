@@ -2,6 +2,8 @@
   <div class="page">
     <PageHeader title="API Key" sub="网关鉴权密钥与来源白名单" />
 
+    <a-alert v-if="loadErr" type="error" show-icon :message="loadErr" class="mb-1" />
+
     <a-alert
       :type="data?.require_key ? 'success' : data?.require_key === false ? 'warning' : 'info'"
       show-icon
@@ -79,10 +81,12 @@
 
       <a-table
         size="small"
+        :loading="loading"
         :pagination="false"
         :data-source="data?.keys ?? []"
         :columns="columns"
         row-key="id"
+        :sticky="{ offsetHeader: 58 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
@@ -179,8 +183,10 @@
         </template>
       </a-table>
 
-      <!-- 空态交给表格自带的 "No data"：再叠一个 a-empty 会并排出现两个空提示 -->
-      <div v-if="!data?.keys.length" class="hint-text mt-2">
+      <!-- 空态交给表格自带的 "No data"：再叠一个 a-empty 会并排出现两个空提示。
+           data 为 null（读取中/读取失败）时不能说「还没有」——那是不知道，
+           不是真没有；加载中由表格 :loading 表达，失败由页头横幅表达 -->
+      <div v-if="data && !data.keys.length" class="hint-text mt-2">
         还没有 API Key。{{ isAdmin ? '点右上角「新建 Key」签发第一把。' : '请联系管理员创建。' }}
       </div>
     </a-card>
@@ -323,6 +329,9 @@ import { isAdmin } from '@/stores/auth'
 import type { ApiKey, KeysData } from '@/api/keys'
 
 const data = ref<KeysData | null>(null)
+const loading = ref(false)
+// 读取失败横幅：失败时列表为空，没有它会把「读取失败」读成「还没有 key」
+const loadErr = ref('')
 // message 走 App.useApp() 的上下文（App.vue 已包 <a-app>），静态方法拿不到主题上下文
 const { message } = AntApp.useApp()
 const modelOptions = ref<Array<{ label: string; value: string }>>([])
@@ -458,8 +467,17 @@ const ipList = computed(() =>
 async function load() {
   // 列表全量（2026-11-01 用户要求）：API Key 管理页显示所有 key，
   // 不再随顶栏通道切换过滤——通道归属在「通道」列一眼可见
-  const { data: d } = await client.get('/keys')
-  data.value = d
+  loading.value = true
+  try {
+    const { data: d } = await client.get('/keys')
+    data.value = d
+    loadErr.value = ''
+  } catch (e: any) {
+    // 失败保留旧列表；横幅说明原因，避免空表被读成「还没有 key」
+    loadErr.value = e?.response?.data?.error || e?.message || '读取 API Key 失败'
+  } finally {
+    loading.value = false
+  }
   try {
     const { data: g } = await client.get('/models/gateway-list')
     modelOptions.value = (g.data || []).map((m: any) => ({ label: m.id, value: m.id }))
@@ -554,15 +572,25 @@ async function save() {
 }
 
 async function toggle(k: ApiKey, v: boolean) {
-  await client.patch(`/keys/${k.id}`, { enabled: v })
-  message.success(v ? '已启用' : '已停用')
-  await load()
+  try {
+    await client.patch(`/keys/${k.id}`, { enabled: v })
+    message.success(v ? '已启用' : '已停用')
+    await load()
+  } catch (e: any) {
+    // 失败要让开关回滚到真实状态（load 会拿服务端数据覆盖），并说明原因
+    message.error(e?.response?.data?.error || '切换失败')
+    await load()
+  }
 }
 
 async function remove(k: ApiKey) {
-  await client.delete(`/keys/${k.id}`)
-  message.success('已删除')
-  await load()
+  try {
+    await client.delete(`/keys/${k.id}`)
+    message.success('已删除')
+    await load()
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '删除失败')
+  }
 }
 
 const viewOpen = ref(false)

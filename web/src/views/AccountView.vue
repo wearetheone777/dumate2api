@@ -387,7 +387,9 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { message } from 'ant-design-vue'
+import { App } from 'ant-design-vue'
+
+const { message } = App.useApp()
 import PageHeader from '@/components/PageHeader.vue'
 import client from '@/api/client'
 import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy } from '@/stores/channel'

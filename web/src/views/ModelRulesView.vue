@@ -33,6 +33,7 @@
         row-key="id"
         size="small"
         :pagination="false"
+        :sticky="{ offsetHeader: 58 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'mode'">
@@ -204,7 +205,9 @@
 // 后端在 /api/admin/workbuddy/model-rules（批次十二），mtime 热读、零重启生效。
 // 本页只对 workbuddy 通道 + admin 可见（路由 meta.adminOnly + 菜单条件同 TRAE 运行策略）。
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { message } from 'ant-design-vue'
+import { App } from 'ant-design-vue'
+
+const { message } = App.useApp()
 import PageHeader from '@/components/PageHeader.vue'
 import { isAdmin } from '@/stores/auth'
 import { regionStore } from '@/stores/region'

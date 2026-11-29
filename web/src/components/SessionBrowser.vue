@@ -34,7 +34,7 @@
               <a-tag v-if="record.isSubagent" class="ml-1">子代理</a-tag>
             </template>
             <template v-else-if="column.key === 'updated'">
-              {{ fmtTime(record.updated) }}
+              <span class="num">{{ fmtTime(record.updated) }}</span>
             </template>
             <template v-else-if="column.key === 'diff'">
               <span v-if="record.summary" class="font-mono text-xs">
@@ -190,10 +190,10 @@
               <span v-else class="text-slate-400">{{ record.name }}</span>
             </template>
             <template v-else-if="column.key === 'size'">
-              {{ record.is_dir ? '—' : fmtSize(record.size) }}
+              <span class="num">{{ record.is_dir ? '—' : fmtSize(record.size) }}</span>
             </template>
             <template v-else-if="column.key === 'mtime'">
-              {{ fmtTime(record.mtime) }}
+              <span class="num">{{ fmtTime(record.mtime) }}</span>
             </template>
           </template>
         </a-table>

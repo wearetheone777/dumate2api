@@ -67,6 +67,7 @@
           row-key="name"
           size="small"
           :pagination="{ pageSize: 20, showSizeChanger: false }"
+          :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'pick'">

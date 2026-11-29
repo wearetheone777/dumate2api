@@ -84,10 +84,12 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Modal } from 'ant-design-vue'
-import { message } from 'ant-design-vue'
+import { App, Modal } from 'ant-design-vue'
 import { trashApi, type TrashEntry, type TrashList, type TrashChannel } from '@/api/trash'
 import { CHANNELS } from '@/stores/channel'
+
+// message 走 App.useApp() 的上下文（App.vue 已包 <a-app>），静态方法拿不到主题上下文
+const { message } = App.useApp()
 
 const props = defineProps<{ open: boolean; channel: TrashChannel }>()
 const emit = defineEmits<{ (e: 'update:open', v: boolean): void; (e: 'restored'): void }>()

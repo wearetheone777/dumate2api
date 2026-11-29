@@ -441,12 +441,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { App } from 'ant-design-vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { qoderApi } from '@/api/qoder'
 import type { QoderAccount, QoderAutoCheckin, QoderRuntime, QoderRuntimeConfig, QoderModelLocks } from '@/api/qoder'
-import { regionParam } from '@/stores/region'
+import { regionParam, regionStore } from '@/stores/region'
 import { isAdmin } from '@/stores/auth'
 
 const { message } = App.useApp()
@@ -653,6 +653,9 @@ async function loadAll() {
   loading.value = true
   try { await Promise.all([loadRuntime(), loadAuto(), loadLocks(), loadCredentials()]) } finally { loading.value = false }
 }
+
+// 切区域重拉（顶栏统一切换）：模型锁池与凭证健康按区域过滤，不重拉会看到旧区域的残留
+watch(() => regionStore.current, () => { loadLocks(); loadCredentials() })
 
 function refreshText(a: QoderAccount) {
   if (!a.refreshExpiresAt) return '未知'

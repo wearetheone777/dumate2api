@@ -62,7 +62,10 @@
           </span>
         </div>
       </div>
-      <div v-if="!rows.length && !loading" class="hint-text">暂无通道数据</div>
+      <!-- 三态：有行 / 读取失败（不是「暂无」——失败也显示空行会让人以为
+           五条通道都没配账号）/ 真没行（网关刚装好还没配任何通道） -->
+      <a-alert v-if="loadErr" type="error" show-icon :message="loadErr" class="mb-2" />
+      <div v-else-if="!rows.length && !loading" class="hint-text">暂无通道数据</div>
     </a-spin>
   </a-card>
 </template>
@@ -79,6 +82,8 @@ const rows = ref<ChannelBalanceRow[]>([])
 const at = ref(0)
 const cached = ref(false)
 const loading = ref(false)
+// 快照失败的原因：失败与「暂无通道数据」必须分开——空态会说谎
+const loadErr = ref('')
 
 /** 行点击 → 顶栏切到该通道并打开积分明细。跳之前先把通道落库，
  *  这样积分明细页首挂载读到的就是目标通道（不经过顶栏点击） */
@@ -113,9 +118,13 @@ async function load(force = false) {
       rows.value = data.channels || []
       at.value = data.at || 0
       cached.value = !!data.cached
+      loadErr.value = ''
+    } else {
+      loadErr.value = data.error || '读取通道额度快照失败'
     }
-  } catch (e) {
-    /* 卡片拉不到不影响仪表盘其他区块；下次刷新再试 */
+  } catch (e: any) {
+    // 卡片拉不到不影响仪表盘其他区块；横幅说明原因，下次刷新再试
+    loadErr.value = e?.response?.data?.error || e?.message || '读取通道额度快照失败'
   } finally {
     loading.value = false
   }
@@ -159,7 +168,7 @@ onMounted(() => load())
 .cb-go {
   margin-left: auto;
   font-size: 11px;
-  color: rgb(34 211 238);
+  color: var(--lab-primary);
   opacity: 0;
   transition: opacity 0.15s ease;
   white-space: nowrap;
@@ -185,7 +194,7 @@ onMounted(() => load())
   color: rgb(148 163 184);
 }
 .cb-unlimited {
-  color: rgb(34 211 238);
+  color: var(--lab-primary);
   font-weight: 600;
 }
 .cb-unknown {

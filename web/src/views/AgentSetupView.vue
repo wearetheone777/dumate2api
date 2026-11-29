@@ -325,8 +325,10 @@ onMounted(async () => {
   background: rgba(148, 163, 184, 0.06);
 }
 .diff-line { display: flex; gap: 6px; padding: 0 8px; white-space: pre; }
-.diff-add { background: rgba(22, 163, 74, 0.14); }
-.diff-del { background: rgba(220, 38, 38, 0.14); }
+/* 增删行底色走语义变量：深浅色各自有对应的 --lab-ok-dim / --lab-danger-dim，
+   不随主题失明。+/− 符号是主判据，底色只是辅助 */
+.diff-add { background: var(--lab-ok-dim); }
+.diff-del { background: var(--lab-danger-dim); }
 .diff-ctx { color: #8b949e; }
 .diff-ln { width: 34px; text-align: right; color: #8b949e; flex: none; }
 .diff-sign { width: 10px; flex: none; }

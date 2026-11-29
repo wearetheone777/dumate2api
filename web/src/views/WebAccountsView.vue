@@ -224,10 +224,12 @@
 
       <a-table
         size="small"
+        :loading="loading"
         :pagination="false"
         :data-source="taskAccounts"
         :columns="accountTaskColumns"
         row-key="account_id"
+        :sticky="{ offsetHeader: 58 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
@@ -290,6 +292,7 @@
         :data-source="pool?.accounts ?? []"
         :columns="poolColumns"
         row-key="id"
+        :sticky="{ offsetHeader: 58 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
@@ -304,7 +307,7 @@
             </a-tag>
           </template>
           <template v-else-if="column.key === 'points'">
-            {{ record.points !== null ? fmt(record.points) : '—' }}
+            <span class="num">{{ record.points !== null ? fmt(record.points) : '—' }}</span>
           </template>
           <template v-else-if="column.key === 'action'">
             <!-- 测试会真实打一次模型（消耗积分），viewer 不给入口 -->

@@ -515,7 +515,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import client from '@/api/client'
 import { channelStore, CHANNELS, isDirectChannel, channelParam } from '@/stores/channel'
-import { regionParam } from '@/stores/region'
+import { regionParam, regionStore } from '@/stores/region'
 import type { ReqLogRow, ReqLogsData, PointsRecord, PointsRecordsData } from '@/api/reqlogs'
 import { useAutoRefresh } from '@/stores/ui'
 import { App } from 'ant-design-vue'
@@ -795,6 +795,13 @@ watch(() => channelStore.current, () => {
     load()
     return
   }
+  load()
+})
+
+// 切区域重拉（顶栏统一切换）：qoder/workbuddy/traework 的日志按区域过滤；
+// 区域变更同样会改总条数，一并回第一页
+watch(() => regionStore.current, () => {
+  page.value = 1
   load()
 })
 

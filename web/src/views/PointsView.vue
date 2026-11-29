@@ -175,6 +175,7 @@
             :columns="twRecordColumns"
             row-key="req_id"
             :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }"
+            :sticky="{ offsetHeader: 58 }"
           >
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'ts'">
@@ -322,6 +323,7 @@
           :columns="qwRecordColumns"
           row-key="req_id"
           :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }"
+          :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'ts'">
@@ -366,7 +368,7 @@
             <a-card :bordered="false" class="h-full">
               <a-statistic
                 title="已消耗（签到积分）"
-                :value="qdUsed.addOn ?? '—'"
+                :value="qdUsed.addOn != null ? fmtQw(qdUsed.addOn) : '—'"
                 value-style="color:var(--lab-warn)"
               />
               <div class="text-xs text-slate-500 mt-2">
@@ -378,7 +380,7 @@
             <a-card :bordered="false" class="h-full">
               <a-statistic
                 title="已消耗（订阅额度）"
-                :value="qdUsed.user ?? '—'"
+                :value="qdUsed.user != null ? fmtQw(qdUsed.user) : '—'"
                 value-style="color:var(--lab-warn)"
               />
               <div class="text-xs text-slate-500 mt-2">
@@ -390,7 +392,7 @@
             <a-card :bordered="false" class="h-full">
               <a-statistic
                 title="剩余可用合计"
-                :value="qdTotals.left ?? '—'"
+                :value="qdTotals.left != null ? fmtQw(qdTotals.left) : '—'"
                 value-style="color:var(--lab-primary)"
               />
               <div class="text-xs text-slate-500 mt-2">
@@ -1141,6 +1143,7 @@
           :data-source="allPoints.accounts"
           :columns="acctColumns"
           row-key="id"
+          :sticky="{ offsetHeader: 58 }"
           :row-class-name="rowClass"
           :custom-row="customRow"
         >
@@ -1512,7 +1515,7 @@ import CheckinDetailCard from '@/components/CheckinDetailCard.vue'
 import client from '@/api/client'
 import { smartPrecision } from '@/utils/statPrecision'
 import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy } from '@/stores/channel'
-import { regionParam, isIntlRegion } from '@/stores/region'
+import { regionParam, regionStore, isIntlRegion } from '@/stores/region'
 import { traeworkApi } from '@/api/traework'
 import type { TraeworkCreditRow, TraeworkStatus, TraeworkCreditRecord } from '@/api/traework'
 import { qwenworkApi } from '@/api/qwenwork'
@@ -2410,6 +2413,19 @@ watch(() => channelStore.current, () => {
     load()
     loadOps()
     loadOpAccounts()
+  }
+})
+
+// 切区域重拉（顶栏统一切换）：TRAE/Qoder/WorkBuddy 的明细与额度按区域过滤；
+// 搭子/千问没有国际版（regionParam 为空），不用重拉
+watch(() => regionStore.current, () => {
+  if (!regionParam()) return
+  if (isTw.value) loadTw()
+  else if (isQw.value) loadQw()
+  else if (isQd.value) loadQd()
+  else if (isWb.value) {
+    loadWb()
+    loadWbWindows()
   }
 })
 
