@@ -958,6 +958,14 @@ Vue 3 + Vite + ant-design-vue 4 + Tailwind + ECharts（按需引入，不用全�
 | `tailwind.config.js` | **`darkMode: 'class'`（`dark:` 变体跟 `theme.ts` 写的 `html.dark` 类走）+ 字体栈** | 不配这项 `dark:` 会按系统媒体查询解析，「应用浅色 + 系统深色」时渲染出错配样式（SessionBrowser/McpAccessCard 踩过）。**新增页面继续用 `slate-*` 工具类**——2026-11 起 slate 已恢复 Tailwind 原生语义（config 注释为准，旧的「整体重映射为控制台灰阶」描述作废），全站 100+ 处 `text-slate-400` 仍成立，别为了「准确」改成语义色名 |
 | `src/utils/chartTheme.ts` | 图表色板与轴样式 | 分类色按固定槽位取用、不按排名重排（否则筛掉一条序列会让其余序列换色，读者刚建立的对应关系就废了） |
 
+**2026-11-30 又一批共享设施（新页面照用，别各写各的）**：
+
+- **`utils/statPrecision.ts` 的 `smartPrecision(n, digits)`**——`a-statistic` 的 `precision` 是固定位数，整数会渲染成 `0.00`/`3,074.0000`。口径：整数不加尾巴、小数按通道位数保留（千问归因 4 位、其余 2 位）。全站统计卡已统一，新卡用函数别写死。
+- **`utils/quietToast.ts` 的 `quietError/clearQuietError`**——挂在 `useAutoRefresh` 上的 load() 报错必须去重（同一失败键连续失败只弹第一次），否则坏接口 = 每 10s 一条同样的 toast。手动按钮的报错不走它。
+- **`main.ts` 的全局错误兜底**（errorHandler + unhandledrejection，限频 10s）——视图里的 async load 若没 catch 会漏到这里。写新视图时仍应自己 catch 并给横幅/空态（横幅比 toast 更可定位），兜底只是最后的网。
+- **长表粘性表头**：`:sticky="{ offsetHeader: 58 }"`（58 = 顶栏实高）。sticky 落在 `.ant-table-sticky-holder` 容器上不是 th；≤1366px 顶栏换行后由 style.css 统一禁用，无需页面自己处理。已接 9 张长表，新长表照抄一行。
+- **空态区分「筛选太窄」「正在读取」「真没数据」**——三种情况用户该做的动作不同，generic 的「暂无数据」会把加载窗口读成故障（TRAE 段曾把加载中显示成「通道不可用」）。参照 `ReqLogsView` 的 `reqlogsEmpty` 与 `PointsView` 的三态 description。
+
 **通道切换是全局状态，不是各页各存一份。** `web/src/stores/channel.ts` 管「当前在看哪个通道」，持久化到 localStorage，顶栏切（不是侧栏——侧栏可折叠，折叠后切换器会消失，而通道是任何时候都不该丢的上下文）。`CHANNELS` 里的 `menuKeys` 是该通道**有意义**的菜单白名单：千问与 TRAE 都没有「操作流水」（无签到/抽奖/任务体系），账号管理只做只读展示。
 
 **「任务记录」已并入「积分明细」，不再是独立页**（2026-09-29）。判定依据是**职责而非数据来源**：
