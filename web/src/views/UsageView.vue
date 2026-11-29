@@ -674,7 +674,7 @@ import * as echarts from 'echarts/core'
 import { BarChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import { SERIES, INK, TOOLTIP_BASE, axisStyle, countAxis, exactNum, barSeries } from '@/utils/chartTheme'
+import { SERIES, INK, TOOLTIP_BASE, axisStyle, countAxis, ensureChart, exactNum, barSeries } from '@/utils/chartTheme'
 import { quietError, clearQuietError } from '@/utils/quietToast'
 import { useAutoRefresh } from '@/stores/ui'
 import { fmtMs, compact, fmtQw } from '@/utils/format'
@@ -983,7 +983,7 @@ let topChartInst: echarts.ECharts | null = null
 // 消耗最大的停在顶部（类目轴自下而上排）。
 function renderTopChart() {
   if (!topChartEl.value || !data.value) return
-  if (!topChartInst) topChartInst = echarts.init(topChartEl.value)
+  topChartInst = ensureChart(topChartInst, topChartEl.value!)
   const rows = (data.value.by_model || []).slice(0, 10).slice().reverse()
   topChartInst.setOption({
     grid: { left: 8, right: 48, top: 8, bottom: 8, containLabel: true },
@@ -1013,7 +1013,7 @@ function renderTopChart() {
 
 function renderChart() {
   if (!chartEl.value || !data.value) return
-  if (!chartInst) chartInst = echarts.init(chartEl.value)
+  chartInst = ensureChart(chartInst, chartEl.value!)
 
   const rows = data.value.daily
   chartInst.setOption({

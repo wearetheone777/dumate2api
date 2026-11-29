@@ -1526,7 +1526,7 @@ import { workbuddyApi } from '@/api/workbuddy'
 import type { WorkBuddyCreditRow, WorkBuddyBusy, WorkBuddyGrowth, WorkBuddyUsageOfficial, WorkBuddyWindowsResp } from '@/api/workbuddy'
 import type { PointsData, PointsPackage, AllPointsData, AccountPoints } from '@/api/points'
 import type { RecordsData } from '@/api/records'
-import { SERIES, INK, TOOLTIP_BASE, axisStyle, compactNum, exactNum, barSeries } from '@/utils/chartTheme'
+import { SERIES, INK, TOOLTIP_BASE, axisStyle, compactNum, ensureChart, exactNum, barSeries } from '@/utils/chartTheme'
 import { fmtMs, fmtQw } from '@/utils/format'
 
 echarts.use([BarChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer])
@@ -2278,11 +2278,13 @@ const dateTimeText = (ts: number | null) =>
 // 每日发放与消耗。两个序列同量纲（积分），共用一个 Y 轴与图例。
 function renderGrantChart() {
   if (!grantChartEl.value) return
-  if (!grantChart) grantChart = echarts.init(grantChartEl.value)
+  // 局部变量接住实例：模块级 let 被卸载回调赋值过，TS 不在此窄化
+  const chart = ensureChart(grantChart, grantChartEl.value!)
+  grantChart = chart
   const rows = recentDaily.value
   if (!rows.length) return
 
-  grantChart.setOption({
+  chart.setOption({
     grid: { left: 60, right: 12, top: 34, bottom: 26 },
     legend: {
       data: ['发放', '消耗'],

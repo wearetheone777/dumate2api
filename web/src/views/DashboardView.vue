@@ -1706,7 +1706,7 @@ import type { SystemStatus } from '@/api/system'
 import type { PointsData, AccountsData } from '@/api/points'
 import type { StatsSummary, DailyRow } from '@/api/stats'
 import type { UsageOverview } from '@/api/usage'
-import { SERIES, INK, TOOLTIP_BASE, axisStyle, countAxis, exactNum, lineSeries } from '@/utils/chartTheme'
+import { SERIES, INK, TOOLTIP_BASE, axisStyle, countAxis, ensureChart, exactNum, lineSeries } from '@/utils/chartTheme'
 import { useAutoRefresh } from '@/stores/ui'
 
 interface DashAccount {
@@ -2331,7 +2331,7 @@ function renderChart() {
   }
 
   if (reqChartEl.value) {
-    if (!reqChart) reqChart = echarts.init(reqChartEl.value)
+    reqChart = ensureChart(reqChart, reqChartEl.value!)
     reqChart.setOption({
       grid: baseGrid,
       tooltip: {
@@ -2355,7 +2355,7 @@ function renderChart() {
   }
 
   if (tokChartEl.value) {
-    if (!tokChart) tokChart = echarts.init(tokChartEl.value)
+    tokChart = ensureChart(tokChart, tokChartEl.value!)
     tokChart.setOption({
       grid: { ...baseGrid, bottom: 22 },
       tooltip: {
@@ -2545,6 +2545,8 @@ const { message } = App.useApp()
 const schedOpen = ref(false)
 const schedSaving = ref(false)
 const kaRunning = ref(false)
+// 未持句柄的 setTimeout 会在卸载后写 ref——存 id 并在卸载时清
+let kaTimer: ReturnType<typeof setTimeout> | null = null
 const schedForm = reactive<KeepaliveConfig>({
   enabled: false, hour: 22, minute: 30, jitter_minutes: 30,
   warn_hours: 24, sem_cap: 3, per_account_delay_ms: 2000,
@@ -2591,7 +2593,8 @@ async function onRunKeepalive() {
   } catch (e: any) {
     message.error(e?.response?.data?.error || e?.message || '触发失败')
   } finally {
-    setTimeout(() => { kaRunning.value = false }, 3000)
+    if (kaTimer) clearTimeout(kaTimer)
+    kaTimer = setTimeout(() => { kaRunning.value = false }, 3000)
   }
 }
 
@@ -2705,7 +2708,7 @@ function renderTwChart() {
   })
 
   if (twReqChartEl.value) {
-    if (!twReqChart) twReqChart = echarts.init(twReqChartEl.value)
+    twReqChart = ensureChart(twReqChart, twReqChartEl.value!)
     twReqChart.setOption({
       grid: { left: 56, right: 16, top: 8, bottom: 4 },
       tooltip: tip((r) => `${r.day}<br/>请求 <b>${exactNum(r.requests)}</b>${r.failed ? `<br/>失败 ${exactNum(r.failed)}` : ''}`),
@@ -2715,7 +2718,7 @@ function renderTwChart() {
     })
   }
   if (twTokChartEl.value) {
-    if (!twTokChart) twTokChart = echarts.init(twTokChartEl.value)
+    twTokChart = ensureChart(twTokChart, twTokChartEl.value!)
     twTokChart.setOption({
       grid: { left: 56, right: 16, top: 8, bottom: 22 },
       tooltip: tip((r) => `${r.day}<br/>Token <b>${exactNum(r.total_tokens)}</b>`),
@@ -2754,7 +2757,7 @@ function renderQdChart() {
   })
 
   if (qdReqChartEl.value) {
-    if (!qdReqChart) qdReqChart = echarts.init(qdReqChartEl.value)
+    qdReqChart = ensureChart(qdReqChart, qdReqChartEl.value!)
     qdReqChart.setOption({
       grid: { left: 56, right: 16, top: 8, bottom: 4 },
       tooltip: tip((r) => `${r.day}<br/>请求 <b>${exactNum(r.requests)}</b>${r.failed ? `<br/>失败 ${exactNum(r.failed)}` : ''}`),
@@ -2764,7 +2767,7 @@ function renderQdChart() {
     })
   }
   if (qdTokChartEl.value) {
-    if (!qdTokChart) qdTokChart = echarts.init(qdTokChartEl.value)
+    qdTokChart = ensureChart(qdTokChart, qdTokChartEl.value!)
     qdTokChart.setOption({
       grid: { left: 56, right: 16, top: 8, bottom: 22 },
       tooltip: tip((r) => `${r.day}<br/>Token <b>${exactNum(r.total_tokens)}</b>`),
@@ -2802,7 +2805,7 @@ function renderWbChart() {
   })
 
   if (wbReqChartEl.value) {
-    if (!wbReqChart) wbReqChart = echarts.init(wbReqChartEl.value)
+    wbReqChart = ensureChart(wbReqChart, wbReqChartEl.value!)
     wbReqChart.setOption({
       grid: { left: 56, right: 16, top: 8, bottom: 4 },
       tooltip: tip((r) => `${r.day}<br/>请求 <b>${exactNum(r.requests)}</b>${r.failed ? `<br/>失败 ${exactNum(r.failed)}` : ''}`),
@@ -2812,7 +2815,7 @@ function renderWbChart() {
     })
   }
   if (wbTokChartEl.value) {
-    if (!wbTokChart) wbTokChart = echarts.init(wbTokChartEl.value)
+    wbTokChart = ensureChart(wbTokChart, wbTokChartEl.value!)
     wbTokChart.setOption({
       grid: { left: 56, right: 16, top: 8, bottom: 22 },
       tooltip: tip((r) => `${r.day}<br/>Token <b>${exactNum(r.total_tokens)}</b>`),
@@ -2831,7 +2834,7 @@ let qwTokChart: echarts.ECharts | null = null
 function renderQwTokenChart() {
   const rows = usage.value?.daily || []
   if (!qwTokChartEl.value || !rows.length) return
-  if (!qwTokChart) qwTokChart = echarts.init(qwTokChartEl.value)
+  qwTokChart = ensureChart(qwTokChart, qwTokChartEl.value!)
   qwTokChart.setOption({
     grid: { left: 56, right: 16, top: 12, bottom: 22 },
     tooltip: {
@@ -2856,7 +2859,7 @@ let qwChart: echarts.ECharts | null = null
 function renderQwChart() {
   const rows = qwDaily.value
   if (!qwChartEl.value || !rows.length) return
-  if (!qwChart) qwChart = echarts.init(qwChartEl.value)
+  qwChart = ensureChart(qwChart, qwChartEl.value!)
   const days = rows.map((r) => r.day.slice(5))
   qwChart.setOption({
     grid: { left: 56, right: 16, top: 12, bottom: 24 },
@@ -2892,6 +2895,9 @@ function onResize() {
   qwTokChart?.resize()
   qdReqChart?.resize()
   qdTokChart?.resize()
+  // WorkBuddy 两张图同一批：漏了就在窗口变化后停旧尺寸
+  wbReqChart?.resize()
+  wbTokChart?.resize()
 }
 
 // 主题切换（夜间模式）重绘：ECharts 画在 canvas 上，读不到 CSS 变量，
@@ -2930,6 +2936,7 @@ vueWatch(() => regionStore.current, () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
+  if (kaTimer) { clearTimeout(kaTimer); kaTimer = null }
   window.removeEventListener('lab:theme', onThemePaint)
   if (wbTick) { clearInterval(wbTick); wbTick = null }
   reqChart?.dispose()
@@ -2940,12 +2947,17 @@ onBeforeUnmount(() => {
   qwTokChart?.dispose()
   qdReqChart?.dispose()
   qdTokChart?.dispose()
+  // WorkBuddy 两张图同一批：漏了 = 每次访问 WB 仪表盘泄漏两个 canvas 实例
+  wbReqChart?.dispose()
+  wbTokChart?.dispose()
   reqChart = null
   tokChart = null
   qwChart = null
   twReqChart = null
   twTokChart = null
   qwTokChart = null
+  wbReqChart = null
+  wbTokChart = null
 })
 </script>
 
