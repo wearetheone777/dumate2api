@@ -167,6 +167,7 @@
         mode="multiple"
         style="width: 100%"
         :options="ruleOptions"
+        :not-found-content="'还没有规则——先在上方「规则」卡新建一条，再来这里挂载'"
         placeholder="选择挂到该账号的规则"
       />
     </a-modal>

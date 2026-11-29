@@ -135,11 +135,14 @@
               <a-input-number
                 v-model:value="form[f.key] as number"
                 :min="0"
+                :max="f.key === 'errorRate' ? 1 : f.key === 'offHoursStart' || f.key === 'offHoursEnd' ? 23 : undefined"
                 :step="f.step ?? 1"
+                :precision="f.key === 'errorRate' ? 2 : 0"
                 :disabled="!isAdmin"
                 size="small"
                 style="width: 130px"
               />
+              <span v-if="f.hint" class="text-xs text-slate-500">{{ f.hint }}</span>
             </label>
           </div>
         </div>
@@ -154,7 +157,7 @@
           <div class="rule-fields">
             <a-input-number
               v-model:value="form[t.key] as number"
-              :min="0"
+              :min="t.key === 'silenceMs' ? 60000 : 0"
               :step="t.key === 'windowMs' || t.key === 'silenceMs' ? 60000 : 1"
               :disabled="!isAdmin"
               size="small"

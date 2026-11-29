@@ -274,7 +274,7 @@
             >
               <a-tag :color="attemptColor(a.outcome)" class="shrink-0">{{ attemptLabel(a.outcome) }}</a-tag>
               <span class="font-mono text-slate-500">+{{ a.at }}ms</span>
-              <span class="text-slate-300">{{ a.account || '—' }}</span>
+              <span class="text-slate-500">{{ a.account || '—' }}</span>
               <span class="text-slate-400 break-all">{{ a.reason || '' }}</span>
               <!-- P1-3：失败阶段（我们判定的「错在哪一步」）与上游码分开显示。
                    阶段先看，再看码——码是上游给的，阶段是我们定的。 -->
@@ -291,7 +291,7 @@
              大小在上游手里，我们不假装量得出来。 -->
         <div v-if="detail.image_count" class="mb-4">
           <div class="text-xs text-slate-400 mb-1">内联图片</div>
-          <div class="text-xs text-slate-300">
+          <div class="text-xs text-slate-500">
             共 {{ detail.image_count }} 张 · 内联 {{ detail.image_inline || 0 }} 张
             <span class="font-mono">（{{ fmtBytes(detail.image_bytes) }}）</span>
             · 单张最大 <span class="font-mono">{{ fmtBytes(detail.image_max_bytes) }}</span>

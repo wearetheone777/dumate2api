@@ -237,7 +237,7 @@ import { fmtTimeCompact } from '@/utils/format'
 // message 走 App.useApp() 的上下文实例（App.vue 已包 <a-app>）。
 // 不能解构 App 组件对象本身——那是 undefined，调用 message.success()
 // 会 TypeError，把成功路径（关弹窗、刷新列表）整个打断
-const { message } = AntApp.useApp()
+const { message, modal } = AntApp.useApp()
 
 interface AdminUser {
   username: string
@@ -486,10 +486,29 @@ async function downloadBackup() {
  * 服务端恢复前自动备份当前配置，界面把备份文件名摊出来——这是可回退依据。
  */
 async function restoreBackup(file: File) {
+  let payload: any
+  try {
+    payload = JSON.parse(await file.text())
+  } catch {
+    message.error('文件不是合法 JSON')
+    return false
+  }
+  // 恢复会覆盖本机全部配置文件——与 BackupView 的「预览 → 确认 → 写入」对齐：
+  // 至少给一次明确确认，说清覆盖范围与当前态会被备份
+  const ok = await new Promise<boolean>((resolve) => {
+    modal.confirm({
+      title: '恢复配置备份？',
+      content: '将写入备份中的 model-map / keys / 用户等配置文件，覆盖本机当前值（当前态会先自动备份）。账本本体不在此操作范围内。',
+      okText: '恢复',
+      okType: 'danger',
+      cancelText: '取消',
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false),
+    })
+  })
+  if (!ok) return false
   opsBusy.restore = true
   try {
-    const text = await file.text()
-    const payload = JSON.parse(text)
     const { data } = await client.post('/system/restore', payload)
     message.success(`已恢复 ${data.restored.length} 个配置文件；当前态已备份为 ${data.backup}`)
     await loadLive()

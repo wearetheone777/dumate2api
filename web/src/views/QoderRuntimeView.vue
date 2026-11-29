@@ -405,8 +405,9 @@
               </a-tag>
             </template>
             <template v-else-if="column.key === 'accounts'">
-              <span class="text-xs">{{ record.accountCount }} 个号</span>
-              <span class="text-xs text-slate-400">（{{ record.accounts.join('、') }}）</span>
+              <a-tooltip :title="(record.accounts || []).join('、')">
+                <span class="truncate block">{{ (record.accounts || []).join('、') || '—' }}</span>
+              </a-tooltip>
             </template>
             <template v-else-if="column.key === 'earliest'">
               <span class="num text-xs">{{ msText(record.earliestInMs) }}</span>
@@ -527,7 +528,7 @@ const modelLocks = ref<QoderModelLocks>({
 })
 const lockColumns = [
   { title: '模型', key: 'model', width: '26%' },
-  { title: '被锁账号', key: 'accounts', width: '20%' },
+  { title: '被锁账号', key: 'accounts', width: '20%', ellipsis: true },
   { title: '最早解锁', key: 'earliest', width: '13%' },
   { title: '全池解锁', key: 'allClear', width: '13%' },
   { title: '原因', key: 'reason' },

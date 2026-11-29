@@ -26,9 +26,9 @@
         <!-- 成长任务补领（/tasks/sweep）：accept 幂等报名 + claim 完成未领 +
              连登兑换。后端 /tasks/* 一直在、界面此前没有入口（2026-11-29 补）。
              按结果提示要带「企业号跳过」——那是后端闸门，不是失败。 -->
-        <a-button v-if="!isIntl" size="small" class="ghost-btn" :loading="tasksSweepLoading" @click="sweepTasks">
-          成长任务补领
-        </a-button>
+        <a-popconfirm v-if="!isIntl" title="一次性报名并领取全部可领奖励（不可撤回）？" @confirm="sweepTasks">
+          <a-button size="small" class="ghost-btn" :loading="tasksSweepLoading">成长任务补领</a-button>
+        </a-popconfirm>
         <TrashButton channel="workbuddy" @restored="load" />
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
         <AccountTransferCard v-if="!readonly" @imported="load" />

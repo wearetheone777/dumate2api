@@ -2078,6 +2078,9 @@ const opDayOptions = [
   { label: '近 7 天', value: 7 },
   { label: '近 30 天', value: 30 },
   { label: '近 90 天', value: 90 },
+  // 「全部」出口：后端 days 上限 180（Math.min(180, …)），传 0 会被夹到 1 天——
+  // 所以「全部」实际是请求上限，不是无限（账本本身也只保留滚动窗口）
+  { label: '全部（近 180 天）', value: 180 },
 ]
 const opAccountOptions = ref<Array<{ label: string; value: number | null }>>([
   { label: '全部账号', value: null },

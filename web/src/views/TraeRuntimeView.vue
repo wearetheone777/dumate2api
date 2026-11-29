@@ -51,7 +51,9 @@
       <template #extra>
         <a-space>
           <a-button size="small" :loading="detecting" @click="detect">检测支持的模型</a-button>
-          <a-button v-if="isAdmin" size="small" type="primary" :loading="applying" @click="applyMax">一键加入白名单</a-button>
+          <a-popconfirm title="用探测结果整体覆盖白名单？手工添加的模型会被冲掉（仍需保存才落盘）。" @confirm="applyMax">
+            <a-button v-if="isAdmin" size="small" type="primary" :loading="applying">一键加入白名单</a-button>
+          </a-popconfirm>
         </a-space>
       </template>
       <div class="flex items-center justify-between mb-2">

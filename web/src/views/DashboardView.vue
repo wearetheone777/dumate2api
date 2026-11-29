@@ -1325,7 +1325,11 @@
     </a-alert>
 
     <!-- 保活排程编辑：PUT /keepalive/config（后端 configure 白名单校验 + 即时生效） -->
-    <a-modal v-model:open="schedOpen" title="保活排程设置" :confirm-loading="schedSaving" @ok="saveSched">
+    <a-modal v-model:open="schedOpen" title="保活排程设置" :confirm-loading="schedSaving" :ok-button-props="{ disabled: !!schedLoadErr || !!notifyLoadErr }" @ok="saveSched">
+      <a-alert v-if="schedLoadErr" type="error" show-icon class="mb-3" :message="schedLoadErr"
+        description="当前显示的是默认值，不是网关的真实配置。已禁用保存以免覆盖；请关闭弹窗重试。" />
+      <a-alert v-if="notifyLoadErr" type="error" show-icon class="mb-3" :message="notifyLoadErr"
+        description="推送配置读取失败，下方显示的是默认值。" />
       <div class="space-y-3">
         <div class="flex items-center justify-between">
           <span>每日自动保活</span>
@@ -1383,7 +1387,7 @@
             <a-input v-model:value="notifyForm.chat_id" size="small" placeholder="如 123456789" />
           </div>
           <a-space>
-            <a-button size="small" :loading="notifySaving" @click="saveNotify">保存推送配置</a-button>
+            <a-button size="small" :loading="notifySaving" :disabled="!!notifyLoadErr" @click="saveNotify">保存推送配置</a-button>
             <a-button size="small" :loading="notifyTesting" @click="onTestNotify">发送测试</a-button>
           </a-space>
         </div>
@@ -2556,13 +2560,20 @@ const schedForm = reactive<KeepaliveConfig>({
   warn_hours: 24, sem_cap: 3, per_account_delay_ms: 2000,
   balance_threshold: 0, checkin: true,
 })
+// 配置读取失败标记（与 UsersView 的热配置同口径）：读不到时表单是默认值，
+// 点保存会把真实排程/推送配置覆盖成默认——宁可禁用也不要静默破坏
+const schedLoadErr = ref('')
+const notifyLoadErr = ref('')
 
 async function openSchedModal() {
   schedOpen.value = true
+  schedLoadErr.value = ''
+  notifyLoadErr.value = ''
   try {
     Object.assign(schedForm, await fetchKeepaliveConfig())
-  } catch (e) {
-    // 拉不到配置就用当前表单默认值（保存时后端白名单校验兜底）
+  } catch (e: any) {
+    // 拉不到配置 → 表单停在默认值。不标错误的话保存会把真实排程覆盖成默认
+    schedLoadErr.value = e?.response?.data?.error || e?.message || '读取排程配置失败'
   }
   // 推送配置与排程同 modal 不同端点；失败静默（表单默认关，不会误推）
   try {
@@ -2571,7 +2582,9 @@ async function openSchedModal() {
     notifyForm.type = (n.type as NotifyType) || 'feishu'
     notifyForm.url = n.url || ''
     notifyForm.chat_id = n.chat_id || ''
-  } catch (e) { /* 保持默认 */ }
+  } catch (e: any) {
+    notifyLoadErr.value = e?.response?.data?.error || e?.message || '读取推送配置失败'
+  }
 }
 
 async function saveSched() {

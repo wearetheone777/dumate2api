@@ -272,9 +272,9 @@
         </a-form-item>
         <a-form-item label="每日配额" extra="0 = 不限。超限后该 key 的请求一律 429（客户端自动退避），本地零点重置。适合把 key 发给别人时设上限。">
           <a-space>
-            <a-input-number v-model:value="form.quotaRequests" :min="0" :step="100" style="width: 130px" />
+            <a-input-number v-model:value="form.quotaRequests" :min="0" :max="10000000" :precision="0" :step="100" style="width: 130px" />
             <span class="text-xs text-slate-400">次 / 日</span>
-            <a-input-number v-model:value="form.quotaTokens" :min="0" :step="10000" style="width: 150px" />
+            <a-input-number v-model:value="form.quotaTokens" :min="0" :max="1e12" :precision="0" :step="10000" style="width: 150px" />
             <span class="text-xs text-slate-400">tokens / 日</span>
           </a-space>
         </a-form-item>
@@ -324,7 +324,7 @@ import CcSwitchDialog from '@/components/CcSwitchDialog.vue'
 import { App as AntApp } from 'ant-design-vue'
 import dayjs, { type Dayjs } from 'dayjs'
 import client from '@/api/client'
-import { channelStore, isTraework, isQwenwork, isQoder, channelLabel } from '@/stores/channel'
+import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy, channelLabel } from '@/stores/channel'
 import { isAdmin } from '@/stores/auth'
 import type { ApiKey, KeysData } from '@/api/keys'
 import { fmtTime, compact } from '@/utils/format'
@@ -372,6 +372,7 @@ const tagFor = (ch: string | number): string[] => usageTag[String(ch)] ?? [Strin
 const isTw = computed(() => isTraework())
 const isQw = computed(() => isQwenwork())
 const isQd = computed(() => isQoder())
+const isWb = computed(() => isWorkBuddy())
 
 const form = reactive({
   name: '',
@@ -415,15 +416,16 @@ const regionOptions = [
 ]
 
 const columns = [
-  { title: '名称', key: 'name', width: '15%' },
-  { title: '通道', key: 'channel', width: '8%' },
-  { title: '区域', key: 'region', width: '7%' },
-  { title: '状态', key: 'state', width: '8%' },
-  { title: '限制', key: 'limits', width: '17%' },
-  { title: '今日/限额', key: 'quota', width: '15%' },
-  { title: '用量', key: 'usage', width: '16%' },
+  // 合计 100%：原先是 111%，最后两列必被挤压（2026-11-30 修正）
+  { title: '名称', key: 'name', width: '14%' },
+  { title: '通道', key: 'channel', width: '6%' },
+  { title: '区域', key: 'region', width: '6%' },
+  { title: '状态', key: 'state', width: '7%' },
+  { title: '限制', key: 'limits', width: '16%' },
+  { title: '今日/限额', key: 'quota', width: '14%' },
+  { title: '用量', key: 'usage', width: '15%' },
   { title: '有效期', key: 'expires', width: '10%' },
-  { title: '操作', key: 'action', width: '15%' },
+  { title: '操作', key: 'action', width: '12%' },
 ]
 
 // 配额列：今日用量 vs 每日限额。超限红色（网关正在对该 key 回 429）。
@@ -489,9 +491,12 @@ function openCreate() {
   form.ipText = ''
   form.models = []
   form.accounts = []
-  // 在千问/TRAE 通道下新建，默认绑定到该通道——用户在这一页点「新建」，
-  // 想要的显然是能调该通道模型的 key
-  form.channel = isQw.value ? 'qwenwork' : isTw.value ? 'traework' : isQd.value ? 'qoder' : ''
+  // 在千问/TRAE/Qoder/WorkBuddy 通道下新建，默认绑定到该通道——用户在这一页
+  // 点「新建」，想要的显然是能调该通道模型的 key。五条通道齐全，别漏 isWb
+  form.channel = isQw.value ? 'qwenwork' : isTw.value ? 'traework'
+    : isQd.value ? 'qoder' : isWb.value ? 'workbuddy' : ''
+  // 区域也必须重置：上一次编辑过「仅国际」的 key 后取消，再点新建会静默带上 intl
+  form.region = ''
   form.expiresAt = null
   form.note = ''
   form.quotaRequests = 0

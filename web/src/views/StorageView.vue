@@ -43,7 +43,7 @@
           <span class="section-title">条目明细</span>
           <a-space>
             <span class="text-xs text-slate-400">
-              已选 <span class="num text-slate-200">{{ selectedNames.length }}</span> 项 /
+              已选 <span class="num" style="color: var(--lab-text)">{{ selectedNames.length }}</span> 项 /
               <span class="num">{{ fmtBytes(selectedBytes) }}</span>
             </span>
             <a-button size="small" type="primary" danger :disabled="!selectedNames.length" @click="openPreview">

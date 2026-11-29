@@ -68,6 +68,12 @@ async function onSubmit() {
   // 按钮 click 与表单 finish 两条路都会进这里，重复提交会白白消耗一次
   // 失败计数（5 次就锁定）
   if (loading.value) return
+  // 空表单在本地拦住：后端对空密码同样记一次失败计数（auth.js 的 recordFail），
+  // 连点 5 次空表单就会把 IP 锁 15 分钟——这不是用户想试的「密码错」
+  if (!form.username.trim() || !form.password) {
+    error.value = '用户名和密码都必填'
+    return
+  }
   loading.value = true
   error.value = ''
   try {

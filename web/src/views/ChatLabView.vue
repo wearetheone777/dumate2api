@@ -578,6 +578,18 @@ async function scrollToBottom() {
 async function send() {
   const text = input.value.trim()
   if (!text || sending.value) return
+  // 模型名是必填：下拉为空（模型表读取失败/正在加载）时发出去必然 400，
+  // 在本地拦住并说明下一步。本页不用 toast（ChatLab 的错误都走气泡内 error 字段）
+  if (!model.value.trim()) {
+    messages.value.push({ role: 'user', content: text })
+    messages.value.push({
+      role: 'assistant', content: '', streaming: false,
+      error: '还没有选择模型——先在上方选一个（模型表为空时点右上角「刷新模型」）',
+    })
+    input.value = ''
+    await scrollToBottom()
+    return
+  }
   input.value = ''
   messages.value.push({ role: 'user', content: text })
   messages.value.push({

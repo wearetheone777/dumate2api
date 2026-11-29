@@ -39,7 +39,7 @@
         <div class="text-xs text-slate-400">
           今日补签
           <span v-if="mk" class="ml-1">
-            · {{ mk.day }} · 待补 <b class="num text-slate-200">{{ mk.counts.due }}</b>
+            · {{ mk.day }} · 待补 <b class="num" style="color: var(--lab-text)">{{ mk.counts.due }}</b>
             · 已签 {{ mk.counts.signed }}
             <span v-if="mk.counts.disabled">· 停用 {{ mk.counts.disabled }}</span>
             <span v-if="!mk.window.open" class="text-amber-500">· {{ mk.window.reason }}</span>
@@ -77,7 +77,7 @@
     <a-spin :spinning="loading">
       <div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
         <span>{{ data?.year ?? year }} 年 {{ data?.month ?? month }} 月</span>
-        <span>本月签到 <b class="num text-slate-200">{{ monthAccountDays }}</b> 账号·天</span>
+        <span>本月签到 <b class="num" style="color: var(--lab-text)">{{ monthAccountDays }}</b> 账号·天</span>
         <span v-if="data?.coverage?.since">本地记录自 {{ data.coverage.since }} 起</span>
         <span v-if="upstreamWarn" class="text-amber-500">{{ upstreamWarn }}</span>
       </div>

@@ -146,7 +146,10 @@
               >
                 {{ a.active ? '已是主账号' : '设为主账号' }}
               </a-button>
-              <a-button v-if="!readonly" size="small" danger :loading="busy[a.id]" @click="remove(a)">删除</a-button>
+              <!-- 软删但五通道统一要有确认：这是唯一没确认的通道（2026-11-30 补） -->
+              <a-popconfirm v-if="!readonly" title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
+                <a-button size="small" danger :loading="busy[a.id]">删除</a-button>
+              </a-popconfirm>
             </div>
 
             <div class="mt-2 text-xs text-slate-400">

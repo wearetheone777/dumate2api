@@ -119,13 +119,13 @@
               <a-button size="small" :loading="busy[a.id]" @click="refreshStatus(a)">刷新</a-button>
               <a-button v-if="!readonly" size="small" :loading="busy[a.id]" @click="checkin(a)">签到</a-button>
               <a-popconfirm v-if="!readonly" title="确定用掉一次抽奖机会？" @confirm="draw(a)">
-                <a-button size="small" :disabled="!a.lottery.remaining">抽奖</a-button>
+                <a-button size="small" :loading="busy[a.id]" :disabled="!a.lottery.remaining">抽奖</a-button>
               </a-popconfirm>
               <a-button v-if="!readonly" size="small" type="link" @click="openProxy(a)">
                 代理{{ a.proxy ? '✓' : '' }}
               </a-button>
               <a-button size="small" type="link" @click="openDetail(a)">详情</a-button>
-              <a-popconfirm v-if="!readonly" title="删除后需重新添加并登录" @confirm="remove(a)">
+              <a-popconfirm v-if="!readonly" title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
                 <a-button size="small" type="link" danger>删除</a-button>
               </a-popconfirm>
             </div>
@@ -149,7 +149,9 @@
         <a-space>
           <a-button size="small" :loading="loadingTasks" @click="refreshTasks">刷新</a-button>
           <a-button v-if="!readonly" size="small" :loading="runningTasks" @click="runTasks">跑任务</a-button>
-          <a-button v-if="!readonly" type="primary" size="small" :loading="drawing" @click="drawAll">一键抽奖</a-button>
+          <a-popconfirm v-if="!readonly" title="用掉所有账号的抽奖次数？抽奖不可撤回。" @confirm="drawAll">
+            <a-button type="primary" size="small" :loading="drawing">一键抽奖</a-button>
+          </a-popconfirm>
         </a-space>
       </div>
 
@@ -443,7 +445,9 @@
       width="640"
     >
       <a-spin :spinning="detailLoading">
-        <template v-if="detail">
+        <a-alert v-if="detailError" type="error" show-icon class="mb-3" :message="detailError"
+          description="详情读取失败；关闭抽屉重试，或先刷新账号状态。" />
+        <template v-else-if="detail">
           <a-alert
             v-if="detail.expired"
             type="error"
@@ -613,6 +617,8 @@ const detailOpen = ref(false)
 const saving = ref(false)
 const checkingAll = ref(false)
 const detailLoading = ref(false)
+// 详情读取失败：失败时抽屉不能停在永久空白（原实现无 catch）
+const detailError = ref('')
 const detail = ref<AccountStatus | null>(null)
 const busy = reactive<Record<number, boolean>>({})
 const probing = reactive<Record<number, boolean>>({})
@@ -1024,9 +1030,13 @@ async function toggle(a: WebAccount, v: boolean) {  await client.patch(`/web-acc
 }
 
 async function remove(a: WebAccount) {
-  await client.delete(`/web-accounts/${a.id}`)
-  message.success('已移入回收站（30 天内可恢复）')
-  await load()
+  try {
+    await client.delete(`/web-accounts/${a.id}`)
+    message.success('已移入回收站（30 天内可恢复）')
+    await load()
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || e?.message || '删除失败')
+  }
 }
 
 async function checkin(a: WebAccount) {
@@ -1082,9 +1092,13 @@ async function openDetail(a: WebAccount) {
   detailOpen.value = true
   detailLoading.value = true
   detail.value = null
+  detailError.value = ''
   try {
     const { data } = await client.get(`/web-accounts/${a.id}/status`)
     detail.value = data
+    detailError.value = ''
+  } catch (e: any) {
+    detailError.value = e?.response?.data?.error || e?.message || '读取详情失败'
   } finally {
     detailLoading.value = false
   }

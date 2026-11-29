@@ -92,7 +92,7 @@
             />
           </label>
           <label class="field-line">
-            <span class="text-xs text-slate-400">长边上限（px，0 = 不缩）</span>
+            <span class="text-xs text-slate-400">长边上限（px，0 = 不缩，建议 ≥ 256）</span>
             <a-input-number
               v-model:value="imageForm.maxEdge"
               :min="0"
@@ -333,7 +333,16 @@ async function load() {
   }
 }
 
+// 1–63px 的长边会把所有图缩成几像素——后端只要求 >0，前端拦一道
+function maxEdgeLooksWrong(v: number | null): boolean {
+  return v != null && v !== 0 && v < 64
+}
+
 async function save() {
+  if (maxEdgeLooksWrong(imageForm.maxEdge)) {
+    message.error('长边上限太小（1–63px 会把图缩成几像素）——填 0 表示不缩，或给一个 ≥ 64 的值')
+    return
+  }
   saving.value = true
   try {
     const throttle: Record<string, Record<string, number | null>> = {}

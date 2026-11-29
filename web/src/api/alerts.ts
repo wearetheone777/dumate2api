@@ -74,7 +74,7 @@ export const ALERT_RULES: Array<{
   rule: AlertRule
   label: string
   desc: string
-  fields: Array<{ key: AlertConfigField; label: string; unit?: string; step?: number }>
+  fields: Array<{ key: AlertConfigField; label: string; unit?: string; step?: number; hint?: string }>
 }> = [
   {
     rule: 'pool_empty',
@@ -99,7 +99,9 @@ export const ALERT_RULES: Array<{
     label: '错误率过高',
     desc: '窗口内失败请求占比超过阈值。样本不足时不下结论，避免一两条失败就报警。',
     fields: [
-      { key: 'errorRate', label: '失败占比', step: 0.05 },
+      // 0–1 的比例（0.5 = 50%）：填 50 会被后端正常保存、规则从此永不触发，
+      // 这是最静默的失效形态——提示必须写明量纲
+      { key: 'errorRate', label: '失败占比', step: 0.05, hint: '0–1 的比例，0.5 = 50%' },
       { key: 'errorMinRequests', label: '最少样本', unit: '条' },
     ],
   },
@@ -114,8 +116,8 @@ export const ALERT_RULES: Array<{
     label: '非工作时段请求',
     desc: '低优先级提示。个人自用时多半是自己在熬夜，保留但不建议推送。',
     fields: [
-      { key: 'offHoursStart', label: '起', unit: '点' },
-      { key: 'offHoursEnd', label: '止', unit: '点' },
+      { key: 'offHoursStart', label: '起', unit: '点', hint: '0–23' },
+      { key: 'offHoursEnd', label: '止', unit: '点', hint: '0–23' },
     ],
   },
   {

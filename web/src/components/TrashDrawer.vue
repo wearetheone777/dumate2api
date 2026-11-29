@@ -84,13 +84,14 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { App, Modal } from 'ant-design-vue'
+import { App } from 'ant-design-vue'
 import { trashApi, type TrashEntry, type TrashList, type TrashChannel } from '@/api/trash'
 import { CHANNELS } from '@/stores/channel'
 import { fmtTime } from '@/utils/format'
 
 // message 走 App.useApp() 的上下文（App.vue 已包 <a-app>），静态方法拿不到主题上下文
-const { message } = App.useApp()
+// modal 也走 useApp：静态 Modal.confirm 拿不到 ConfigProvider 的暗色算法
+const { message, modal } = App.useApp()
 
 const props = defineProps<{ open: boolean; channel: TrashChannel }>()
 const emit = defineEmits<{ (e: 'update:open', v: boolean): void; (e: 'restored'): void }>()
@@ -150,7 +151,7 @@ async function doRestore(record: TrashEntry) {
 }
 
 function confirmPurge(record: TrashEntry) {
-  Modal.confirm({
+  modal.confirm({
     title: '永久删除？',
     content: `「${record.name}」及其全部凭据将从回收站立即销毁，此操作不可恢复。`,
     okText: '永久删除',
