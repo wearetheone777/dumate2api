@@ -1,0 +1,85 @@
+import client from './client'
+
+export interface MediaMeta {
+  imageModels: string[]
+  defaultImageModel: string
+  defaultTtsModel: string
+  defaultVideoModel: string
+  voices: string[]
+  defaultVoice: string
+  audioFormats: string[]
+  videoTimeoutMs: number
+}
+
+export interface MediaImageItem {
+  url?: string
+  b64_json?: string
+}
+
+export interface MediaSearchItem {
+  title: string
+  link: string
+  snippet: string
+  publishedTime?: string
+  hostname?: string
+}
+
+export interface MediaImageSearchItem {
+  imageUrl: string
+  title?: string
+  sourceUrl?: string
+}
+
+// 媒体端点消耗真实额度且耗时差异大：生图/TTS 给到上游轮询预算的量级，
+// 视频按后端 VIDEO_POLL_TIMEOUT_MS 放开（默认 900s）。axios 默认 30s 会把
+// 分钟级任务提前掐死——这里是全仓库唯一合理超时放开的位置。
+const LONG = 180_000
+const VIDEO_TIMEOUT = 920_000
+
+export const mediaApi = {
+  meta: () => client.get<MediaMeta>('/media/meta').then((r) => r.data),
+
+  image: (payload: { prompt: string; model?: string; size?: string; n?: number; quality?: string }) =>
+    client
+      .post<{ ok: boolean; model?: string; taskId?: string; data?: MediaImageItem[]; error?: string }>(
+        '/media/image',
+        payload,
+        { timeout: LONG },
+      )
+      .then((r) => r.data),
+
+  tts: (payload: { text: string; voice?: string; format?: string }) =>
+    client
+      .post<{ ok: boolean; contentType?: string; audio_base64?: string; error?: string }>(
+        '/media/tts',
+        payload,
+        { timeout: LONG },
+      )
+      .then((r) => r.data),
+
+  video: (payload: { prompt: string; model?: string }) =>
+    client
+      .post<{ ok: boolean; model?: string; taskId?: string; data?: { url: string }[]; error?: string }>(
+        '/media/video',
+        payload,
+        { timeout: VIDEO_TIMEOUT },
+      )
+      .then((r) => r.data),
+
+  search: (payload: { query: string; allowed_domains?: string[]; blocked_domains?: string[] }) =>
+    client
+      .post<{ ok: boolean; items?: MediaSearchItem[]; requestId?: string; error?: string }>(
+        '/media/search',
+        payload,
+      )
+      .then((r) => r.data),
+
+  imageSearch: (payload: { query: string; count?: number }) =>
+    client
+      .post<{ ok: boolean; items?: MediaImageSearchItem[]; error?: string }>(
+        '/media/image-search',
+        payload,
+        { timeout: LONG },
+      )
+      .then((r) => r.data),
+}

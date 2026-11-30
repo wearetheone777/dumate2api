@@ -18,7 +18,10 @@
     </a-alert>
 
     <a-spin :spinning="loading">
-      <div v-for="r in rows" :key="r.id" class="cb-row">
+      <!-- 行可点击：全局视野的下一步动作就是「去那条通道看明细」——
+           点击 = 顶栏切通道 + 打开积分明细（积分明细五条通道都有） -->
+      <div v-for="r in rows" :key="r.id" class="cb-row" role="button" tabindex="0"
+        @click="goChannel(r)" @keydown.enter="goChannel(r)">
         <div class="cb-cell">
           <div class="cb-name">{{ r.label }}</div>
           <div class="text-xs text-slate-500">
@@ -38,12 +41,13 @@
         </div>
 
         <div class="cb-cell text-xs">
-          <span :class="r.accounts.fail ? 'text-orange-400' : 'text-slate-400'">
+          <!-- 700 档浅色可读；深色由 html.dark 重映射回 400 档提亮 -->
+          <span :class="r.accounts.fail ? 'text-orange-700' : 'text-slate-400'">
             {{ r.accounts.ok }}/{{ r.accounts.total }} 账号
           </span>
         </div>
 
-        <div class="cb-cell text-xs">
+        <div class="cb-cell text-xs cb-last">
           <!-- 三种状态分开：整通道失败（红）、部分账号失败（橙，明细进 tooltip）、
                全部正常（口径说明）。只显示 "1/2 账号" 而不给原因，用户会以为
                是显示问题——失败原因必须能点开看到 -->
@@ -54,21 +58,40 @@
             <a-tag color="orange" class="cb-tag">{{ r.accounts.fail }} 个账号查询失败</a-tag>
           </a-tooltip>
           <span v-else class="text-slate-500">{{ r.note }}</span>
+          <span class="cb-go">
+            查看明细 <RightOutlined class="cb-go-icon" />
+          </span>
         </div>
       </div>
-      <div v-if="!rows.length && !loading" class="hint-text">暂无通道数据</div>
+      <!-- 三态：有行 / 读取失败（不是「暂无」——失败也显示空行会让人以为
+           五条通道都没配账号）/ 真没行（网关刚装好还没配任何通道） -->
+      <a-alert v-if="loadErr" type="error" show-icon :message="loadErr" class="mb-2" />
+      <div v-else-if="!rows.length && !loading" class="hint-text">暂无通道数据</div>
     </a-spin>
   </a-card>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { RightOutlined } from '@ant-design/icons-vue'
 import { channelBalanceApi, type ChannelBalanceRow } from '@/api/channelbalance'
+import { channelStore } from '@/stores/channel'
 
+const router = useRouter()
 const rows = ref<ChannelBalanceRow[]>([])
 const at = ref(0)
 const cached = ref(false)
 const loading = ref(false)
+// 快照失败的原因：失败与「暂无通道数据」必须分开——空态会说谎
+const loadErr = ref('')
+
+/** 行点击 → 顶栏切到该通道并打开积分明细。跳之前先把通道落库，
+ *  这样积分明细页首挂载读到的就是目标通道（不经过顶栏点击） */
+function goChannel(r: ChannelBalanceRow) {
+  channelStore.set(r.id)
+  router.push('/points')
+}
 
 const atText = computed(() =>
   at.value ? new Date(at.value).toLocaleTimeString('zh-CN') : '—',
@@ -96,9 +119,13 @@ async function load(force = false) {
       rows.value = data.channels || []
       at.value = data.at || 0
       cached.value = !!data.cached
+      loadErr.value = ''
+    } else {
+      loadErr.value = data.error || '读取通道额度快照失败'
     }
-  } catch (e) {
-    /* 卡片拉不到不影响仪表盘其他区块；下次刷新再试 */
+  } catch (e: any) {
+    // 卡片拉不到不影响仪表盘其他区块；横幅说明原因，下次刷新再试
+    loadErr.value = e?.response?.data?.error || e?.message || '读取通道额度快照失败'
   } finally {
     loading.value = false
   }
@@ -114,14 +141,44 @@ onMounted(() => load())
   grid-template-columns: 1.1fr 1fr 0.7fr 1.8fr;
   gap: 12px;
   align-items: center;
-  padding: 10px 0;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  padding: 10px 8px;
+  margin: 0 -8px;
+  border-bottom: 1px solid var(--lab-border);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.cb-row:hover {
+  background: rgba(34, 211, 238, 0.06);
+}
+.cb-row:focus-visible {
+  outline: 1px solid rgba(34, 211, 238, 0.5);
 }
 .cb-row:last-of-type {
   border-bottom: none;
 }
 .cb-cell {
   min-width: 0;
+}
+.cb-last {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cb-go {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--lab-primary);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  white-space: nowrap;
+}
+.cb-go-icon {
+  font-size: 10px;
+}
+.cb-row:hover .cb-go {
+  opacity: 1;
 }
 .cb-name {
   font-size: 14px;
@@ -135,14 +192,14 @@ onMounted(() => load())
 }
 .cb-unit {
   font-size: 11px;
-  color: rgb(148 163 184);
+  color: var(--lab-text-mute);
 }
 .cb-unlimited {
-  color: rgb(34 211 238);
+  color: var(--lab-primary);
   font-weight: 600;
 }
 .cb-unknown {
-  color: rgb(100 116 139);
+  color: var(--lab-text-mute);
 }
 @media (max-width: 768px) {
   .cb-row {

@@ -48,7 +48,7 @@
             <a-statistic
               title="即将过期积分"
               :value="twExpiringPoints"
-              :precision="2"
+              :precision="smartPrecision(twExpiringPoints)"
               :value-style="twExpiringPoints > 0 ? 'color:var(--lab-warn)' : ''"
             />
             <div class="text-xs text-slate-500 mt-2">
@@ -62,7 +62,7 @@
         </a-col>
         <a-col :xs="12" :sm="12" :xl="5">
           <a-card :bordered="false" class="h-full">
-            <a-statistic title="额度余额" :value="twSummary?.remainTotal ?? '—'" :precision="2" />
+            <a-statistic title="额度余额" :value="twSummary?.remainTotal ?? '—'" :precision="smartPrecision(twSummary?.remainTotal)" />
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="twSummary?.limitTotal">上限合计 {{ fmt(twSummary.limitTotal) }}</template>
               <span v-else>上游未给出额度上限</span>
@@ -97,6 +97,7 @@
           :data-source="twExpiring"
           :columns="expiringColumns"
           row-key="key"
+          :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'account'">
@@ -240,7 +241,7 @@
         </template>
         <a-row :gutter="[16, 16]" class="mb-3">
           <a-col :xs="24" :sm="12" :lg="6">
-            <a-statistic title="今日消耗" :value="twToday?.cost ?? '—'" :precision="2" />
+            <a-statistic title="今日消耗" :value="twToday?.cost ?? '—'" :precision="smartPrecision(twToday?.cost)" />
             <div class="text-xs text-slate-500 mt-1">按相邻账号游标差值算出</div>
           </a-col>
           <a-col :xs="24" :sm="12" :lg="6">
@@ -292,7 +293,7 @@
               </span>
             </template>
             <template v-else-if="column.key === 'ms'">
-              <span class="text-xs text-slate-500">{{ record.ms != null ? record.ms + ' ms' : '—' }}</span>
+              <span class="text-xs text-slate-500 num">{{ record.ms != null ? record.ms + ' ms' : '—' }}</span>
             </template>
           </template>
         </a-table>
@@ -378,7 +379,7 @@
             <a-statistic
               title="剩余积分合计"
               :value="wbCreditsTotals.remain ?? '—'"
-              :precision="wbCreditsTotals.remain != null && !Number.isInteger(wbCreditsTotals.remain) ? 2 : undefined"
+              :precision="smartPrecision(wbCreditsTotals.remain)"
               value-style="color:var(--lab-primary)"
             />
             <div class="text-xs text-slate-500 mt-2">
@@ -391,7 +392,7 @@
             <a-statistic
               title="7 天内到期积分"
               :value="wbExpiring.amount"
-              :precision="wbExpiring.amount != null && !Number.isInteger(wbExpiring.amount) ? 2 : undefined"
+              :precision="smartPrecision(wbExpiring.amount)"
               :value-style="wbExpiring.amount > 0 ? 'color:var(--lab-warn)' : ''"
             />
             <div class="text-xs text-slate-500 mt-2">
@@ -571,14 +572,14 @@
             <a-statistic
               title="签到积分合计"
               :value="qdTotals?.addOn ?? '—'"
-              :precision="4"
+              :precision="smartPrecision(qdTotals?.addOn)"
             />
             <div class="text-xs text-slate-500 mt-2">签到/赠送，免费用户实际可用</div>
           </a-card>
         </a-col>
         <a-col :xs="12" :sm="12" :lg="8" :xl="4">
           <a-card :bordered="false" class="h-full">
-            <a-statistic title="套餐内额度合计" :value="qdTotals?.user ?? '—'" :precision="4" />
+            <a-statistic title="套餐内额度合计" :value="qdTotals?.user ?? '—'" :precision="smartPrecision(qdTotals?.user)" />
             <div class="text-xs text-slate-500 mt-2">订阅套餐内（Free 恒为 0）</div>
           </a-card>
         </a-col>
@@ -587,7 +588,7 @@
             <a-statistic
               title="即将过期积分"
               :value="qdCreditsSummary?.expiringAmount ?? '—'"
-              :precision="4"
+              :precision="smartPrecision(qdCreditsSummary?.expiringAmount)"
               :value-style="(qdCreditsSummary?.expiringAmount ?? 0) > 0 ? 'color:var(--lab-warn)' : ''"
             />
             <div class="text-xs text-slate-500 mt-2">
@@ -691,6 +692,7 @@
           :data-source="qdGrants"
           :columns="qdGrantColumns"
           row-key="grantId"
+          :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'account'">
@@ -917,7 +919,7 @@
             <a-statistic
               title="即将过期积分"
               :value="qwSummary?.expiringSoonPoints ?? '—'"
-              :precision="4"
+              :precision="smartPrecision(qwSummary?.expiringSoonPoints, 4)"
               :value-style="(qwSummary?.expiringSoonPoints ?? 0) > 0 ? 'color:var(--lab-warn)' : ''"
             />
             <div class="text-xs text-slate-500 mt-2">
@@ -931,7 +933,7 @@
         </a-col>
         <a-col :xs="12" :sm="12" :xl="5">
           <a-card :bordered="false" class="h-full">
-            <a-statistic title="积分余额" :value="qwSummary?.pointsTotal ?? '—'" :precision="2" />
+            <a-statistic title="积分余额" :value="qwSummary?.pointsTotal ?? '—'" :precision="smartPrecision(qwSummary?.pointsTotal)" />
             <div class="text-xs text-slate-500 mt-2">
               <!-- 与下方三个池子卡**同一个口径**（全账号合计），两处数字应当相等。
                    对不上时说明有账号余额没查到——那种情况池子卡会标出失败账号数 -->
@@ -973,6 +975,7 @@
           :data-source="qwExpiringRows"
           :columns="expiringColumns"
           row-key="key"
+          :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'account'">
@@ -1005,7 +1008,7 @@
       <a-row :gutter="[16, 16]">
         <a-col v-for="w in qwWallets" :key="w.id" :xs="12" :sm="12" :lg="6" :xl="6">
           <a-card :bordered="false" class="h-full">
-            <a-statistic :title="w.label" :value="w.balance ?? '—'" :precision="2">
+            <a-statistic :title="w.label" :value="w.balance ?? '—'" :precision="smartPrecision(w.balance)">
               <template #suffix><span class="text-sm text-slate-400">积分</span></template>
             </a-statistic>
             <div class="text-xs text-slate-500 mt-2">
@@ -1049,7 +1052,7 @@
 
         <a-col :xs="12" :sm="12" :lg="6" :xl="6">
           <a-card :bordered="false" class="h-full">
-            <a-statistic title="经本网关消耗" :value="qw?.today.total ?? '—'" :precision="4" />
+            <a-statistic title="经本网关消耗" :value="qw?.today.total ?? '—'" :precision="smartPrecision(qw?.today.total, 4)" />
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="qw">
                 <a-tag :color="(qw.today.total ?? 0) > 0 ? 'orange' : 'green'" class="mr-1">
@@ -1266,7 +1269,7 @@
               </a-tooltip>
             </template>
             <template v-else-if="column.key === 'ms'">
-              <span class="text-xs text-slate-500">{{ record.ms != null ? record.ms + ' ms' : '—' }}</span>
+              <span class="text-xs text-slate-500 num">{{ record.ms != null ? record.ms + ' ms' : '—' }}</span>
             </template>
           </template>
         </a-table>
@@ -1294,8 +1297,9 @@
           class="ml-2 px-1"
           @click="healthOpen = !healthOpen"
         >{{ healthOpen ? '收起明细' : `明细（${health.alerts.length}）` }}</a-button>
-        <a-button type="link" size="small" class="px-1" @click="openSchedModal">排程设置</a-button>
+        <a-button v-if="isAdmin" type="link" size="small" class="px-1" @click="openSchedModal">排程设置</a-button>
         <a-button
+          v-if="isAdmin"
           type="link"
           size="small"
           class="px-1"
@@ -1321,7 +1325,11 @@
     </a-alert>
 
     <!-- 保活排程编辑：PUT /keepalive/config（后端 configure 白名单校验 + 即时生效） -->
-    <a-modal v-model:open="schedOpen" title="保活排程设置" :confirm-loading="schedSaving" @ok="saveSched">
+    <a-modal v-model:open="schedOpen" title="保活排程设置" :confirm-loading="schedSaving" :ok-button-props="{ disabled: !!schedLoadErr || !!notifyLoadErr }" @ok="saveSched">
+      <a-alert v-if="schedLoadErr" type="error" show-icon class="mb-3" :message="schedLoadErr"
+        description="当前显示的是默认值，不是网关的真实配置。已禁用保存以免覆盖；请关闭弹窗重试。" />
+      <a-alert v-if="notifyLoadErr" type="error" show-icon class="mb-3" :message="notifyLoadErr"
+        description="推送配置读取失败，下方显示的是默认值。" />
       <div class="space-y-3">
         <div class="flex items-center justify-between">
           <span>每日自动保活</span>
@@ -1379,7 +1387,7 @@
             <a-input v-model:value="notifyForm.chat_id" size="small" placeholder="如 123456789" />
           </div>
           <a-space>
-            <a-button size="small" :loading="notifySaving" @click="saveNotify">保存推送配置</a-button>
+            <a-button size="small" :loading="notifySaving" :disabled="!!notifyLoadErr" @click="saveNotify">保存推送配置</a-button>
             <a-button size="small" :loading="notifyTesting" @click="onTestNotify">发送测试</a-button>
           </a-space>
         </div>
@@ -1421,7 +1429,7 @@
           <a-statistic
             title="即将过期积分"
             :value="dash?.summary.expiring_points ?? '—'"
-            :precision="2"
+            :precision="smartPrecision(dash?.summary.expiring_points)"
             :value-style="(dash?.summary.expiring_points ?? 0) > 0 ? 'color:var(--lab-warn)' : ''"
           />
           <div class="text-xs text-slate-500 mt-2">
@@ -1438,7 +1446,7 @@
 
       <a-col :xs="12" :sm="12" :xl="5">
         <a-card :bordered="false" class="h-full">
-          <a-statistic title="积分余额" :value="dash ? dash.summary.points_left : '—'" :precision="2" />
+          <a-statistic title="积分余额" :value="dash ? dash.summary.points_left : '—'" :precision="smartPrecision(dash?.summary.points_left)" />
           <div class="text-xs text-slate-500 mt-2">
             <template v-if="dash">
               <a-tag v-if="dash.summary.low_points" color="orange">
@@ -1480,9 +1488,10 @@
       <a-table
         size="small"
         :pagination="false"
-        :data-source="dashExpiringRows"
+        :data-source="dashExpiringShown"
         :columns="dashExpiringColumns"
         row-key="key"
+        :sticky="{ offsetHeader: 58 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'account'">
@@ -1503,6 +1512,11 @@
           </template>
         </template>
       </a-table>
+      <div v-if="dashExpiringRows.length > DASH_EXPIRING_PREVIEW" class="mt-2">
+        <a-button size="small" type="link" class="!px-0" @click="expiringExpanded = !expiringExpanded">
+          {{ expiringExpanded ? '收起' : `展开全部 ${dashExpiringRows.length} 行` }}
+        </a-button>
+      </div>
       <div class="text-xs text-slate-500 mt-2">
         这些积分包到期即作废（签到赠送、成长计划奖励按各自有效期，不累积）。
         已用完的包不计入——到期不构成损失。
@@ -1607,9 +1621,12 @@
       </a-row>
     </a-card>
 
-    <!-- 用量与账号状态明细 -->
+    <!-- 用量与账号状态明细。右栏「本地代理账号」只对桌面链路有意义
+         （DUMATE_SOURCE=auto 时才有 desktop 账号可列），默认 web 链路下
+         恒为空——空卡挂半宽纯属占地方，隐藏后今日用量占满整行；
+         有数据（切回桌面链路）时恢复两栏 -->
     <a-row :gutter="[16, 16]" class="mt-4">
-      <a-col :xs="24" :lg="12">
+      <a-col :xs="24" :lg="localAccounts.length ? 12 : 24">
         <a-card title="今日用量" :bordered="false">
           <!-- 与千问/TRAE 用同一个组件：同一组指标（含成功率、首字延迟、
                流式占比）。此前这里用 stats/summary，缺那三项，切通道时
@@ -1622,11 +1639,12 @@
         </a-card>
       </a-col>
 
-      <a-col :xs="24" :lg="12">
-        <a-card title="本地代理账号" :bordered="false">          <a-table
+      <a-col v-if="localAccounts.length" :xs="24" :lg="12">
+        <a-card title="本地代理账号" :bordered="false">
+          <a-table
             size="small"
             :pagination="false"
-            :data-source="accounts?.accounts ?? []"
+            :data-source="localAccounts"
             :columns="accountColumns"
             row-key="user_id"
           >
@@ -1667,10 +1685,12 @@ import TodayUsageCard from '@/components/TodayUsageCard.vue'
 import McpAccessCard from '@/components/McpAccessCard.vue'
 import ChannelBalanceCard from '@/components/ChannelBalanceCard.vue'
 import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy } from '@/stores/channel'
+import { isAdmin } from '@/stores/auth'
 import { qoderApi, type QoderDashboardAccount, type QoderCreditRow, type QoderGrant, type QoderGrantExpiryDay } from '@/api/qoder'
 import { qwenworkApi, type QwCredits, type QwDailyRow, type QwAccount, type QwCreditRecord, type QwAccountsSummary } from '@/api/qwenwork'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
 import { remainText, remainColor } from '@/utils/remain'
+import { smartPrecision } from '@/utils/statPrecision'
 import { traeworkApi } from '@/api/traework'
 import { workbuddyApi, type WorkBuddyDashAccount, type WorkBuddyCreditRow, type WorkBuddyRestriction } from '@/api/workbuddy'
 import { regionStore, regionParam, isIntlRegion } from '@/stores/region'
@@ -1690,7 +1710,7 @@ import type { SystemStatus } from '@/api/system'
 import type { PointsData, AccountsData } from '@/api/points'
 import type { StatsSummary, DailyRow } from '@/api/stats'
 import type { UsageOverview } from '@/api/usage'
-import { SERIES, INK, TOOLTIP_BASE, axisStyle, compactNum, exactNum, lineSeries } from '@/utils/chartTheme'
+import { SERIES, INK, TOOLTIP_BASE, axisStyle, countAxis, ensureChart, exactNum, lineSeries } from '@/utils/chartTheme'
 import { useAutoRefresh } from '@/stores/ui'
 
 interface DashAccount {
@@ -1741,6 +1761,9 @@ interface DashData {
 const status = ref<SystemStatus | null>(null)
 const points = ref<PointsData | null>(null)
 const accounts = ref<AccountsData | null>(null)
+// 桌面凭证账号（本地代理账号卡的数据源）。默认 web 链路下为空数组，
+// 卡片整体隐藏——空表 + 说明文字挂半宽是白占地方
+const localAccounts = computed(() => accounts.value?.accounts ?? [])
 const stats = ref<StatsSummary | null>(null)
 const daily = ref<DailyRow[]>([])
 const dash = ref<DashData | null>(null)
@@ -1865,7 +1888,7 @@ const wbTodos = computed(() => {
   if (wbExpiring.value.count > 0) {
     out.push({
       key: 'expiring',
-      label: `${wbExpiring.value.count} 个套餐包 7 天内到期（${wbExpiring.value.amount} 积分）`,
+      label: `${wbExpiring.value.count} 个套餐包 7 天内到期（${fmt(wbExpiring.value.amount)} 积分）`,
       to: '/points',
       urgent: true,
     })
@@ -2055,6 +2078,14 @@ const dashExpiringRows = computed(() => {
   return rows.map((r) => ({ ...r, key: `${r.accountId}-${r.date}` }))
 })
 
+// 收纳（实测：余额几乎全部临期时这张表有 30 行，把请求趋势/上游状态挤到
+// 一屏之外）。默认只露最先到期的 8 行，其余「展开全部」——数据不少给，
+// 只是别让次要信息占满首屏。
+const DASH_EXPIRING_PREVIEW = 8
+const expiringExpanded = ref(false)
+const dashExpiringShown = computed(() =>
+  expiringExpanded.value ? dashExpiringRows.value : dashExpiringRows.value.slice(0, DASH_EXPIRING_PREVIEW))
+
 // 上游的来源标识转中文。保留原标识在 title 里——排查时要知道它对应哪个
 // 接口字段，而界面上给中文是为了可读。
 const SOURCE_LABELS: Record<string, string> = {
@@ -2164,8 +2195,6 @@ const qwRecordColumns = [
 const fmt = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
 // 千问的积分单位很小（单次请求 0.0025 级别），两位小数会把它们全显示成 0.00。
 // 所以这个通道单独用四位小数——与 PointsView 的口径一致。
-const fmtQw = (n: number | null | undefined) =>
-  n == null ? '—' : n.toLocaleString('zh-CN', { maximumFractionDigits: 4 })
 const dateTimeText = (ts: number) =>
   new Date(ts).toLocaleString('zh-CN', { hour12: false })
 
@@ -2175,10 +2204,6 @@ const dateTimeText = (ts: number) =>
 // 无时间戳（旧数据）一律当陈旧，有时间戳则过 30 分钟算陈旧。
 const errFresh = (a: { lastError?: string; lastErrorAt?: number | null }) => lastErrorFresh(a)
 const errTimeText = (ts: number | null | undefined) => errorWhen(ts)
-const compact = (n: number) =>
-  n >= 1e9 ? (n / 1e9).toFixed(2) + 'B'
-    : n >= 1e6 ? (n / 1e6).toFixed(2) + 'M'
-    : n >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : String(n)
 
 const todayTokensText = computed(() =>
   stats.value ? compact(stats.value.today.total_tokens) : '—')
@@ -2274,6 +2299,7 @@ import {
   GridComponent, TooltipComponent, LegendComponent, DataZoomComponent,
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
+import { compact, fmtQw } from '@/utils/format'
 
 echarts.use([
   LineChart, GridComponent, TooltipComponent, LegendComponent,
@@ -2309,7 +2335,7 @@ function renderChart() {
   }
 
   if (reqChartEl.value) {
-    if (!reqChart) reqChart = echarts.init(reqChartEl.value)
+    reqChart = ensureChart(reqChart, reqChartEl.value!)
     reqChart.setOption({
       grid: baseGrid,
       tooltip: {
@@ -2320,10 +2346,7 @@ function renderChart() {
         },
       },
       xAxis: { ...xAxisCommon, axisLabel: { show: false } },
-      yAxis: {
-        type: 'value',
-        ...axisStyle({ formatter: (v: number) => compactNum(v) }),
-      },
+      yAxis: countAxis(),
       series: [
         lineSeries({
           name: '请求数',
@@ -2336,7 +2359,7 @@ function renderChart() {
   }
 
   if (tokChartEl.value) {
-    if (!tokChart) tokChart = echarts.init(tokChartEl.value)
+    tokChart = ensureChart(tokChart, tokChartEl.value!)
     tokChart.setOption({
       grid: { ...baseGrid, bottom: 22 },
       tooltip: {
@@ -2347,10 +2370,7 @@ function renderChart() {
         },
       },
       xAxis: { ...xAxisCommon, axisLabel: { color: INK.muted, fontSize: 11 } },
-      yAxis: {
-        type: 'value',
-        ...axisStyle({ formatter: (v: number) => compactNum(v) }),
-      },
+      yAxis: countAxis(),
       series: [
         lineSeries({
           name: 'Token',
@@ -2365,7 +2385,7 @@ function renderChart() {
 
 // 千问办公的数据单独拉：它走的是 /qwenwork/* 而不是搭子那套接口，
 // 两者混在一个 Promise.all 里会让任一通道故障拖垮整页。
-async function refreshQw() {
+async function refreshQw(seq = 0) {
   loading.value = true
   error.value = ''
   try {
@@ -2380,6 +2400,7 @@ async function refreshQw() {
       // 这样切通道时看到的是同一套指标，不用重新适应。
       client.get(`/usage/overview?days=14&channel=qwenwork`).catch(() => ({ data: null })),
     ])
+    if (seq && seq !== dashSeq) return // 旧通道的慢响应，作废
     qw.value = c.data
     qwDaily.value = d.data.rows
     qwAccounts.value = (a.data && a.data.accounts) || []
@@ -2400,7 +2421,7 @@ async function refreshQw() {
   }
 }
 
-async function refreshQd() {
+async function refreshQd(seq = 0) {
   loading.value = true
   error.value = ''
   try {
@@ -2417,6 +2438,7 @@ async function refreshQd() {
       // 今日用量：与其它通道同一数据源（按当前区域过滤）
       client.get(`/usage/overview?days=14&channel=qoder${r ? `&region=${r}` : ''}`).catch(() => ({ data: null })),
     ])
+    if (seq && seq !== dashSeq) return // 旧通道的慢响应，作废
     qdDashAccounts.value = (d.data.accounts || []) as QoderDashboardAccount[]
     qdSummary.value = d.data.summary || null
     if (c) {
@@ -2448,7 +2470,7 @@ async function refreshQd() {
 // TRAE Work 的数据分三路拉：额度（/traework/credits）、用量（/usage 按通道
 // 过滤）、通道元信息（system/status）。与千问分开是因为两者的账完全不同，
 // 混在一个 Promise.all 里会让任一通道故障拖垮整页。
-async function refreshTw() {
+async function refreshTw(seq = 0) {
   loading.value = true
   error.value = ''
   try {
@@ -2462,6 +2484,7 @@ async function refreshTw() {
       traeworkApi.dashboard(r).catch(() => ({ data: null })),
       traeworkApi.creditRecords(200, r).catch(() => ({ data: { rows: [], window: { cost: 0, requests: 0, exact: 0 } } })),
     ])
+    if (seq && seq !== dashSeq) return // 旧通道的慢响应，作废
     twRows.value = c.data.rows || []
     twSummary.value = c.data.summary || null
     twExpiring.value = c.data.expiring || []
@@ -2484,7 +2507,7 @@ async function refreshTw() {
 
 // WorkBuddy 仪表盘：指标卡（本地 dashboard + credits）+ 趋势 + 账号健康快照。
 // 签到仅国内版有；国际视图不显示签到统计
-async function refreshWb() {
+async function refreshWb(seq = 0) {
   loading.value = true
   error.value = ''
   try {
@@ -2494,6 +2517,7 @@ async function refreshWb() {
       client.get(`/usage/overview?days=14&channel=workbuddy${r ? `&region=${r}` : ''}`).catch(() => ({ data: null })),
       workbuddyApi.credits(r).catch(() => ({ data: { rows: [] } })),
     ])
+    if (seq && seq !== dashSeq) return // 旧通道的慢响应，作废
     wbDash.value = d.data
     usage.value = u.data
     wbCreditRows.value = c.data?.rows || []
@@ -2529,18 +2553,27 @@ const { message } = App.useApp()
 const schedOpen = ref(false)
 const schedSaving = ref(false)
 const kaRunning = ref(false)
+// 未持句柄的 setTimeout 会在卸载后写 ref——存 id 并在卸载时清
+let kaTimer: ReturnType<typeof setTimeout> | null = null
 const schedForm = reactive<KeepaliveConfig>({
   enabled: false, hour: 22, minute: 30, jitter_minutes: 30,
   warn_hours: 24, sem_cap: 3, per_account_delay_ms: 2000,
   balance_threshold: 0, checkin: true,
 })
+// 配置读取失败标记（与 UsersView 的热配置同口径）：读不到时表单是默认值，
+// 点保存会把真实排程/推送配置覆盖成默认——宁可禁用也不要静默破坏
+const schedLoadErr = ref('')
+const notifyLoadErr = ref('')
 
 async function openSchedModal() {
   schedOpen.value = true
+  schedLoadErr.value = ''
+  notifyLoadErr.value = ''
   try {
     Object.assign(schedForm, await fetchKeepaliveConfig())
-  } catch (e) {
-    // 拉不到配置就用当前表单默认值（保存时后端白名单校验兜底）
+  } catch (e: any) {
+    // 拉不到配置 → 表单停在默认值。不标错误的话保存会把真实排程覆盖成默认
+    schedLoadErr.value = e?.response?.data?.error || e?.message || '读取排程配置失败'
   }
   // 推送配置与排程同 modal 不同端点；失败静默（表单默认关，不会误推）
   try {
@@ -2549,7 +2582,9 @@ async function openSchedModal() {
     notifyForm.type = (n.type as NotifyType) || 'feishu'
     notifyForm.url = n.url || ''
     notifyForm.chat_id = n.chat_id || ''
-  } catch (e) { /* 保持默认 */ }
+  } catch (e: any) {
+    notifyLoadErr.value = e?.response?.data?.error || e?.message || '读取推送配置失败'
+  }
 }
 
 async function saveSched() {
@@ -2575,7 +2610,8 @@ async function onRunKeepalive() {
   } catch (e: any) {
     message.error(e?.response?.data?.error || e?.message || '触发失败')
   } finally {
-    setTimeout(() => { kaRunning.value = false }, 3000)
+    if (kaTimer) clearTimeout(kaTimer)
+    kaTimer = setTimeout(() => { kaRunning.value = false }, 3000)
   }
 }
 
@@ -2616,14 +2652,20 @@ async function onTestNotify() {
   }
 }
 
+// 竞态守卫：切换通道/区域时多个分支并发在途，慢的旧响应晚到会把
+// usage/loading 等共享 ref 覆盖成旧通道数据（图表画成别的通道的曲线）。
+// 每次 refresh 领号，各分支落库前比对。
+let dashSeq = 0
+
 async function refresh(force = false) {
   // 跨通道额度卡与当前通道无关（五个分支看同一张卡），页头刷新一并触发；
   // 不 await——它是独立的慢查询，不该拖住当前通道自己的首屏
   balanceCard.value?.load(force)
-  if (isTw.value) return refreshTw()
-  if (isQw.value) return refreshQw()
-  if (isQd.value) return refreshQd()
-  if (isWb.value) return refreshWb()
+  const seq = ++dashSeq
+  if (isTw.value) return refreshTw(seq)
+  if (isQw.value) return refreshQw(seq)
+  if (isQd.value) return refreshQd(seq)
+  if (isWb.value) return refreshWb(seq)
   loading.value = true
   error.value = ''
   try {
@@ -2643,6 +2685,7 @@ async function refresh(force = false) {
       // 健康横幅：端点失败静默降级为「不显示横幅」，不进 error 流
       fetchKeepaliveHealth().catch(() => null),
     ])
+    if (seq !== dashSeq) return // 旧通道的慢响应，作废
     status.value = s.data
     points.value = p.data
     accounts.value = a.data
@@ -2681,7 +2724,7 @@ function renderTwChart() {
     axisLine: { show: true, lineStyle: { color: INK.axis } },
     axisTick: { show: false },
   }
-  const yAxis = { type: 'value' as const, ...axisStyle({ formatter: (v: number) => compactNum(v) }) }
+  const yAxis = countAxis()
   const tip = (fmtRow: (r: any) => string) => ({
     ...TOOLTIP_BASE,
     trigger: 'axis' as const,
@@ -2689,7 +2732,7 @@ function renderTwChart() {
   })
 
   if (twReqChartEl.value) {
-    if (!twReqChart) twReqChart = echarts.init(twReqChartEl.value)
+    twReqChart = ensureChart(twReqChart, twReqChartEl.value!)
     twReqChart.setOption({
       grid: { left: 56, right: 16, top: 8, bottom: 4 },
       tooltip: tip((r) => `${r.day}<br/>请求 <b>${exactNum(r.requests)}</b>${r.failed ? `<br/>失败 ${exactNum(r.failed)}` : ''}`),
@@ -2699,7 +2742,7 @@ function renderTwChart() {
     })
   }
   if (twTokChartEl.value) {
-    if (!twTokChart) twTokChart = echarts.init(twTokChartEl.value)
+    twTokChart = ensureChart(twTokChart, twTokChartEl.value!)
     twTokChart.setOption({
       grid: { left: 56, right: 16, top: 8, bottom: 22 },
       tooltip: tip((r) => `${r.day}<br/>Token <b>${exactNum(r.total_tokens)}</b>`),
@@ -2730,7 +2773,7 @@ function renderQdChart() {
     axisLine: { show: true, lineStyle: { color: INK.axis } },
     axisTick: { show: false },
   }
-  const yAxis = { type: 'value' as const, ...axisStyle({ formatter: (v: number) => compactNum(v) }) }
+  const yAxis = countAxis()
   const tip = (fmtRow: (r: any) => string) => ({
     ...TOOLTIP_BASE,
     trigger: 'axis' as const,
@@ -2738,7 +2781,7 @@ function renderQdChart() {
   })
 
   if (qdReqChartEl.value) {
-    if (!qdReqChart) qdReqChart = echarts.init(qdReqChartEl.value)
+    qdReqChart = ensureChart(qdReqChart, qdReqChartEl.value!)
     qdReqChart.setOption({
       grid: { left: 56, right: 16, top: 8, bottom: 4 },
       tooltip: tip((r) => `${r.day}<br/>请求 <b>${exactNum(r.requests)}</b>${r.failed ? `<br/>失败 ${exactNum(r.failed)}` : ''}`),
@@ -2748,7 +2791,7 @@ function renderQdChart() {
     })
   }
   if (qdTokChartEl.value) {
-    if (!qdTokChart) qdTokChart = echarts.init(qdTokChartEl.value)
+    qdTokChart = ensureChart(qdTokChart, qdTokChartEl.value!)
     qdTokChart.setOption({
       grid: { left: 56, right: 16, top: 8, bottom: 22 },
       tooltip: tip((r) => `${r.day}<br/>Token <b>${exactNum(r.total_tokens)}</b>`),
@@ -2778,7 +2821,7 @@ function renderWbChart() {
     axisLine: { show: true, lineStyle: { color: INK.axis } },
     axisTick: { show: false },
   }
-  const yAxis = { type: 'value' as const, ...axisStyle({ formatter: (v: number) => compactNum(v) }) }
+  const yAxis = countAxis()
   const tip = (fmtRow: (r: any) => string) => ({
     ...TOOLTIP_BASE,
     trigger: 'axis' as const,
@@ -2786,7 +2829,7 @@ function renderWbChart() {
   })
 
   if (wbReqChartEl.value) {
-    if (!wbReqChart) wbReqChart = echarts.init(wbReqChartEl.value)
+    wbReqChart = ensureChart(wbReqChart, wbReqChartEl.value!)
     wbReqChart.setOption({
       grid: { left: 56, right: 16, top: 8, bottom: 4 },
       tooltip: tip((r) => `${r.day}<br/>请求 <b>${exactNum(r.requests)}</b>${r.failed ? `<br/>失败 ${exactNum(r.failed)}` : ''}`),
@@ -2796,7 +2839,7 @@ function renderWbChart() {
     })
   }
   if (wbTokChartEl.value) {
-    if (!wbTokChart) wbTokChart = echarts.init(wbTokChartEl.value)
+    wbTokChart = ensureChart(wbTokChart, wbTokChartEl.value!)
     wbTokChart.setOption({
       grid: { left: 56, right: 16, top: 8, bottom: 22 },
       tooltip: tip((r) => `${r.day}<br/>Token <b>${exactNum(r.total_tokens)}</b>`),
@@ -2815,7 +2858,7 @@ let qwTokChart: echarts.ECharts | null = null
 function renderQwTokenChart() {
   const rows = usage.value?.daily || []
   if (!qwTokChartEl.value || !rows.length) return
-  if (!qwTokChart) qwTokChart = echarts.init(qwTokChartEl.value)
+  qwTokChart = ensureChart(qwTokChart, qwTokChartEl.value!)
   qwTokChart.setOption({
     grid: { left: 56, right: 16, top: 12, bottom: 22 },
     tooltip: {
@@ -2827,7 +2870,7 @@ function renderQwTokenChart() {
       },
     },
     xAxis: { type: 'category', data: rows.map((r) => r.day.slice(5)), ...axisStyle({ showGrid: false }) },
-    yAxis: { type: 'value', ...axisStyle({ formatter: (v: number) => compactNum(v) }) },
+    yAxis: countAxis(),
     series: [lineSeries({ name: 'Token', data: rows.map((r) => r.total_tokens), color: SERIES[1], area: true })],
   })
 }
@@ -2840,7 +2883,7 @@ let qwChart: echarts.ECharts | null = null
 function renderQwChart() {
   const rows = qwDaily.value
   if (!qwChartEl.value || !rows.length) return
-  if (!qwChart) qwChart = echarts.init(qwChartEl.value)
+  qwChart = ensureChart(qwChart, qwChartEl.value!)
   const days = rows.map((r) => r.day.slice(5))
   qwChart.setOption({
     grid: { left: 56, right: 16, top: 12, bottom: 24 },
@@ -2876,6 +2919,9 @@ function onResize() {
   qwTokChart?.resize()
   qdReqChart?.resize()
   qdTokChart?.resize()
+  // WorkBuddy 两张图同一批：漏了就在窗口变化后停旧尺寸
+  wbReqChart?.resize()
+  wbTokChart?.resize()
 }
 
 // 主题切换（夜间模式）重绘：ECharts 画在 canvas 上，读不到 CSS 变量，
@@ -2914,6 +2960,7 @@ vueWatch(() => regionStore.current, () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
+  if (kaTimer) { clearTimeout(kaTimer); kaTimer = null }
   window.removeEventListener('lab:theme', onThemePaint)
   if (wbTick) { clearInterval(wbTick); wbTick = null }
   reqChart?.dispose()
@@ -2924,12 +2971,17 @@ onBeforeUnmount(() => {
   qwTokChart?.dispose()
   qdReqChart?.dispose()
   qdTokChart?.dispose()
+  // WorkBuddy 两张图同一批：漏了 = 每次访问 WB 仪表盘泄漏两个 canvas 实例
+  wbReqChart?.dispose()
+  wbTokChart?.dispose()
   reqChart = null
   tokChart = null
   qwChart = null
   twReqChart = null
   twTokChart = null
   qwTokChart = null
+  wbReqChart = null
+  wbTokChart = null
 })
 </script>
 

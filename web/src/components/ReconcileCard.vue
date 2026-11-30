@@ -1,5 +1,6 @@
 <template>
-  <a-card :bordered="false" title="计费对账（每模型实扣）" class="mt-4">
+  <!-- 间距由宿主 .page 的 gap 统管：根元素上的 mt-4 会被 .page > * 清零，别再往回加 -->
+  <a-card :bordered="false" title="计费对账（每模型实扣）">
     <template #extra>
       <a-space>
         <a-select v-model:value="days" size="small" style="width: 110px" :options="dayOptions" @change="load" />
@@ -29,8 +30,8 @@
             </template>
             <template v-else-if="column.key === 'rate'">
               <span v-if="record.rate_median != null" class="num">
-                {{ record.rate_median }}
-                <span class="text-xs text-slate-400">（{{ record.rate_min }} ~ {{ record.rate_max }}，{{ record.rate_samples }} 样本）</span>
+                {{ fmtRate(record.rate_median) }}
+                <span class="text-xs text-slate-400">（{{ fmtRate(record.rate_min) }} ~ {{ fmtRate(record.rate_max) }}，{{ record.rate_samples }} 样本）</span>
               </span>
               <span v-else class="text-slate-300 text-xs">—</span>
             </template>
@@ -51,6 +52,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import client from '@/api/client'
+import { channelStore } from '@/stores/channel'
 
 // 对账判据全在后端（GET /billing/reconcile，纯账本聚合零上游调用）；
 // 前端只做天数切换与表格展示。qoder 行的 billed_rate 分布是核心信号——
@@ -85,7 +87,10 @@ interface ReconcileData {
 const data = ref<ReconcileData | null>(null)
 const loading = ref(false)
 const error = ref('')
-const tab = ref('qoder')
+// 默认 tab 跟随当前通道：积分明细页是按通道进入的（TRAE 页看到 qoder 的
+// 账本排第一张 tab 是截图核对过的错位——各通道的账只该先看自己的）。
+// 对照账本目前只有 qoder/traework 两家，其余通道维持 qoder 兜底
+const tab = ref(channelStore.current === 'traework' ? 'traework' : 'qoder')
 const days = ref(7)
 const dayOptions = [
   { label: '最近 1 天', value: 1 },
@@ -110,6 +115,10 @@ function columnsFor(ch: ReconcileChannel) {
 
 const fmtNum = (n: number | null | undefined) =>
   n == null ? '—' : n >= 1000 ? n.toLocaleString('zh-CN', { maximumFractionDigits: 1 }) : String(n)
+
+// 倍率中位数是除法产物，两位小数千分位（与 fmtNum 的大数口径互补）
+const fmtRate = (n: number | null | undefined) =>
+  n == null ? '—' : n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
 
 async function load() {
   loading.value = true

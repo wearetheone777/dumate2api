@@ -1,6 +1,12 @@
 /** @type {import('tailwindcss').Config} */
 export default {
   content: ['./index.html', './src/**/*.{vue,js,ts,jsx,tsx}'],
+  // dark: 变体必须跟应用内主题开关走：theme.ts 切主题写的是 html.dark 类
+  // （"class 而非 data 属性：style.css 里用 html.dark 前缀覆盖"）。不配这项
+  // Tailwind 默认按 prefers-color-scheme 媒体查询解析——应用选了浅色而系统
+  // 是深色时，dark:bg-* 会渲染出浅色页面上的深色块（SessionBrowser /
+  // McpAccessCard 的预览块就踩过这个错配）。
+  darkMode: 'class',
   theme: {
     extend: {
       // 浅色控制台。slate 槽位恢复 Tailwind 原生语义（数字越大越深）：

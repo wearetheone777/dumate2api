@@ -22,7 +22,7 @@
       </template>
       <template #extra>
         <!-- 区域切换在顶栏（国内版/国际版）：本页只显示当前区域的模型表 -->
-        <a-button size="small" class="ghost-btn mr-2" :loading="twBillingChecking" @click="runTwBillingCheck">
+        <a-button v-if="!readonly" size="small" class="ghost-btn mr-2" :loading="twBillingChecking" @click="runTwBillingCheck">
           计费自检
         </a-button>
         <!-- 排查「为什么某个名字调不通」时才看上游全量（subagent / 占位条目）；
@@ -143,7 +143,11 @@
     <!-- TRAE 的额度：与千问的三个池子不同，这里是每个账号独立的一份 credits，
          签到领取。放在模型页是因为「这个模型花什么」和「还剩多少」是同一问题的两面 -->
     <a-card v-if="isTw" title="TRAE Work 额度" :bordered="false">
-      <a-empty v-if="!twRows.length" description="还没有 TRAE Work 账号" />
+      <a-empty v-if="!twRows.length && !twCreditsError" description="还没有 TRAE Work 账号" />
+      <a-alert v-else-if="!twRows.length" type="error" show-icon class="mb-3">
+        <template #message>额度查询失败：{{ twCreditsError }}</template>
+        <template #description>上方模型表来自通道状态（账号文件仍在），是查询失败不是没有账号——点「刷新」重试。</template>
+      </a-alert>
       <template v-else>
         <a-row :gutter="[16, 16]">
           <a-col :xs="24" :sm="12" :lg="12">
@@ -152,7 +156,9 @@
                 <span class="qw-pool-label">剩余额度合计</span>
               </div>
               <div class="qw-pool-value num">
-                {{ twTotals.remain == null ? '—' : twTotals.remain.toLocaleString('zh-CN') }}
+                <!-- 浮点累加可能出 5392.629999999999（PointsView 同款问题）：
+                     非整数时按 2 位小数 -->
+                {{ twTotals.remain == null ? '—' : (Number.isInteger(twTotals.remain) ? twTotals.remain.toLocaleString('zh-CN') : twTotals.remain.toFixed(2)) }}
                 <span v-if="twTotals.limit" class="qw-pool-cap">/ {{ twTotals.limit.toLocaleString('zh-CN') }}</span>
               </div>
               <div class="qw-pool-sub">
@@ -185,11 +191,11 @@
       </template>
       <template #extra>
         <a-tooltip title="只测免费模型 minimax3.1flash，不消耗积分">
-          <a-button size="small" class="ghost-btn mr-2" :loading="qwTesting" @click="testQwModels()">
+          <a-button v-if="!readonly" size="small" class="ghost-btn mr-2" :loading="qwTesting" @click="testQwModels()">
             {{ qwTesting ? '测试中…' : '测免费模型' }}
           </a-button>
         </a-tooltip>
-        <a-button size="small" class="ghost-btn mr-2" :loading="qwBillingChecking" @click="runQwBillingCheck">
+        <a-button v-if="!readonly" size="small" class="ghost-btn mr-2" :loading="qwBillingChecking" @click="runQwBillingCheck">
           计费自检
         </a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
@@ -291,6 +297,7 @@
           :columns="modelColumns"
           row-key="id"
           class="mt-3"
+          :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'enabled'">
@@ -301,7 +308,7 @@
                   :disabled="qwTesting"
                   @change="(v: boolean) => toggleQwModel(record.id, !v)"
                 />
-                <span :class="record.disabled ? 'text-slate-500' : 'text-green-400'">
+                <span :class="record.disabled ? 'text-slate-500' : 'text-green-700'">
                   {{ record.disabled ? '已关' : '启用' }}
                 </span>
               </label>
@@ -461,11 +468,11 @@
       </template>
       <template #extra>
         <!-- 区域切换在顶栏（国内版/国际版）：本页只显示当前区域的模型表 -->
-        <a-button size="small" class="ghost-btn mr-2" :loading="billingChecking" @click="runBillingCheck">计费自检</a-button>
+        <a-button v-if="!readonly" size="small" class="ghost-btn mr-2" :loading="billingChecking" @click="runBillingCheck">计费自检</a-button>
         <!-- 输出上限探测（P2-20）：模型表声称的上限普遍虚高（实测 16 个模型
              8 个被静默钳制，最狠声称 1M 实际 32K）。这是**显式运维动作**，
              一次要跑 4 档长输出——不在页面加载时自动跑。 -->
-        <a-button size="small" class="ghost-btn mr-2" :loading="probeRunning" @click="runOutputProbe">输出上限探测</a-button>
+        <a-button v-if="!readonly" size="small" class="ghost-btn mr-2" :loading="probeRunning" @click="runOutputProbe">输出上限探测</a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="loadQd(true)">刷新</a-button>
       </template>
 
@@ -588,7 +595,11 @@
     <!-- Qoder 的额度：userQuota（订阅内）与 addOnQuota（签到/赠送）**分开显示**，
          不能相加——Free 套餐的 userQuota 恒为 0，免费用户实际能用的就是 addOnQuota -->
     <a-card v-if="isQd" title="Qoder 额度" :bordered="false">
-      <a-empty v-if="!qdCredits.length" description="还没有 Qoder 账号" />
+      <a-empty v-if="!qdCredits.length && !qdCreditsError" description="还没有 Qoder 账号" />
+      <a-alert v-else-if="!qdCredits.length" type="error" show-icon class="mb-3">
+        <template #message>额度查询失败：{{ qdCreditsError }}</template>
+        <template #description>是查询失败不是没有账号——点「刷新」重试。</template>
+      </a-alert>
       <template v-else>
         <a-row :gutter="[16, 16]">
           <a-col :xs="24" :sm="12" :lg="12">
@@ -649,7 +660,8 @@
 
       <a-empty v-if="!wbModels.length && !loading" :description="wbError || '未取到模型列表'" />
       <a-table v-else size="small" :data-source="wbModels" :columns="wbColumns" row-key="id"
-        :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }">
+        :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }"
+        :sticky="{ offsetHeader: 58 }">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
             <span>{{ record.name }}</span>
@@ -695,7 +707,11 @@
 
     <!-- WorkBuddy 额度：billing 域的套餐包（签到仅国内版） -->
     <a-card v-if="isWb" title="WorkBuddy 额度" :bordered="false">
-      <a-empty v-if="!wbCredits.length" description="还没有 WorkBuddy 账号" />
+      <a-empty v-if="!wbCredits.length && !wbCreditsError" description="还没有 WorkBuddy 账号" />
+      <a-alert v-else-if="!wbCredits.length" type="error" show-icon class="mb-3">
+        <template #message>额度查询失败：{{ wbCreditsError }}</template>
+        <template #description>是查询失败不是没有账号——点「刷新」重试。</template>
+      </a-alert>
       <template v-else>
         <a-row :gutter="[16, 16]">
           <a-col :xs="24" :sm="12" :lg="12">
@@ -775,7 +791,7 @@
         <a-tag class="ml-2" color="blue">只读</a-tag>
       </template>
       <template #extra>
-        <a-button size="small" class="ghost-btn mr-2" :loading="dmBillingChecking" @click="runDmBillingCheck">
+        <a-button v-if="!readonly" size="small" class="ghost-btn mr-2" :loading="dmBillingChecking" @click="runDmBillingCheck">
           计费自检
         </a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
@@ -907,7 +923,7 @@
       </template>
     </a-card>
 
-    <a-card :bordered="false">
+    <a-card v-if="!readonly" :bordered="false">
       <div class="card-head-row">
         <div>
           <span class="section-title">模型映射</span>
@@ -1094,6 +1110,8 @@
         :data-source="gatewayList"
         :columns="gatewayColumns"
         row-key="id"
+        :sticky="{ offsetHeader: 58 }"
+        :locale="{ emptyText: gatewayError || '网关列表为空（上游未返回任何模型条目）' }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'owned'">
@@ -1120,7 +1138,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
-import { message } from 'ant-design-vue'
+import { App } from 'ant-design-vue'
+
+const { message } = App.useApp()
 import client from '@/api/client'
 import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy } from '@/stores/channel'
 import { regionStore, regionParam, isIntlRegion } from '@/stores/region'
@@ -1135,6 +1155,12 @@ import type { SystemStatus } from '@/api/system'
 import type { PointsData } from '@/api/points'
 import { modelInfoApi, type ModelInfoRow } from '@/api/modelinfo'
 import ModelInfoTable from '@/components/ModelInfoTable.vue'
+import { isAdmin } from '@/stores/auth'
+import { fmtTimeShort } from '@/utils/format'
+
+// viewer 只读：计费自检 / 输出上限探测 / 测免费模型都是 POST 且真实消耗积分，
+// 映射编辑整个是运维配置——对 viewer 一律不给入口（服务端本就 403）
+const readonly = computed(() => !isAdmin.value)
 
 interface Row {
   name: string
@@ -1173,6 +1199,10 @@ const isWb = computed(() => isWorkBuddy())
 const wbModels = ref<Array<any>>([])
 const wbError = ref('')
 const wbCredits = ref<Array<{ id: number; total: number | null; checkedIn: boolean | null }>>([])
+// 额度查询失败 ≠ 没有账号：catch 吞成空数组会把「查询失败」显示成
+// 「还没有账号」（2026-11-29 截图实锤：上方可用账号 2、下方额度卡空态）。
+// 错误态单独记，空态三岔显示。
+const wbCreditsError = ref('')
 const wbStatus = ref<{ accounts: number } | null>(null)
 const wbFreeCount = computed(() => wbModels.value.filter((m) => m.free).length)
 const wbTotals = computed(() => {
@@ -1195,19 +1225,23 @@ const wbColumns = [
   { title: '多模态', key: 'multimodal', width: '8%' },
 ]
 
+let modelsSeq = 0
 async function loadWb(force = false) {
+  const seq = ++modelsSeq
   const r = regionParam() as 'cn' | 'intl' | undefined
   try {
     const [m, c, s] = await Promise.all([
       workbuddyApi.models({ refresh: force, region: r }).catch((e: any) => ({
         data: { models: [], total: 0, error: e?.message || '取模型列表失败', fetchedAt: 0, rateNote: '' },
       })),
-      workbuddyApi.credits(r).catch(() => ({ data: { count: 0, rows: [] } })),
+      workbuddyApi.credits(r).catch((e: any) => ({ data: { count: 0, rows: [], error: e?.response?.data?.error || e?.message || '查询失败' } })),
       workbuddyApi.status(r).catch(() => ({ data: { ready: false, accounts: 0, rows: [] } })),
     ])
+    if (seq !== modelsSeq) return // 旧区域的慢响应，作废
     wbModels.value = m.data.models || []
     wbError.value = m.data.error || ''
     wbCredits.value = c.data.rows || []
+    wbCreditsError.value = (c.data as any).error || ''
     wbStatus.value = s.data as any
   } catch (e: any) {
     wbModels.value = []
@@ -1222,6 +1256,7 @@ const qdError = ref('')
 // 模型表、计费自检、额度全部按当前区域走
 const qdRegion = computed<'cn' | 'global'>(() => (regionStore.current === 'intl' ? 'global' : 'cn'))
 const qdCredits = ref<QoderCreditRow[]>([])
+const qdCreditsError = ref('')
 // 计费自检：对最低倍率模型发探针，比对实测倍率与标称（上游改路由的可见性）
 const billingChecking = ref(false)
 const billingResult = ref<Awaited<ReturnType<typeof qoderApi.billingCheck>>['data'] | null>(null)
@@ -1348,6 +1383,7 @@ const qdTotals = computed(() => {
 })
 
 async function loadQd(force = false) {
+  const seq = ++modelsSeq
   try {
     // 三份并行：/qoder/models（倍率 + 上下文，顶部计数用）、
     // /models/info?channel=qoder（统一形状，表格与倍率排序用）、额度。
@@ -1356,12 +1392,14 @@ async function loadQd(force = false) {
       qoderApi.models({ refresh: force, region: qdRegion.value }),
       modelInfoApi.list({ channel: 'qoder', refresh: force, region: qdRegion.value })
         .catch(() => ({ data: { rows: [] as ModelInfoRow[], error: '' } })),
-      qoderApi.credits(regionStore.current).catch(() => ({ data: { rows: [] as QoderCreditRow[] } })),
+      qoderApi.credits(regionStore.current).catch((e: any) => ({ data: { rows: [] as QoderCreditRow[], error: e?.response?.data?.error || e?.message || '查询失败' } })),
     ])
+    if (seq !== modelsSeq) return // 旧区域的慢响应，作废
     qdModels.value = (m.data.models || []).slice().sort((a, b) => (a.rate ?? 99) - (b.rate ?? 99))
     qdError.value = m.data.error || ''
     qdInfoRows.value = info.data.rows || []
     qdCredits.value = (c.data.rows || []) as QoderCreditRow[]
+    qdCreditsError.value = (c.data as any).error || ''
     // 已探测的输出上限结论（本地落盘，不打上游）。**不阻塞主表**：
     // 读不到就不显示那行小字，不影响模型表本身
     loadProbes().catch(() => { /* 同上 */ })
@@ -1413,6 +1451,7 @@ function dumateTarget(id: string) {
 // channels.traework——/traework/status 给的是账号数组，没有聚合后的这些字段
 const twStatus = computed(() => channelStore.infos['traework'] || null)
 const twRows = ref<TraeworkCreditRow[]>([])
+const twCreditsError = ref('')
 const twUsage = ref<Array<{ model: string; ts: number }>>([])
 
 // 计费自检：对最便宜的对话模型发探针（消耗真实积分，故挑最低倍率档），
@@ -1649,6 +1688,7 @@ const saving = ref(false)
 const probing = ref(false)
 const loading = ref(false)
 const loadingGateway = ref(false)
+const gatewayError = ref('')
 const probeMap = ref<Record<string, ProbeResult>>({})
 const gatewayList = ref<Array<{ id: string; owned_by: string }>>([])
 // 「网关实际返回」用的 key（网关按 key 通道过滤模型，列表是这把 key 的视角）
@@ -1688,10 +1728,7 @@ const capsColumns = [
   { title: '学习时间', key: 'learned_at', width: 160 },
 ]
 
-function fmtTime(ts: number | null) {
-  if (ts == null) return '—'
-  return new Date(ts).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
-}
+const fmtTime = fmtTimeShort
 
 async function loadCaps() {
   capsLoading.value = true
@@ -1795,21 +1832,24 @@ const twReasoningModels = computed(() => twModels.value.filter((m: any) => m.rea
 const twMaxModels = computed(() => twModels.value.filter((m: any) => m.maxMode))
 
 async function loadTwModels(force = false) {
+  const seq = ++modelsSeq
   const [m, credits, usage, info, links] = await Promise.all([
     traeworkApi.models({ refresh: force, region: twRegion.value })
       .catch((e: any) => ({ data: { models: [], total: 0, error: e?.message || '取模型列表失败', fetchedAt: 0, rateNote: '' } })),
-    traeworkApi.credits().catch(() => ({ data: { count: 0, rows: [] } })),
+    traeworkApi.credits().catch((e: any) => ({ data: { count: 0, rows: [], error: e?.response?.data?.error || e?.message || '查询失败' } })),
     client.get('/reqlogs?days=7&status=all&channel=traework&limit=200&offset=0')
       .catch(() => ({ data: { rows: [] } })),
     modelInfoApi.list({ channel: 'traework', refresh: force, all: twShowAll.value, region: twRegion.value })
       .catch(() => ({ data: { rows: [], error: '' } })),
     traeworkApi.links().catch(() => ({ data: null as TraeworkLinks | null })),
   ])
+  if (seq !== modelsSeq) return // 旧区域的慢响应，作废
   twModels.value = m.data.models || []
   twFetchedAt.value = m.data.fetchedAt || 0
   twError.value = m.data.error || ''
   twRateNote.value = m.data.rateNote || ''
   twRows.value = credits.data.rows || []
+  twCreditsError.value = (credits.data as any).error || ''
   twUsage.value = (usage.data.rows || []) as any
   twInfoRows.value = info.data.rows || []
   twInfoMeta.value = {
@@ -1906,6 +1946,12 @@ async function loadGateway() {
     // 网关按 key 的通道绑定过滤模型（2026-11-01 起）：列表是这把 key 的
     // 视角，不是全量——不标出来会被读成「模型丢了」
     gatewayViaKey.value = data.via_key || ''
+    gatewayError.value = ''
+  } catch (e: any) {
+    // 原实现无 catch：失败变成游离 rejection。列表是 API Key 页的信息卡，
+    // 失败原因写进表格空态，不打断页面其余部分
+    gatewayError.value = e?.response?.data?.error || '读取网关列表失败——点「刷新」重试'
+    gatewayList.value = []
   } finally {
     loadingGateway.value = false
   }

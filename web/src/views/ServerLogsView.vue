@@ -22,10 +22,17 @@
         <a-select v-model:value="channel" size="small" style="width: 130px" :options="channelOptions" />
         <a-select v-model:value="level" size="small" style="width: 110px" :options="levelOptions" />
         <a-input v-model:value="keyword" size="small" allow-clear placeholder="关键字" style="width: 200px" />
-        <a-switch v-model:checked="follow" size="small" checked-children="跟随" un-checked-children="暂停" />
+        <!-- 小尺寸 a-switch 不渲染 checked-children 文字（CLAUDE.md 纪律），
+             跟随/暂停两个态外观一样，必须把状态写在外部标签上 -->
+        <label class="flex items-center gap-1.5 cursor-pointer" title="开启：新日志到达自动滚动到底部；关闭：暂停滚动，方便翻历史">
+          <span class="text-xs whitespace-nowrap" :class="follow ? 'text-cyan-600 dark:text-cyan-400' : 'text-slate-500'">
+            {{ follow ? '跟随中' : '已暂停' }}
+          </span>
+          <a-switch v-model:checked="follow" size="small" />
+        </label>
         <a-tag :color="connected ? 'green' : 'default'">{{ connected ? 'SSE 已连接' : 'SSE 未连接' }}</a-tag>
         <span class="text-xs text-slate-400">
-          共 {{ total }} 行<template v-if="channel === ''">（chat {{ byChannel.chat || 0 }} / task {{ byChannel.task || 0 }} / sys {{ byChannel.sys || 0 }}）</template>/ 每频道容量 {{ capacity }}
+          共 {{ visibleRows.length }} 行<template v-if="channel === ''">（chat {{ byChannel.chat || 0 }} / task {{ byChannel.task || 0 }} / sys {{ byChannel.sys || 0 }}）</template>/ 每频道容量 {{ capacity }}
         </span>
         <span class="flex-1" />
         <a-select v-model:value="exportDays" size="small" style="width: 110px" :options="exportDayOptions" />
@@ -36,7 +43,12 @@
         size="small"
         :loading="loading"
         :columns="columns"
-        :data-source="rows"
+        :data-source="visibleRows"
+        :locale="{
+          emptyText: channel !== '' || level !== '' || keyword !== ''
+            ? '没有匹配的行——放宽频道 / 级别 / 关键字筛选，或等新日志到达'
+            : '缓冲区还没有日志（管理端刚启动或刚清过缓冲）',
+        }"
         row-key="seq"
         :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }"
         :scroll="{ y: 520 }"
@@ -54,7 +66,7 @@
             <a-tag :color="chColor(record.ch)">{{ record.ch }}</a-tag>
           </template>
           <template v-else-if="column.key === 'text'">
-            <code class="log-line">{{ record.text }}</code>
+            <code class="log-line">{{ stripTs(record.text) }}</code>
           </template>
         </template>
       </a-table>
@@ -63,15 +75,15 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { App } from 'ant-design-vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { logsApi } from '@/api/traeruntime'
 import type { ServerLogRow, ServerLogChannel } from '@/api/traeruntime'
+import { fmtTime } from '@/utils/format'
 
 const { message } = App.useApp()
 const rows = ref<ServerLogRow[]>([])
-const total = ref(0)
 const byChannel = ref<Record<string, number>>({})
 const capacity = ref(0)
 const loading = ref(false)
@@ -82,6 +94,9 @@ const follow = ref(true)
 const connected = ref(false)
 const exportDays = ref(7)
 let source: EventSource | null = null
+let retryTimer: ReturnType<typeof setTimeout> | null = null
+let retryDelay = 2000
+let kwTimer: ReturnType<typeof setTimeout> | null = null
 
 const channelOptions = [
   { label: '全部频道', value: '' },
@@ -103,20 +118,31 @@ const columns = [
   { title: '内容', key: 'text' },
 ]
 
-const fmtTime = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: false })
 const chColor = (ch: ServerLogChannel) => (ch === 'chat' ? 'blue' : ch === 'task' ? 'purple' : 'default')
+
+// 后端 logbuffer 存的是原始 console 行（带 `[ISO时间戳]` 前缀——归档与频道
+// 判定都需要原文），但左侧「时间」列已经显示过时刻了，内容列再带一份是
+// 纯重复（2026-11-29 截图核对）。展示层剥掉；剥完为空的行（console.log('')
+// 的排版空行）直接过滤，不占表格行。
+const TS_PREFIX = /^\[\d{4}-\d{2}-\d{2}T[^\]]+\]\s*/
+const stripTs = (t: string) => String(t || '').replace(TS_PREFIX, '').trim()
+const visibleRows = computed(() => rows.value.filter((r) => stripTs(r.text) !== ''))
 
 // 导出按天数取，频道筛选只作用于当前视图（ZIP 是原始归档，不再二次过滤）
 function doExport() {
   window.open(logsApi.exportUrl(exportDays.value))
 }
 
+// 竞态守卫：筛选/通道/关键字防抖并发触发，慢响应晚到会覆盖新结果
+let logSeq = 0
+
 async function load() {
+  const seq = ++logSeq
   loading.value = true
   try {
     const { data } = await logsApi.list({ level: level.value, keyword: keyword.value, channel: channel.value, limit: 500 })
+    if (seq !== logSeq) return // 旧筛选的慢响应，作废
     rows.value = data.rows
-    total.value = data.total
     byChannel.value = data.byChannel || {}
     capacity.value = data.capacity
   } catch (e: any) {
@@ -127,19 +153,29 @@ async function load() {
 }
 
 function connect() {
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null }
   source?.close()
   source = null
   connected.value = false
   if (!follow.value) return
   try {
     source = new EventSource(logsApi.streamUrl(level.value, keyword.value, channel.value))
-    source.onopen = () => { connected.value = true }
-    source.onerror = () => { connected.value = false }
+    source.onopen = () => { connected.value = true; retryDelay = 2000 }
+    source.onerror = () => {
+      connected.value = false
+      // 瞬断（服务重启/网络抖动）浏览器原生会自动重连，不抢它的活；
+      // 只有 readyState 到 CLOSED 的致命失败（会话过期/端点变更——原生
+      // 遇 4xx 停止重试）才自己退避重连，否则流会永远死在「未连接」上。
+      // 重试判据读的是当前 source：期间若筛选变化已重开新连接，则不再补发。
+      if (source && source.readyState === EventSource.CLOSED) {
+        retryTimer = setTimeout(() => { retryTimer = null; connect() }, retryDelay)
+        retryDelay = Math.min(retryDelay * 2, 15000)
+      }
+    }
     source.onmessage = (ev) => {
       try {
         const e = JSON.parse(ev.data) as ServerLogRow
         rows.value = [...rows.value.filter((x) => x.seq !== e.seq), e].sort((a, b) => a.seq - b.seq).slice(-500)
-        total.value = rows.value.length
       } catch { /* 非法帧跳过 */ }
     }
   } catch (e: any) {
@@ -147,9 +183,20 @@ function connect() {
   }
 }
 
-watch([channel, level, keyword, follow], () => { load(); connect() })
+watch([channel, level, follow], () => { load(); connect() })
+// 关键字防抖：它在 watch 原始写法里是逐键触发——每敲一键就断流重连 SSE
+// 并全量拉一次 500 行，打一个词表格闪好几次。channel/level 是下拉离散
+// 值不会连发，keyword 是连续输入，只给它加 400ms 防抖
+watch(keyword, () => {
+  if (kwTimer) clearTimeout(kwTimer)
+  kwTimer = setTimeout(() => { kwTimer = null; load(); connect() }, 400)
+})
 onMounted(() => { load(); connect() })
-onUnmounted(() => { source?.close(); source = null })
+onUnmounted(() => {
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null }
+  if (kwTimer) { clearTimeout(kwTimer); kwTimer = null }
+  source?.close(); source = null
+})
 </script>
 
 <style scoped>

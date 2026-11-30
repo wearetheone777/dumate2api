@@ -42,9 +42,12 @@ const DATA_DIR = process.env.DUMATE_ADMIN_DATA || path.resolve(__dirname, '..', 
 const SECTION_TABLE = [
   // —— 账号（数组分区）——
   { id: 'accounts-workbuddy', label: 'WorkBuddy 账号', kind: 'accounts', file: 'workbuddy-accounts.json', store: '../../workbuddy/auth', identity: ['uid', 'id'], creds: ['accessToken', 'refreshToken'] },
-  { id: 'accounts-qoder', label: 'Qoder 账号', kind: 'accounts', file: 'qoder-accounts.json', store: '../../qoder/auth', identity: ['uid', 'id'], creds: ['accessToken', 'refreshToken'] },
-  { id: 'accounts-traework', label: 'TRAE Work 账号', kind: 'accounts', file: 'traework-accounts.json', store: '../../traework/auth', identity: ['uid', 'id'], creds: ['accessToken', 'refreshToken'] },
-  { id: 'accounts-qwenwork', label: '千问办公账号', kind: 'accounts', file: 'qwenwork-accounts.json', store: '../../qwenwork/auth', identity: ['uid', 'id'], creds: ['accessToken', 'refreshToken'] },
+  // 设备身份字段（machineId 进 cosy-machineid 头、TRAE 三件套做设备校验）
+  // 也属脱敏分区不应携带的可复用身份——它们的重建是纯派生/重登录，
+  // 删掉不影响恢复（含凭据导出分支不经过这份清单，全量原样）。
+  { id: 'accounts-qoder', label: 'Qoder 账号', kind: 'accounts', file: 'qoder-accounts.json', store: '../../qoder/auth', identity: ['uid', 'id'], creds: ['accessToken', 'refreshToken', 'machineId'] },
+  { id: 'accounts-traework', label: 'TRAE Work 账号', kind: 'accounts', file: 'traework-accounts.json', store: '../../traework/auth', identity: ['uid', 'id'], creds: ['accessToken', 'refreshToken', 'deviceId', 'sessionId', 'marketUserId', 'machineId'] },
+  { id: 'accounts-qwenwork', label: '千问办公账号', kind: 'accounts', file: 'qwenwork-accounts.json', store: '../../qwenwork/auth', identity: ['uid', 'id'], creds: ['accessToken', 'refreshToken', 'machineId'] },
   { id: 'accounts-web', label: '搭子网页账号', kind: 'accounts', file: 'web-accounts.json', store: '../../accounts', identity: ['uid', 'id'], creds: ['cookie'] },
   // —— 配置（对象分区）——
   { id: 'model-map', label: '模型映射', kind: 'object', file: 'model-map.json' },

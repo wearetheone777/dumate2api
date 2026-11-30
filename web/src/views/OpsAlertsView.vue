@@ -2,7 +2,7 @@
   <div class="page">
     <PageHeader title="运维告警" sub="七类规则只读本地事实 · 静默窗与迟滞防狼来了">
       <template #actions>
-        <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
+        <a-button size="small" class="ghost-btn" :loading="loading" @click="refresh">刷新</a-button>
         <a-button size="small" :loading="evaluating" @click="evaluate(false)">立即评估</a-button>
         <a-popconfirm
           v-if="isAdmin"
@@ -13,6 +13,14 @@
         </a-popconfirm>
       </template>
     </PageHeader>
+
+    <a-alert
+      v-if="loadErr"
+      type="error"
+      show-icon
+      :message="loadErr"
+      description="读取告警配置失败；可点右上角「刷新」重试。"
+    />
 
     <a-alert type="info" show-icon class="mb-3">
       <template #message>判据只认本地事实</template>
@@ -40,7 +48,9 @@
         <a-tag v-else color="green" class="ml-2">无</a-tag>
         <a-tag v-if="hints.length" color="default" class="ml-2">{{ hints.length }} 条提示</a-tag>
       </template>
-      <a-empty v-if="!active.length" description="没有未恢复的告警" />
+      <a-spin v-if="loading && !loaded" size="small" />
+      <a-empty v-else-if="loadErr" description="读取失败，见上方横幅" />
+      <a-empty v-else-if="!active.length" description="没有未恢复的告警" />
       <template v-else>
         <a-table
           size="small"
@@ -64,7 +74,6 @@
             </template>
           </template>
         </a-table>
-        <a-empty v-if="!actionable.length" description="没有需要处理的告警" />
         <div v-if="hints.length" class="mt-3 text-xs text-slate-500">
           提示（不计入待办、不推送）：
           <span v-for="h in hints" :key="h.id" class="mr-3">· {{ ruleLabel(h.rule) }} — {{ h.message }}</span>
@@ -76,9 +85,9 @@
     <a-card v-if="lastRun" :bordered="false" class="mb-4">
       <template #title><span class="section-title">最近一次评估</span></template>
       <a-descriptions size="small" :column="3" class="mb-2">
-        <a-descriptions-item label="本轮命中">{{ lastRun.candidates.length }}</a-descriptions-item>
-        <a-descriptions-item label="实际推送">{{ lastRun.delivered.length }}</a-descriptions-item>
-        <a-descriptions-item label="恢复">{{ lastRun.resolved.length }}</a-descriptions-item>
+        <a-descriptions-item label="本轮命中"><span class="num">{{ lastRun.candidates.length }}</span></a-descriptions-item>
+        <a-descriptions-item label="实际推送"><span class="num">{{ lastRun.delivered.length }}</span></a-descriptions-item>
+        <a-descriptions-item label="恢复"><span class="num">{{ lastRun.resolved.length }}</span></a-descriptions-item>
       </a-descriptions>
       <div class="text-xs text-slate-500">
         命中但未推送 = 仍在静默窗内（同一规则+对象在 {{ Math.round(form.silenceMs / 60000) }} 分钟内只推一次），
@@ -126,11 +135,14 @@
               <a-input-number
                 v-model:value="form[f.key] as number"
                 :min="0"
+                :max="f.key === 'errorRate' ? 1 : f.key === 'offHoursStart' || f.key === 'offHoursEnd' ? 23 : undefined"
                 :step="f.step ?? 1"
+                :precision="f.key === 'errorRate' ? 2 : 0"
                 :disabled="!isAdmin"
                 size="small"
                 style="width: 130px"
               />
+              <span v-if="f.hint" class="text-xs text-slate-500">{{ f.hint }}</span>
             </label>
           </div>
         </div>
@@ -145,7 +157,7 @@
           <div class="rule-fields">
             <a-input-number
               v-model:value="form[t.key] as number"
-              :min="0"
+              :min="t.key === 'silenceMs' ? 60000 : 0"
               :step="t.key === 'windowMs' || t.key === 'silenceMs' ? 60000 : 1"
               :disabled="!isAdmin"
               size="small"
@@ -184,6 +196,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { App } from 'ant-design-vue'
+import { quietError, clearQuietError } from '@/utils/quietToast'
 import { useRouter } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
 import client from '@/api/client'
@@ -191,11 +204,15 @@ import { alertsApi, ALERT_RULES, ALERT_TUNING, metricsPaths } from '@/api/alerts
 import type { ActiveAlert, AlertConfig } from '@/api/alerts'
 import { isAdmin } from '@/stores/auth'
 import { useAutoRefresh } from '@/stores/ui'
+import { fmtTime } from '@/utils/format'
 
 const { message } = App.useApp()
 const router = useRouter()
 
 const loading = ref(false)
+// 读取失败横幅 + 首次成功标记：空态只在「读到了、真没告警」时出现
+const loadErr = ref('')
+const loaded = ref(false)
 const saving = ref(false)
 const evaluating = ref(false)
 const notifyEnabled = ref(false)
@@ -227,7 +244,6 @@ const activeColumns = [
   { title: '推送时刻', key: 'notified', width: 170 },
 ]
 
-const fmtTime = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: false })
 function ruleLabel(rule: string) {
   return ALERT_RULES.find((r) => r.rule === rule)?.label || rule
 }
@@ -241,11 +257,23 @@ async function load() {
     scheduleMinutes.value = data.schedule_minutes
     scheduleActive.value = data.schedule_active
     active.value = data.active || []
+    clearQuietError('ops-alerts')
+    loadErr.value = ''
+    loaded.value = true
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '读取告警配置失败')
+    // load() 挂在 useAutoRefresh 上：连续失败只弹第一次（10s 档坏接口 =
+    // 每分钟 6 条同样的 toast），成功后复位。手动保存/评估的报错不走这里
+    loadErr.value = e?.response?.data?.error || e?.message || '读取告警配置失败'
+    quietError(message.error, 'ops-alerts', loadErr.value)
   } finally {
     loading.value = false
   }
+}
+
+// 手动刷新走 loud 路径：quietError 会把连续失败去重吞掉，手动动作每次都要有反馈
+function refresh() {
+  clearQuietError('ops-alerts')
+  load()
 }
 
 async function save() {
@@ -307,7 +335,7 @@ onMounted(load)
 
 <style scoped>
 .rule-row {
-  border: 1px solid rgba(148, 163, 184, 0.16);
+  border: 1px solid var(--lab-border);
   border-radius: 8px;
   padding: 10px 12px;
 }

@@ -2,12 +2,13 @@
   <div class="page">
     <PageHeader title="账号管理" :sub="subText">
       <template #actions>
-        <a-button size="small" class="ghost-btn" :loading="checkinLoading" @click="checkinAll">
+        <a-button size="small" class="ghost-btn" :loading="checkinLoading" :disabled="readonly" @click="checkinAll">
           一键签到
         </a-button>
+        <TrashButton channel="qoder" @restored="load" />
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
-        <AccountTransferCard @imported="load" />
-        <a-button type="primary" size="small" @click="openLogin">添加账号</a-button>
+        <AccountTransferCard v-if="!readonly" @imported="load" />
+        <a-button v-if="!readonly" type="primary" size="small" @click="openLogin">添加账号</a-button>
       </template>
     </PageHeader>
 
@@ -98,6 +99,7 @@
               <a-switch
                 size="small"
                 :checked="a.enabled"
+                :disabled="readonly"
                 @change="(v: boolean) => toggle(a, v)"
               />
             </div>
@@ -159,13 +161,13 @@
               <div class="qw-pool">
                 <div class="qw-pool-label">签到积分</div>
                 <div class="qw-pool-value num text-cyan-700">
-                  {{ fmtQ(creditOf(a.id)!.addOnQuota?.remaining) }}
+                  {{ fmtQw(creditOf(a.id)!.addOnQuota?.remaining) }}
                 </div>
               </div>
               <div class="qw-pool">
                 <div class="qw-pool-label">套餐内额度</div>
                 <div class="qw-pool-value num">
-                  {{ fmtQ(creditOf(a.id)!.userQuota?.remaining) }}
+                  {{ fmtQw(creditOf(a.id)!.userQuota?.remaining) }}
                 </div>
               </div>
             </div>
@@ -175,9 +177,9 @@
               <span class="text-slate-500">团队共享池：</span>
               <span v-if="creditOf(a.id)!.orgResourcePackage!.unlimited" class="text-cyan-700">不限量</span>
               <span v-else class="num text-cyan-700">
-                {{ fmtQ(creditOf(a.id)!.orgResourcePackage!.remaining) }}
+                {{ fmtQw(creditOf(a.id)!.orgResourcePackage!.remaining) }}
                 <span class="text-slate-500">
-                  / {{ fmtQ(creditOf(a.id)!.orgResourcePackage!.cap) }}
+                  / {{ fmtQw(creditOf(a.id)!.orgResourcePackage!.cap) }}
                   <template v-if="!creditOf(a.id)!.orgResourcePackage!.available">（不可用）</template>
                 </span>
               </span>
@@ -192,7 +194,7 @@
               <span :class="remainColor(grantOf(a.id)!.expiresAt) === 'red' ? 'text-red-600' : remainColor(grantOf(a.id)!.expiresAt) === 'orange' ? 'text-orange-700' : 'text-slate-400'">
                 {{ new Date(grantOf(a.id)!.expiresAt).toLocaleDateString('zh-CN') }}
                 （{{ remainText(grantOf(a.id)!.expiresAt) }}，推算剩余
-                {{ grantOf(a.id)!.estimatedRemaining == null ? '—' : fmtQ(grantOf(a.id)!.estimatedRemaining) }}）
+                {{ grantOf(a.id)!.estimatedRemaining == null ? '—' : fmtQw(grantOf(a.id)!.estimatedRemaining) }}）
               </span>
               <!-- 归属核验（P0-2）：每日积分按账号各发一份，只有服务端判定
                    「同一个人」时才只发一份。所以「领过了」与「真领到了」是两回事。
@@ -220,17 +222,17 @@
                 {{ a.daysAlive !== null ? '已用 ' + a.daysAlive + ' 天' : '' }}
               </span>
               <div class="flex gap-2">
-                <a-button size="small" :loading="checkinBusy[a.id]" @click="checkinOne(a)">签到</a-button>
+                <a-button v-if="!readonly" size="small" :loading="checkinBusy[a.id]" @click="checkinOne(a)">签到</a-button>
                 <a-popconfirm
-                  v-if="proEligible(a.id)"
+                  v-if="!readonly && proEligible(a.id)"
                   title="Pro 福利包是一次性领取（+1800），领取后不可撤回，确定？"
                   ok-text="确定领取"
                   @confirm="claimPro(a)"
                 >
                   <a-button size="small" :loading="proBusy[a.id]">领 Pro 福利包</a-button>
                 </a-popconfirm>
-                <a-button size="small" v-if="!a.preferred" @click="setMain(a)">设为主账号</a-button>
-                <a-popconfirm title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
+                <a-button size="small" v-if="!readonly && !a.preferred" @click="setMain(a)">设为主账号</a-button>
+                <a-popconfirm v-if="!readonly" title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
                   <a-button size="small" danger>删除</a-button>
                 </a-popconfirm>
               </div>
@@ -303,16 +305,22 @@
 import { computed, onMounted, reactive, ref, watch, onUnmounted } from 'vue'
 import { App } from 'ant-design-vue'
 import PageHeader from '@/components/PageHeader.vue'
+import TrashButton from '@/components/TrashButton.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import { channelStore, isQoder } from '@/stores/channel'
+import { isAdmin } from '@/stores/auth'
 import { regionStore, regionParam } from '@/stores/region'
 import { qoderApi } from '@/api/qoder'
 import type { QoderAccount, QoderCreditRow, QoderGrant } from '@/api/qoder'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
 import { remainText, remainColor } from '@/utils/remain'
+import { fmtTimeShort, fmtQw } from '@/utils/format'
 
 // message 走 App.useApp() 的实例，App.vue 已包 <a-app>（静态 import 会拿不到上下文主题）
 const { message } = App.useApp()
+
+// viewer 只读：写按钮藏/禁（服务端本就 403）
+const readonly = computed(() => !isAdmin.value)
 
 const rows = ref<QoderAccount[]>([])
 const credits = ref<QoderCreditRow[]>([])
@@ -376,8 +384,6 @@ const grantOf = (id: number): {
     verifyNote: g.verifyNote || '',
   }
 }
-const fmtQ = (n: number | null | undefined) =>
-  n == null ? '—' : n.toLocaleString('zh-CN', { maximumFractionDigits: 4 })
 
 // ---- 归属核验三态（P0-2）----
 // claimed      CLAIMED + grantId 一致 → 真进账
@@ -409,7 +415,7 @@ function checkinText(a: QoderAccount) {
   if (c.checkedIn == null) return '状态未查询'
   if (c.checkedIn) return '今日已签'
   // 有明确待领额度时说出来：「还能领 100」比「未签到」更可执行
-  return c.checkinPending ? `未签到 · 可领 ${fmtQ(c.checkinPending)}` : '未签到'
+  return c.checkinPending ? `未签到 · 可领 ${fmtQw(c.checkinPending)}` : '未签到'
 }
 /** 下次可签时刻。Qoder 是 10:00 (UTC+8) 刷新，不是 00:00——照抄千问会误导 */
 function checkinNextText(a: QoderAccount) {
@@ -421,8 +427,7 @@ function checkinNextText(a: QoderAccount) {
   const m = Math.floor((ms % 3600000) / 60000)
   return `· ${h > 0 ? `${h} 小时 ${m} 分` : `${m} 分`}后可再签`
 }
-const dateText = (ts: number) =>
-  new Date(ts).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+const dateText = fmtTimeShort
 
 // ---- 登录 ----
 const loginOpen = ref(false)

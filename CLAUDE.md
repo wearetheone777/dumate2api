@@ -939,6 +939,10 @@ traework-intl（明文已交付；traework-intl 自国际版接入起可用）�
 
 **`chatlab.js` 刻意绕过密钥与 IP 管控**：它只要求管理员会话，走的是与 9084 同一套账号池、消耗真实积分。定位是「在管理端里验证某个模型名能不能跑通」，不必先去签发密钥。与 9084 的分工是：9084 面向外部客户端、带鉴权、做协议兼容；chatlab 是内部试调、返回便于展示的结构化数据（含每条回答的实测消耗）、不做协议翻译。
 
+**`media.js`（2026-11-29）给生图 / TTS / 视频 / 联网搜索 / 图搜一个管理端入口**（`/api/admin/media/*`，页面 `#/media`「媒体与搜索」）。此前这五条端点只有 OpenAI 协议入口，管理端没有任何页面。与 chatlab 同模式：进程内直调 `src/media.js` 与 `src/qwenwork/search.js`，admin 专属（非 GET 由路由器拦 viewer），前端对视频单独放开 axios 超时（默认 30s 会掐死分钟级任务）。坑：`buildTtsPayload` 读的是 OpenAI speech 语义的 `input` 字段不是 `text`。表单元数据（模型/音色）从 `media.js` 常量透出（`/meta`），界面不另抄一份。
+
+**WorkBuddy 的 /windows 与 /tasks/* 手动入口（2026-11-29 补前端）**：后端 `windowprobe`（6004 额度窗口）与成长任务补领（accept/claim/连登兑换）此前只有端点没有界面——窗口表卡加在积分明细页 WorkBuddy 分支（本地 JSON 读数进页自动带出，「探到点窗口」按钮只发已到点的、真实计费），「成长任务补领」按钮加在账号管理页（企业号跳过在后端闸门，结果里如实带出）。
+
 **`autotask.js` 只给签到做定时，抽奖只留手动**：签到幂等（当天已签就跳过），多跑无害；抽奖消耗次数且不可逆。定时配置落盘到 `data/auto-checkin.json`——定时器只活在进程内，重启后得知道上次开没开、几点跑。
 
 ## 前端（`web/`）
@@ -951,8 +955,20 @@ Vue 3 + Vite + ant-design-vue 4 + Tailwind + ECharts（按需引入，不用全�
 |---|---|---|
 | `App.vue` 的 `ConfigProvider` | AntD `darkAlgorithm` + token | Select 下拉、Modal、DatePicker、Message 这些浮层不在卡片内，scoped 样式够不到，只有 token 能一次改干净 |
 | `src/style.css` 的 `--lab-*` | 分层底色、青色信号色、卡片/表格/按钮基线 | 各页面各写一遍圆角阴影必然漂移 |
-| `tailwind.config.js` | **把 `slate` 槽位整体重映射为控制台灰阶** | 全站 100+ 处 `text-slate-400` 这类工具类因此一次性换到深色语义。**新增页面继续用 `slate-*`，不要为了「准确」改成语义色名**——那样等于把这层映射废掉，回到逐页维护 |
+| `tailwind.config.js` | **`darkMode: 'class'`（`dark:` 变体跟 `theme.ts` 写的 `html.dark` 类走）+ 字体栈** | 不配这项 `dark:` 会按系统媒体查询解析，「应用浅色 + 系统深色」时渲染出错配样式（SessionBrowser/McpAccessCard 踩过）。**新增页面继续用 `slate-*` 工具类**——2026-11 起 slate 已恢复 Tailwind 原生语义（config 注释为准，旧的「整体重映射为控制台灰阶」描述作废），全站 100+ 处 `text-slate-400` 仍成立，别为了「准确」改成语义色名 |
 | `src/utils/chartTheme.ts` | 图表色板与轴样式 | 分类色按固定槽位取用、不按排名重排（否则筛掉一条序列会让其余序列换色，读者刚建立的对应关系就废了） |
+
+**2026-11-30 又一批共享设施（新页面照用，别各写各的）**：
+
+- **`utils/statPrecision.ts` 的 `smartPrecision(n, digits)`**——`a-statistic` 的 `precision` 是固定位数，整数会渲染成 `0.00`/`3,074.0000`。口径：整数不加尾巴、小数按通道位数保留（千问归因 4 位、其余 2 位）。全站统计卡已统一，新卡用函数别写死。
+- **`utils/quietToast.ts` 的 `quietError/clearQuietError`**——挂在 `useAutoRefresh` 上的 load() 报错必须去重（同一失败键连续失败只弹第一次），否则坏接口 = 每 10s 一条同样的 toast。手动按钮的报错不走它。
+- **`utils/useTabQuery.ts` 的 `useTabQuery(tabs)`**——聚合壳页（Usage/Points/Keys/Ops/DataTabs 五个 *TabsView）的 tab ↔ `?tab=` 双向同步单一来源：初始取 query、深链/重定向可落指定 tab、切换 replace 写回不堆历史。新聚合壳直接用它，别再抄那份 25 行同步脚本。
+- **`utils/format.ts` 的 `fmtTime` / `fmtTimeShort` / `fmtMs` / `compact` / `fmtQw` / `fmtBytes`**——展示格式化单一来源（时间一律 24h、耗时秒/毫秒自动切换、紧凑数 B/M 两位 / K 一位、千问积分 4 位、字节含 GB 档）。新页面直接 import，别再写本地拷贝；**轴刻度用的仍是 `chartTheme.compactNum`**（轴需要整数刻度语义，与文本版口径不同，别混用）。两个刻意保留的本地实现：`ReqLogsView` 的 compact（阈值 1e4、小写 k——日志表 4 位数按 1e3 缩写是那一页的刻意行为）与 `ReqLogsView` 的 fmtBytes（逐字对齐后端 image-budget.human，前端单方面改会两处失配）。
+- **`main.ts` 的全局错误兜底**（errorHandler + unhandledrejection，限频 10s）——视图里的 async load 若没 catch 会漏到这里。写新视图时仍应自己 catch 并给横幅/空态（横幅比 toast 更可定位），兜底只是最后的网。
+- **长表粘性表头**：`:sticky="{ offsetHeader: 58 }"`（58 = 顶栏实高）。sticky 落在 `.ant-table-sticky-holder` 容器上不是 th；≤1366px 顶栏换行后由 style.css 统一禁用，无需页面自己处理。已接 19 张长表，新长表照抄一行；行数少（≤10 行）的表别接——无收益还引入对齐负担。
+- **空态区分「筛选太窄」「正在读取」「真没数据」**——三种情况用户该做的动作不同，generic 的「暂无数据」会把加载窗口读成故障（TRAE 段曾把加载中显示成「通道不可用」）。参照 `ReqLogsView` 的 `reqlogsEmpty` 与 `PointsView` 的三态 description。
+- **通道与区域都要 watch 重拉**：页面把 `regionParam()` 传给接口却不 watch `regionStore.current`，切区域就看到旧区域残留（2026-11-30 补了 Usage/ReqLogs/Points/QoderRuntime 四处）。新页面带 region 参数的，通道与区域两个 watch 一个都不能省；搭子/千问没有国际版，用 `regionParam()` 真值守卫避免空拉。
+- **深色下的 Tailwind 状态色**：`text-*-600/700` 是为白底校准的，近黑底上对比不足——style.css 的 `html.dark` 块已按 slate 同款模式重映射 15 个槽位（与 `--lab-*` 深色信号色同值）。新增状态色若不在清单里，先在 `html.dark` 补映射再使用。
 
 **通道切换是全局状态，不是各页各存一份。** `web/src/stores/channel.ts` 管「当前在看哪个通道」，持久化到 localStorage，顶栏切（不是侧栏——侧栏可折叠，折叠后切换器会消失，而通道是任何时候都不该丢的上下文）。`CHANNELS` 里的 `menuKeys` 是该通道**有意义**的菜单白名单：千问与 TRAE 都没有「操作流水」（无签到/抽奖/任务体系），账号管理只做只读展示。
 

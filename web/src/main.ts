@@ -1,5 +1,5 @@
 import { createApp } from 'vue'
-import Antd from 'ant-design-vue'
+import Antd, { message } from 'ant-design-vue'
 import 'ant-design-vue/dist/reset.css'
 import './style.css'
 import App from './App.vue'
@@ -10,4 +10,31 @@ import { initTheme } from './stores/theme'
 // index.html 里另有一小段同步脚本做同一件事，用来覆盖「JS 包还没下载完」的窗口。
 initTheme()
 
-createApp(App).use(Antd).use(router).mount('#app')
+const app = createApp(App)
+
+// 全局错误兜底：没有它，组件渲染/生命周期里的未捕获异常只有一个
+// console.error——页面停在半渲染或空白态，用户不知道发生了什么、
+// 也不知道刷新能救。这里不打断流程，只做**限频**的通知（10s 一条，
+// 防止错误风暴时 toast 刷屏）；真正的错误明细仍走 console 供排查。
+// 注意：渲染错误发生后对应子树仍是坏的，通知的定位是「告诉你该刷新了」，
+// 不是恢复现场。unhandledrejection 兜住绕过 Vue 的游离 Promise。
+let lastErrorNotify = 0
+function notifyErrorOnce(err: unknown, source: string) {
+  const now = Date.now()
+  if (now - lastErrorNotify < 10000) return
+  lastErrorNotify = now
+  const msg = err instanceof Error ? err.message : String(err)
+  try {
+    message.error(`${source}：${msg.slice(0, 120)}（可刷新页面恢复）`)
+  } catch { /* 通知本身失败不影响主流程 */ }
+}
+app.config.errorHandler = (err, _instance, info) => {
+  console.error(`[vue:${info}]`, err)
+  notifyErrorOnce(err, '页面出错')
+}
+window.addEventListener('unhandledrejection', (ev) => {
+  console.error('[unhandledrejection]', ev.reason)
+  notifyErrorOnce(ev.reason, '页面出错')
+})
+
+app.use(Antd).use(router).mount('#app')

@@ -12,26 +12,42 @@
         <span v-if="!collapsed" class="logo-text">DuMate<span class="logo-accent">控制台</span></span>
       </div>
       <a-menu theme="light" mode="inline" :selected-keys="selectedKeys" @click="onMenu">
+        <!-- 侧栏平铺不折叠（2026-11-29 用户要求「不要折叠，精简合并」）。演进：
+             平铺 20 项（用户嫌凌乱）→ 批次二十七收进「更多/系统」折叠组（用户不要
+             折叠）→ 现在：**先合并页面再平铺**——用量统计+请求日志、积分明细+余额
+             趋势、API Key+接入配置、运维(日志+告警)、数据管理(备份+存储) 五组合并
+             （各组合并理由见对应 *TabsView.vue 头注释），19 项 → 14 项，功能一个不删。
+             旧路由（/reqlogs /balance-trend /setup /logs /alerts /backup /storage）
+             全部重定向到合并页对应 tab，书签不断。viewer 下 admin 项隐藏，
+             通道专属页（TRAE/Qoder 策略、模型规则）只在本通道出现 -->
         <a-menu-item v-if="showMenu('dashboard')" key="dashboard">
           <template #icon><DashboardOutlined /></template>
           <span>仪表盘</span>
-        </a-menu-item>
-        <a-menu-item v-if="showMenu('chatlab')" key="chatlab">
-          <template #icon><CommentOutlined /></template>
-          <span>聊天测试台</span>
         </a-menu-item>
         <a-menu-item v-if="showMenu('usage')" key="usage">
           <template #icon><BarChartOutlined /></template>
           <span>用量统计</span>
         </a-menu-item>
-        <a-menu-item v-if="showMenu('reqlogs')" key="reqlogs">
-          <template #icon><FileTextOutlined /></template>
-          <span>请求日志</span>
+        <!-- 聊天测试台只对 admin 有意义：真实消耗积分（与管理端同账号池），
+             服务端把它的 POST 归入普通写操作（viewer 403）。路由已标
+             adminOnly，菜单这里同样按角色隐藏——不然 viewer 点进去是
+             一个满屏可发、发了必失败的页面 -->
+        <a-menu-item v-if="isAdmin && showMenu('chatlab')" key="chatlab">
+          <template #icon><CommentOutlined /></template>
+          <span>聊天测试台</span>
+        </a-menu-item>
+        <!-- 媒体与搜索：生图/TTS/视频 + 联网搜索/图搜（批次二十六）。与
+             chatlab 同定位（真实消耗、admin 专属），通道无关所以不走
+             menuKeys 白名单 -->
+        <a-menu-item v-if="isAdmin" key="media">
+          <template #icon><PictureOutlined /></template>
+          <span>媒体与搜索</span>
         </a-menu-item>
         <a-menu-item v-if="showMenu('models')" key="models">
           <template #icon><DeploymentUnitOutlined /></template>
           <span>模型管理</span>
         </a-menu-item>
+        <!-- API Key（含接入配置 tab）：密钥与「客户端怎么接入」是同一件事 -->
         <a-menu-item v-if="showMenu('keys')" key="keys">
           <template #icon><KeyOutlined /></template>
           <span>API Key</span>
@@ -44,74 +60,50 @@
           <template #icon><WalletOutlined /></template>
           <span>积分明细</span>
         </a-menu-item>
-        <!-- 余额趋势：余额流水的采样折线（批次十九）。账本覆盖网页账号与各通道
-             池账号，全局视图、与通道无关，viewer 可看，不走 menuKeys 白名单 -->
-        <a-menu-item key="balance-trend">
-          <template #icon><LineChartOutlined /></template>
-          <span>余额趋势</span>
-        </a-menu-item>
         <a-menu-item v-if="showMenu('web-accounts')" key="web-accounts">
           <template #icon><TeamOutlined /></template>
           <a-badge :count="accountAlerts" :show-zero="false" :offset="[10, 0]" :number-style="badgeStyle">
             <span>账号管理</span>
           </a-badge>
         </a-menu-item>
-        <!-- TRAE 运行策略：写的是 data/traework-runtime.json（降级 / Max 档 /
-             选号策略 / 护栏），只对 TRAE 通道生效。与下面的 Qoder 运行策略
-             同一规则——通道级配置套到别的通道上是误导（在搭子页点进去改
-             TRAE 的降级开关，会以为改的是搭子）。 -->
-        <a-menu-item v-if="isAdmin && channelStore.current === 'traework'" key="trae-runtime">
-          <template #icon><ControlOutlined /></template>
-          <span>TRAE 运行策略</span>
-        </a-menu-item>
         <!-- 通道风控（P1-9）：并发/间隔/重试/限流上限 + 通道级复位，admin 专属 -->
         <a-menu-item v-if="isAdmin" key="channel-policy">
           <template #icon><SafetyCertificateOutlined /></template>
           <span>通道风控</span>
         </a-menu-item>
-        <!-- 备份与还原（批次十五）：覆盖全部通道的账号/配置，与通道无关，
-             不走 menuKeys 白名单（切换通道后它仍在） -->
-        <a-menu-item v-if="isAdmin" key="backup">
-          <template #icon><DatabaseOutlined /></template>
-          <span>备份与还原</span>
+        <!-- 通道专属运行页，固定位置（不再随通道漂移）：
+             · TRAE 运行策略：写 data/traework-runtime.json（降级 / Max 档 /
+               选号策略 / 护栏），只对 TRAE 通道生效
+             · Qoder 运行策略：超时/排队/冷却热生效 + 自动签到（P0-1/P0-3）
+             · WorkBuddy 模型规则：按账号 deny/allow（批次十三）
+             通道级配置套到别的通道上是误导（在搭子页点进去改 TRAE 的
+             降级开关，会以为改的是搭子），所以只在对应通道出现 -->
+        <a-menu-item v-if="isAdmin && channelStore.current === 'traework'" key="trae-runtime">
+          <template #icon><ControlOutlined /></template>
+          <span>TRAE 运行策略</span>
         </a-menu-item>
-        <!-- 存储管理（批次十七）：data/ 体量视图与清理，同样与通道无关 -->
-        <a-menu-item v-if="isAdmin" key="storage">
-          <template #icon><HddOutlined /></template>
-          <span>存储管理</span>
-        </a-menu-item>
-        <!-- Qoder 运行策略：超时/排队/冷却热生效 + 自动签到（P0-1/P0-3）。
-             只在 Qoder 通道下出现——它是通道级配置，套到别的通道上是误导 -->
         <a-menu-item v-if="isAdmin && channelStore.current === 'qoder'" key="qoder-runtime">
           <template #icon><ControlOutlined /></template>
           <span>Qoder 运行策略</span>
         </a-menu-item>
-        <!-- WorkBuddy 模型规则：按账号 deny/allow（批次十三）。只在 WorkBuddy
-             通道下出现，理由同上——规则挂在 workbuddy 账号上，别的通道没有这回事 -->
         <a-menu-item v-if="isAdmin && channelStore.current === 'workbuddy'" key="model-rules">
           <template #icon><BlockOutlined /></template>
           <span>模型规则</span>
         </a-menu-item>
-        <!-- 运行日志：进程 console，admin 专属 -->
-        <a-menu-item v-if="isAdmin" key="logs">
+        <!-- 运维 = 运行日志 + 告警与指标 合并页；logs tab 按角色隐藏（viewer 只看告警）。
+             角标沿用原「运维告警」项的未恢复告警数（actionable 口径） -->
+        <a-menu-item key="ops">
           <template #icon><CodeOutlined /></template>
-          <span>运行日志</span>
-        </a-menu-item>
-        <!-- 运维告警：viewer 也能看（阈值只读禁用），写由服务端拦 -->
-        <a-menu-item v-if="showMenu('alerts')" key="alerts">
-          <template #icon><AlertOutlined /></template>
           <a-badge :count="activeAlertCount" :show-zero="false" :offset="[10, 0]" :number-style="badgeStyle">
-            <span>运维告警</span>
+            <span>运维</span>
           </a-badge>
         </a-menu-item>
-        <!-- 接入配置：写本机 Claude Code / Codex 配置，admin 专属、与通道无关，
-             不走 menuKeys 的通道白名单 -->
-        <a-menu-item v-if="isAdmin" key="setup">
-          <template #icon><ApiOutlined /></template>
-          <span>接入配置</span>
+        <!-- 数据管理 = 备份与还原 + 存储管理 合并页（admin 专属，路由 meta 拦 viewer） -->
+        <a-menu-item v-if="isAdmin" key="data">
+          <template #icon><DatabaseOutlined /></template>
+          <span>数据管理</span>
         </a-menu-item>
-        <!-- 账户管理只对 admin 有意义（viewer 是只读角色），且与通道无关，
-             不走 menuKeys 的通道白名单 -->
+        <!-- 账户管理只对 admin 有意义（viewer 是只读角色），且与通道无关 -->
         <a-menu-item v-if="isAdmin" key="users">
           <template #icon><UsergroupAddOutlined /></template>
           <span>账户管理</span>
@@ -227,6 +219,8 @@
       </a-layout-header>
       <a-layout-content class="lab-content">
         <router-view />
+        <!-- 长页浮层导航：区块 chip + 返回顶部（组件自己按页高/锚点数决定显隐） -->
+        <PageNav />
       </a-layout-content>
     </a-layout>
   </a-layout>
@@ -235,8 +229,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { DashboardOutlined, DeploymentUnitOutlined, KeyOutlined, UserOutlined, WalletOutlined, TeamOutlined, BarChartOutlined, FileTextOutlined, CommentOutlined, UsergroupAddOutlined, ApiOutlined, ControlOutlined, CodeOutlined, AlertOutlined, SafetyCertificateOutlined, BlockOutlined, DatabaseOutlined, HddOutlined, LineChartOutlined } from '@ant-design/icons-vue'
+import { DashboardOutlined, DeploymentUnitOutlined, KeyOutlined, UserOutlined, WalletOutlined, TeamOutlined, BarChartOutlined, CommentOutlined, UsergroupAddOutlined, ControlOutlined, CodeOutlined, SafetyCertificateOutlined, BlockOutlined, DatabaseOutlined, PictureOutlined } from '@ant-design/icons-vue'
 import AppLogo from '@/components/AppLogo.vue'
+import PageNav from '@/components/PageNav.vue'
 import client from '@/api/client'
 import { auth, isAdmin } from '@/stores/auth'
 import { channelStore, CHANNELS } from '@/stores/channel'
@@ -263,6 +258,8 @@ async function loadAccountAlerts() {
   if (channelStore.current !== 'traework') { accountAlerts.value = 0; return }
   try {
     const { data } = await client.get('/traework/status')
+    // 请求在途期间切走了通道：晚到的 TRAE 计数不能挂到别的通道上
+    if (channelStore.current !== 'traework') return
     const a = data.alerts || {}
     accountAlerts.value = (a.needRelogin || 0) + (a.exhausted || 0) + (a.disabled || 0)
   } catch { accountAlerts.value = 0 }
@@ -334,6 +331,8 @@ function dotClass(id: string): string {
 }
 
 function onMenu({ key }: { key: string }) {
+  // 兜底守卫：菜单 key 应该都是路由 key；防将来键名撞车（如分组 key）误跳转
+  if (key.startsWith('sub-')) return
   router.push(key === 'dashboard' ? '/' : `/${key}`)
 }
 
@@ -388,8 +387,22 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
 
 /* 侧栏：比内容区再深一档灰，靠明度分层而不是靠边框 */
 .lab-sider {
+  /* 侧栏常驻视口：长页面下滚时导航不跟着滚走，与 sticky 顶栏同一套行为
+     （此前 sider 是 relative，滚过一屏后左侧就空了——2026-11-29 用户截图暴露）。
+     菜单高于视口时在侧栏内部滚动，foot 与折叠按钮钉在底部 */
+  position: sticky !important;
+  top: 0;
+  height: 100vh;
+  overflow: hidden;
   background: var(--lab-sider-bg) !important;
   border-right: 1px solid var(--lab-border);
+}
+.lab-sider :deep(.ant-layout-sider-children) {
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  /* 给底部 foot（版本行）留出空间，滚到底时最后几项不被盖住 */
+  padding-bottom: 56px;
 }
 .lab-sider :deep(.ant-layout-sider-trigger) {
   background: var(--lab-sider-trigger);
@@ -655,14 +668,33 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   font-size: 13px;
 }
 
-/* 窄屏适配：面包屑只留当前页名，避免顶栏溢出 */
-@media (max-width: 900px) {
+/* 窄屏适配：顶栏允许换行。原来只给 overflow-x:auto，但 flex 子项
+   （通道切换器 / 右侧按钮组）都 nowrap，实测 800px 下互相叠压成一团。
+   改为两行布局：第一行切换器+当前页名，第二行右侧控件组。 */
+/* 顶栏单行放得下的下限实测约 1366px（lab-left 736 + 右侧控制区 ~390 +
+   侧栏 208 + 边距，2026-11-29 实测 1100px 下 lab-left 被压到 455px、
+   内部换行撑到 174px 高被 58px 顶栏裁切——通道按钮叠罗汉）。断点从
+   900px 提到 1366px：低于它整体换行（高顶栏），好过裁切。 */
+@media (max-width: 1366px) {
   .lab-header {
-    overflow-x: auto;
+    flex-wrap: wrap;
+    height: auto;
+    line-height: normal;
+    padding: 8px 16px;
+    row-gap: 6px;
+    overflow-x: visible;
+  }
+  .lab-left {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    width: 100%;
   }
   .crumb-root,
   .crumb-sep {
     display: none;
+  }
+  .lab-crumb {
+    width: 100%;
   }
 }
 

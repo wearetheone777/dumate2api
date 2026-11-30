@@ -129,7 +129,11 @@
             <span class="font-mono text-xs">…{{ record.refreshTail || '—' }}</span>
           </template>
           <template v-else-if="column.key === 'err'">
-            <span v-if="record.lastError" :class="errFresh(record) ? 'text-xs text-red-600' : 'text-xs text-slate-500'">
+            <!-- 上游错误体是整段 JSON（10605 信封等），不截断会把表格撑出横向滚动 -->
+            <span v-if="record.lastError"
+              class="err-clip"
+              :class="errFresh(record) ? 'text-xs text-red-600' : 'text-xs text-slate-500'"
+              :title="`${errTime(record.lastErrorAt)}${record.lastError}`">
               <span class="text-slate-500">{{ errTime(record.lastErrorAt) }}</span>{{ record.lastError }}
             </span>
             <span v-else class="text-slate-400">—</span>
@@ -152,6 +156,10 @@ import { channelStore, isQoder } from '@/stores/channel'
 import { qoderApi } from '@/api/qoder'
 import type { QoderStatus, QoderAccount } from '@/api/qoder'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
+import { fmtTime } from '@/utils/format'
+
+// 时间戳格式化统一走 utils/format（原 dateText 与它同口径，24 小时制）
+const dateText = fmtTime
 
 const router = useRouter()
 const status = ref<QoderStatus | null>(null)
@@ -164,7 +172,7 @@ const subText = computed(() =>
   status.value?.ready ? 'Qoder 登录态与 token 到期（凭证自持，无需客户端）' : 'Qoder 登录态 · 不可用')
 
 const expired = (ts: number | null) => !!ts && Date.now() >= ts
-const dateText = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: false })
+
 // lastError 的新鲜度判定收敛在 utils/lastError（无时间戳=陈旧）
 const errFresh = (a: QoderAccount) => lastErrorFresh(a)
 const errTime = (ts: number | null) => errorWhen(ts)
@@ -215,3 +223,16 @@ async function load() {
 onMounted(load)
 watch(() => channelStore.current, (v) => { if (isQoder(v)) load() })
 </script>
+
+<style scoped>
+/* 错误体单行截断 + 悬浮看全文：JSON 整段平铺会把行高撑到十倍（实测截图），
+   换行也不是答案——列表页要的是扫一眼知道「哪个号最近报过什么」，全文进 title */
+.err-clip {
+  display: block;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: help;
+}
+</style>

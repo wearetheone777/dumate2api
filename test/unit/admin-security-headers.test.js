@@ -24,14 +24,34 @@ const SRC = fs.readFileSync(
 test('sendFile：HTML 带完整 CSP，静态资源至少带 nosniff/DENY/no-referrer', () => {
   assert.match(SRC, /applySecurityHeaders\(isEntry \? 'html' : 'static'\)/,
     'sendFile 要按扩展名分流（html 给 CSP）');
-  // CSP 关键指令齐全
+  // CSP 关键指令齐全（script-src 除 'self' 外必须带主题脚本的 hash 白名单——
+  // 见下一个用例）
   assert.match(SRC, /default-src 'self'/);
-  assert.match(SRC, /script-src 'self'/);
+  assert.match(SRC, /script-src 'self' 'sha256-/);
   assert.match(SRC, /style-src 'self' 'unsafe-inline'/);
   assert.match(SRC, /frame-ancestors 'none'/, '防点击劫持（等价 XFO: DENY）');
   assert.match(SRC, /object-src 'none'/);
   assert.match(SRC, /base-uri 'none'/);
   assert.match(SRC, /form-action 'self'/);
+});
+
+// index.html 的防白闪主题脚本必须被 CSP 放行。hash 现算自 **构建产物**
+// dist/index.html（浏览器拦的就是它），与 server.js 的常量逐字比对——
+// 改了那段脚本而忘换 hash 时这里会红，而不是在用户浏览器里静默失效
+// （深色首帧白闪，探针跑一圈每页刷 CSP 报错才暴露）。
+test('CSP 的 script hash 与 dist/index.html 的内联主题脚本一致', () => {
+  const crypto = require('node:crypto');
+  const distIndex = path.resolve(__dirname, '../../web/dist/index.html');
+  if (!fs.existsSync(distIndex)) return; // 未构建（纯后端改动）时跳过
+  const html = fs.readFileSync(distIndex, 'utf8');
+  const m = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(m, 'dist/index.html 应有内联主题判定脚本（防首帧白闪）');
+  const hash = 'sha256-' + crypto.createHash('sha256').update(m[1]).digest('base64');
+  assert.match(
+    SRC,
+    new RegExp(hash.replace(/[+$/]/g, '\\$&')),
+    `server.js 的 script-src 必须白名单当前 hash（${hash}）——改了 index.html 的内联脚本就要同步换`,
+  );
 });
 
 test('sendJSON：API 带 nosniff / X-Frame-Options / Referrer-Policy', () => {

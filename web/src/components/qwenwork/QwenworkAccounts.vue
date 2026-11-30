@@ -2,12 +2,13 @@
   <div class="page">
     <PageHeader title="账号管理" :sub="subText">
       <template #actions>
-        <a-button size="small" class="ghost-btn" :loading="phoneLoading" @click="refreshPhone">
+        <a-button v-if="!readonly" size="small" class="ghost-btn" :loading="phoneLoading" @click="refreshPhone">
           补手机号
         </a-button>
+        <TrashButton channel="qwenwork" @restored="load" />
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
-        <AccountTransferCard @imported="load" />
-        <a-button type="primary" size="small" @click="openLogin">添加账号</a-button>
+        <AccountTransferCard v-if="!readonly" @imported="load" />
+        <a-button v-if="!readonly" type="primary" size="small" @click="openLogin">添加账号</a-button>
       </template>
     </PageHeader>
 
@@ -76,6 +77,7 @@
               <a-switch
                 size="small"
                 :checked="a.enabled"
+                :disabled="readonly"
                 @change="(v: boolean) => toggle(a, v)"
               />
             </div>
@@ -136,6 +138,7 @@
 
             <div class="mt-3 flex flex-wrap gap-1">
               <a-button
+                v-if="!readonly"
                 size="small"
                 :disabled="a.active"
                 :loading="busy[a.id]"
@@ -143,7 +146,10 @@
               >
                 {{ a.active ? '已是主账号' : '设为主账号' }}
               </a-button>
-              <a-button size="small" danger :loading="busy[a.id]" @click="remove(a)">删除</a-button>
+              <!-- 软删但五通道统一要有确认：这是唯一没确认的通道（2026-11-30 补） -->
+              <a-popconfirm v-if="!readonly" title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
+                <a-button size="small" danger :loading="busy[a.id]">删除</a-button>
+              </a-popconfirm>
             </div>
 
             <div class="mt-2 text-xs text-slate-400">
@@ -254,16 +260,26 @@
 import { computed, onMounted, reactive, ref, watch, onUnmounted } from 'vue'
 import { App } from 'ant-design-vue'
 import PageHeader from '@/components/PageHeader.vue'
+import { fmtQw } from '@/utils/format'
+import TrashButton from '@/components/TrashButton.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import { channelStore, isQwenwork } from '@/stores/channel'
+import { isAdmin } from '@/stores/auth'
 import { qwenworkApi } from '@/api/qwenwork'
 import type { QwAccount, QwLoginPoll } from '@/api/qwenwork'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
 import ExpiringTag from '@/components/ExpiringTag.vue'
 import { useExpiring } from '@/utils/expiringBadge'
+import { fmtTime } from '@/utils/format'
+
+// 时间戳格式化统一走 utils/format（原 dateText 与它同口径，24 小时制）
+const dateText = fmtTime
 
 // message 走 App.useApp() 的实例（App.vue 已包 <a-app>），静态 import 拿不到上下文
 const { message } = App.useApp()
+
+// viewer 只读：写按钮藏/禁（服务端本就 403）
+const readonly = computed(() => !isAdmin.value)
 
 const rows = ref<QwAccount[]>([])
 
@@ -295,12 +311,12 @@ const subText = computed(() => {
 const enabledCount = computed(() => rows.value.filter((a) => a.enabled).length)
 const waitedText = computed(() => `${Math.round(waitedMs.value / 1000)} 秒`)
 
+// 千问积分 0.0025 级，toFixed(2) 会全部显示成 0——走 format.ts 的 4 位口径
 function fmt(v: number | null | undefined) {
-  if (v == null) return '—'
-  return Number(v).toFixed(2)
+  return fmtQw(v)
 }
 
-const dateText = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: false })
+
 
 // lastError 只在换票/请求成功时才清空，会停在旧错误上。新鲜度判定收敛到
 // utils/lastError.ts（无时间戳的旧数据一律当陈旧，不当成当前故障）：

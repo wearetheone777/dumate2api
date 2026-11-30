@@ -124,7 +124,11 @@
             <span class="font-mono text-xs">…{{ record.refreshTail || '—' }}</span>
           </template>
           <template v-else-if="column.key === 'err'">
-            <span v-if="record.lastError" :class="errFresh(record) ? 'text-xs text-red-600' : 'text-xs text-slate-500'">
+            <!-- 与 Qoder 同款：JSON 整段平铺撑爆行高，单行截断 + title 看全文 -->
+            <span v-if="record.lastError"
+              class="err-clip"
+              :class="errFresh(record) ? 'text-xs text-red-600' : 'text-xs text-slate-500'"
+              :title="`${errTime(record.lastErrorAt)}${record.lastError}`">
               <span class="text-slate-500">{{ errTime(record.lastErrorAt) }}</span>{{ record.lastError }}
             </span>
             <span v-else class="text-slate-400">—</span>
@@ -147,6 +151,10 @@ import { channelStore, isTraework } from '@/stores/channel'
 import { traeworkApi } from '@/api/traework'
 import type { TraeworkAccount, TraeworkStatus } from '@/api/traework'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
+import { fmtTime } from '@/utils/format'
+
+// 时间戳格式化统一走 utils/format（原 dateText 与它同口径，24 小时制）
+const dateText = fmtTime
 const router = useRouter()
 const status = ref<TraeworkStatus | null>(null)
 const loading = ref(false)
@@ -161,7 +169,7 @@ function expired(ts: number | null) {
   return !!ts && Date.now() >= ts
 }
 
-const dateText = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: false })
+
 
 // lastError 的新鲜度判定收敛在 utils/lastError（无时间戳=陈旧）。
 const errFresh = (a: TraeworkAccount) => lastErrorFresh(a)
@@ -217,3 +225,15 @@ async function load() {
 onMounted(() => { if (isTraework()) load() })
 watch(() => channelStore.current, () => { if (isTraework()) load() })
 </script>
+
+<style scoped>
+/* 与 QoderLoginState 同款：错误体单行截断 + 悬浮看全文 */
+.err-clip {
+  display: block;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: help;
+}
+</style>

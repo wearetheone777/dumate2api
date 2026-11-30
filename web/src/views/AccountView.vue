@@ -1,11 +1,26 @@
 <template>
   <div class="page">
+    <!-- TRAE/Qoder/WorkBuddy 三通道的登录态组件自带 PageHeader（副标题按通道
+         状态切换、右侧挂刷新按钮），这里的外层页头只在千问与搭子分支出现——
+         不然一页两个「登录态」标题（截图核对过的显示混乱） -->
     <PageHeader
+      v-if="isQw || !(isTw || isQd || isWb)"
       title="登录态"
-      :sub="isTw ? 'TRAE Work 登录态（凭证自持）'
-        : isQd ? 'Qoder 登录态（凭证自持，无需客户端）'
-        : isQw ? '千问办公账号池（自持凭证）'
-        : isWb ? 'WorkBuddy 登录态（凭证自持，双区域）' : '客户端当前状态（只读）'"
+      :sub="isQw ? '千问办公账号池（自持凭证）' : '客户端当前状态（只读）'"
+    >
+      <template #actions>
+        <!-- 页面很长，读失败/怀疑过期时整页刷新太重，这里给个轻量重拉 -->
+        <a-button size="small" @click="load">刷新</a-button>
+      </template>
+    </PageHeader>
+
+    <!-- 搭子分支读取失败横幅：失败不能被读成「未登录 / 没有发现进程」 -->
+    <a-alert
+      v-if="!isQw && !(isTw || isQd || isWb) && accErr"
+      type="error"
+      show-icon
+      :message="accErr"
+      description="读取搭子客户端登录态失败；下面显示的是「未知」，不代表真实状态。可点右上角刷新重试。"
     />
 
     <!-- ============ TRAE Work：凭证自持，可自动续期（与千问的只读相反） ============ -->
@@ -363,7 +378,7 @@
         <div class="text-xs text-slate-400 mt-2">
           安装目录：<span class="break-all">{{ data?.install.dir ?? '不适用（桌面客户端仅支持 Windows）' }}</span>
         </div>
-        <div v-if="data?.install.platform_note" class="text-xs text-amber-400 mt-1">
+        <div v-if="data?.install.platform_note" class="text-xs text-amber-700 mt-1">
           {{ data.install.platform_note }}
         </div>
       </a-card>
@@ -386,7 +401,9 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { message } from 'ant-design-vue'
+import { App } from 'ant-design-vue'
+
+const { message } = App.useApp()
 import PageHeader from '@/components/PageHeader.vue'
 import client from '@/api/client'
 import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy } from '@/stores/channel'
@@ -396,8 +413,14 @@ import WorkBuddyLoginState from '@/components/workbuddy/WorkBuddyLoginState.vue'
 import { qwenworkApi } from '@/api/qwenwork'
 import type { QwLogin } from '@/api/qwenwork'
 import type { AccountData } from '@/api/account'
+import { fmtTime } from '@/utils/format'
+
+// 时间戳格式化统一走 utils/format（24 小时制；原 dateText 是 12 小时制，统一口径）
+const dateText = fmtTime
 
 const data = ref<AccountData | null>(null)
+// 搭子分支读取失败横幅：失败不能被读成「未登录/没有进程」
+const accErr = ref('')
 // 千问办公的登录态：来自官方客户端 auth-v2.dat，只读
 const qw = ref<QwLogin | null>(null)
 // A4/A5：导入登录态 + 单号换指纹
@@ -459,7 +482,7 @@ const activeAccount = computed(
   () => data.value?.login.accounts?.find((a) => a.active) ?? null,
 )
 
-const dateText = (ts: number) => new Date(ts).toLocaleString('zh-CN')
+
 
 // 登录态总体判断：refresh 过期最严重（无法续期），其次 access 过期
 const tokenStateText = computed(() => {
@@ -490,8 +513,15 @@ async function load() {
     }
     return
   }
-  const { data: d } = await client.get('/account')
-  data.value = d
+  try {
+    const { data: d } = await client.get('/account')
+    data.value = d
+    accErr.value = ''
+  } catch (e: any) {
+    // 千问分支有 catch，搭子分支原来裸奔：失败 = unhandled rejection +
+    // 整页渲染成「未知 / 未登录」的假空态
+    accErr.value = e?.response?.data?.error || e?.message || '读取登录态失败'
+  }
 }
 
 watch(() => channelStore.current, load)

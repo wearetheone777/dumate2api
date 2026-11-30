@@ -23,7 +23,11 @@ const { sendJSON, readBody } = require('../router');
  * 三条通道的凭证、签名、计费都不同，但对外都是同一个 `send(payload, onChunk, opts)`
  * 形状，所以这里可以统一分发（与网关 server.js 的 handleDirectChannel 同一思路）。
  */
-function providerOf(channel) {
+function providerOf(channel, route) {
+  // 千帆原生透传（qianfan/ 前缀）：通道归属是搭子，但链路是 v2 端点的
+  // 独立 provider。不在这里分流会掉进搭子网页池分支——应用链路不认千帆
+  // 原生名，直接 401，试调台永远试不了 JSON mode。
+  if (route && route.rawQianfan) return require('../../qianfan-raw');
   if (channel === 'traework') return require('../../traework');
   if (channel === 'qoder') return require('../../qoder');
   if (channel === 'workbuddy') return require('../../workbuddy');
@@ -49,6 +53,22 @@ function budgetFor(kind, requested) {
 function availableModels() {
   const cfg = modelmap.load();
   const exposed = (cfg.exposed || []).map((id) => ({ id, kind: 'upstream', mapped: cfg.aliases?.[id] || id }));
+  // 搭子的档位与透传模型（网关支持、试调台此前选不到——CLAUDE.md「搭子的真实
+  // 模型」节的全集）：
+  //   · 自动三档：档位编码在模型名里，router 显式认领并**全名透传**；
+  //   · 视觉两档：mm 命名空间由文本模型直接承担视觉；
+  //   · 千帆原生：qianfan/ 前缀走 v2 端点，是唯一支持 JSON mode 的入口。
+  //     providerOf 按 rawQianfan 分流到 qianfan-raw，试调台直选即测。
+  // 刻意**不列** auto-l0/l1/l2 免斜杠别名：它们依赖运行时 model-map.json 登记自
+  // 映射（当前未登记），mapModel 会静默兜底成 model-text——列出来就是个坑。
+  const tiers = [
+    { id: 'dm-auto-model/text.L0', kind: 'tier', note: '自动档 · 标准（deepseek 低延迟）' },
+    { id: 'dm-auto-model/text.L1', kind: 'tier', note: '自动档 · 增强' },
+    { id: 'dm-auto-model/text.L2', kind: 'tier', note: '自动档 · 旗舰' },
+    { id: 'dm-auto-model/mm.L1', kind: 'tier', note: '自动档 · 多模态' },
+    { id: 'dm-auto-model/mm.L2', kind: 'tier', note: '自动档 · 多模态旗舰' },
+  ];
+  const qianfan = [{ id: 'qianfan/qwen3.5-35b-a3b', kind: 'qianfan', note: '千帆原生 v2 · 唯一支持 JSON mode 的入口' }];
   // aliases 是给旧客户端兼容用的（gpt-4o / claude-3-5-sonnet 等硬编码名），
   // **全部指向同一个 fallback 后端**。它们混进下拉框会让人以为「有 20 个模型」，
   // 实际只有一个。这里保留在响应里（有客户端按名字查表），但标 kind='alias'，
@@ -56,7 +76,7 @@ function availableModels() {
   const aliases = Object.keys(cfg.aliases || {})
     .filter((id) => !(cfg.exposed || []).includes(id))
     .map((id) => ({ id, kind: 'alias', mapped: cfg.aliases[id] }));
-  return { exposed, aliases, fallback: cfg.fallback || '' };
+  return { exposed, tiers, qianfan, aliases, fallback: cfg.fallback || '' };
 }
 
 // TRAE Work 的模型表（只读，来自上游常量）。试调台要能选它，否则在
@@ -438,11 +458,15 @@ const routes = [
         return sendJSON(res, 400, { error: `未知通道：${route.error.replace('unknown_channel: ', '')}（模型名应为 qoder/xxx、traework/xxx、qwen/xxx 或搭子模型名）` });
       }
       const channel = route.channel;
-      const direct = providerOf(channel);
+      const direct = providerOf(channel, route);
 
       const stream = !!(body && body.stream);
-      // 预算按通道取：搭子下限 65536，直连通道 16384，套错会把小请求凭空撑大
-      const maxTokens = budgetFor(channel, body && body.max_tokens);
+      // 预算按通道取：搭子下限 65536，直连通道 16384，套错会把小请求凭空撑大。
+      // 千帆原生透传例外：语义是「调用方给什么发什么」（网关侧 needsBudget:false），
+      // 钳制会让试调台看到的行径与真实网关不一致
+      const maxTokens = route.rawQianfan
+        ? (Number(body && body.max_tokens) || undefined)
+        : budgetFor(channel, body && body.max_tokens);
 
       const startedAt = Date.now();
       // 请求前拍一次余额快照，用于算这次试调的实测消耗

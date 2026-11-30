@@ -1,30 +1,24 @@
 <template>
   <div class="page">
-    <!-- 回收站入口（批次十六）：五通道共用一个抽屉，按当前通道取各自的后端。
-         放在通道分支之上——它是唯一一个所有通道账号页都要有的公共动作。
-         restoredTick：恢复成功后重挂子组件，让账号列表立刻反映结果。 -->
-    <div class="flex justify-end">
-      <a-button size="small" @click="trashOpen = true">
-        <template #icon><DeleteOutlined /></template>
-        回收站
-      </a-button>
-    </div>
-
     <!-- ============ TRAE Work：凭证自持，多账号可增删 ============ -->
-    <TraeworkAccounts v-if="isTw" :key="`tw-${restoredTick}`" />
+    <TraeworkAccounts v-if="isTw" />
 
     <!-- ============ 千问办公：多账号池，凭证自持（可增删、可设主账号） ============ -->
-    <QwenworkAccounts v-else-if="isQw" :key="`qw-${restoredTick}`" />
+    <QwenworkAccounts v-else-if="isQw" />
 
     <!-- ============ Qoder：多账号池，凭证自持（device flow，不需要客户端） ============ -->
-    <QoderAccounts v-else-if="isQd" :key="`qd-${restoredTick}`" />
+    <QoderAccounts v-else-if="isQd" />
 
     <!-- ============ WorkBuddy：第五通道，双区域，登录流程后置期用导入 ============ -->
-    <WorkBuddyAccounts v-else-if="isWb" :key="`wb-${restoredTick}`" />
+    <WorkBuddyAccounts v-else-if="isWb" />
 
     <!-- ============ 百度搭子：原有页面 ============ -->
     <template v-else>
-    <PageHeader title="账号管理" sub="网页凭证账号池：签到、抽奖、积分与模型轮询" />
+    <PageHeader title="账号管理" sub="网页凭证账号池：签到、抽奖、积分与模型轮询">
+      <template #actions>
+        <TrashButton channel="dumate" @restored="load" />
+      </template>
+    </PageHeader>
 
     <a-alert type="info" show-icon>
       <template #message>百度搭子账号管理</template>
@@ -38,6 +32,7 @@
     </a-alert>
 
     <a-card :bordered="false">
+      <a-alert v-if="loadError" type="error" show-icon :message="loadError" class="mb-3" />
       <div class="card-head-row">
         <div>
           <span class="section-title">账号列表</span>
@@ -46,20 +41,20 @@
           </span>
         </div>
         <a-space>
-          <a-button
-            :loading="checkingAll"
-            :disabled="!enabledCount"
-            @click="checkinAll"
-          >
+          <a-tag v-if="readonly" color="default">viewer 只读</a-tag>
+          <!-- load() 只在挂载/切通道/操作后触发：列表本身没有手动刷新入口，
+               别处改了状态（如另一台设备登录）这里看不到。补一个与任务卡同款 -->
+          <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷 新</a-button>
+          <a-button v-if="!readonly" :loading="checkingAll" :disabled="!enabledCount" @click="checkinAll">
             一键签到
           </a-button>
-          <AccountTransferCard @imported="load" />
-          <a-button type="primary" size="small" @click="openAdd">添加账号</a-button>
+          <AccountTransferCard v-if="!readonly" @imported="load" />
+          <a-button v-if="!readonly" type="primary" size="small" @click="openAdd">添加账号</a-button>
         </a-space>
       </div>
 
-      <a-empty v-if="!accounts.length" description="还没有添加账号">
-        <a-button type="primary" @click="openAdd">添加第一个账号</a-button>
+      <a-empty v-if="!accounts.length" :description="readonly ? '还没有添加账号（viewer 无添加权限）' : '还没有添加账号'">
+        <a-button v-if="!readonly" type="primary" @click="openAdd">添加第一个账号</a-button>
       </a-empty>
 
       <a-row v-else :gutter="[16, 16]">
@@ -78,6 +73,7 @@
               <a-switch
                 size="small"
                 :checked="a.enabled"
+                :disabled="readonly"
                 @change="(v: boolean) => toggle(a, v)"
               />
             </div>
@@ -121,18 +117,15 @@
 
             <div class="mt-3 flex flex-wrap gap-1">
               <a-button size="small" :loading="busy[a.id]" @click="refreshStatus(a)">刷新</a-button>
-              <a-button size="small" :loading="busy[a.id]" @click="checkin(a)">签到</a-button>
-              <a-popconfirm
-                title="确定用掉一次抽奖机会？"
-                @confirm="draw(a)"
-              >
-                <a-button size="small" :disabled="!a.lottery.remaining">抽奖</a-button>
+              <a-button v-if="!readonly" size="small" :loading="busy[a.id]" @click="checkin(a)">签到</a-button>
+              <a-popconfirm v-if="!readonly" title="确定用掉一次抽奖机会？" @confirm="draw(a)">
+                <a-button size="small" :loading="busy[a.id]" :disabled="!a.lottery.remaining">抽奖</a-button>
               </a-popconfirm>
-              <a-button size="small" type="link" @click="openProxy(a)">
+              <a-button v-if="!readonly" size="small" type="link" @click="openProxy(a)">
                 代理{{ a.proxy ? '✓' : '' }}
               </a-button>
               <a-button size="small" type="link" @click="openDetail(a)">详情</a-button>
-              <a-popconfirm title="删除后需重新添加并登录" @confirm="remove(a)">
+              <a-popconfirm v-if="!readonly" title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
                 <a-button size="small" type="link" danger>删除</a-button>
               </a-popconfirm>
             </div>
@@ -155,8 +148,10 @@
         </span>
         <a-space>
           <a-button size="small" :loading="loadingTasks" @click="refreshTasks">刷新</a-button>
-          <a-button size="small" :loading="runningTasks" @click="runTasks">跑任务</a-button>
-          <a-button type="primary" size="small" :loading="drawing" @click="drawAll">一键抽奖</a-button>
+          <a-button v-if="!readonly" size="small" :loading="runningTasks" @click="runTasks">跑任务</a-button>
+          <a-popconfirm v-if="!readonly" title="用掉所有账号的抽奖次数？抽奖不可撤回。" @confirm="drawAll">
+            <a-button type="primary" size="small" :loading="drawing">一键抽奖</a-button>
+          </a-popconfirm>
         </a-space>
       </div>
 
@@ -198,10 +193,12 @@
             size="small"
             style="width: 110px"
             :options="minuteOptions"
+            :disabled="readonly"
           />
           <a-switch
             :checked="sched?.enabled"
             :loading="schedSaving"
+            :disabled="readonly"
             @change="toggleSchedule"
           />
         </a-space>
@@ -223,10 +220,12 @@
 
       <a-table
         size="small"
+        :loading="loading"
         :pagination="false"
         :data-source="taskAccounts"
         :columns="accountTaskColumns"
         row-key="account_id"
+        :sticky="{ offsetHeader: 58 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
@@ -289,6 +288,7 @@
         :data-source="pool?.accounts ?? []"
         :columns="poolColumns"
         row-key="id"
+        :sticky="{ offsetHeader: 58 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
@@ -303,10 +303,12 @@
             </a-tag>
           </template>
           <template v-else-if="column.key === 'points'">
-            {{ record.points !== null ? fmt(record.points) : '—' }}
+            <span class="num">{{ record.points !== null ? fmt(record.points) : '—' }}</span>
           </template>
           <template v-else-if="column.key === 'action'">
+            <!-- 测试会真实打一次模型（消耗积分），viewer 不给入口 -->
             <a-button
+              v-if="!readonly"
               type="link"
               size="small"
               :loading="probing[record.id]"
@@ -443,7 +445,9 @@
       width="640"
     >
       <a-spin :spinning="detailLoading">
-        <template v-if="detail">
+        <a-alert v-if="detailError" type="error" show-icon class="mb-3" :message="detailError"
+          description="详情读取失败；关闭抽屉重试，或先刷新账号状态。" />
+        <template v-else-if="detail">
           <a-alert
             v-if="detail.expired"
             type="error"
@@ -559,19 +563,17 @@
     <SessionBrowser />
 
     </template>
-
-    <!-- 回收站抽屉（批次十六）：五通道共用壳，channel 是唯一取数维度 -->
-    <TrashDrawer v-model:open="trashOpen" :channel="channelStore.current as TrashChannel" @restored="onRestored" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { DeleteOutlined } from '@ant-design/icons-vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
+import TrashButton from '@/components/TrashButton.vue'
 import ExpiringTag from '@/components/ExpiringTag.vue'
 import { useExpiring } from '@/utils/expiringBadge'
 import { App } from 'ant-design-vue'
+import { quietError, clearQuietError } from '@/utils/quietToast'
 import client from '@/api/client'
 import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy } from '@/stores/channel'
 import TraeworkAccounts from '@/components/traework/TraeworkAccounts.vue'
@@ -580,12 +582,16 @@ import QoderAccounts from '@/components/qoder/QoderAccounts.vue'
 import WorkBuddyAccounts from '@/components/workbuddy/WorkBuddyAccounts.vue'
 import SessionBrowser from '@/components/SessionBrowser.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
-import TrashDrawer from '@/components/TrashDrawer.vue'
-import type { TrashChannel } from '@/api/trash'
 import type { WebAccount, AccountStatus, PoolData, PoolAccount } from '@/api/webaccounts'
+import { isAdmin } from '@/stores/auth'
 
 // message 走 App.useApp() 的实例（App.vue 已包 <a-app>），静态 import 拿不到上下文
 const { message } = App.useApp()
+
+// viewer 是只读角色：服务端对所有写操作一律 403。这里把写按钮藏掉——
+// 满屏可点、点了才报错是误导（实测 viewer 视角整页全是可点写按钮）。
+// 读操作（刷新/详情/回收站查看）保留。
+const readonly = computed(() => !isAdmin.value)
 
 // 三条通道三种账号形态：搭子是网页凭证池、千问与 TRAE 都是凭证自持可增删。
 // 后两者的数据由各自的子组件自己拉（字段与搭子不同），这里只做分支。
@@ -594,16 +600,11 @@ const isQw = computed(() => isQwenwork())
 const isQd = computed(() => isQoder())
 const isWb = computed(() => isWorkBuddy())
 
-// 回收站（批次十六）：抽屉开合 + 恢复后的列表刷新信号。
-// 搭子（内联模板）直接调本页的 load()；其余通道重挂子组件（它们自己拉数据）。
-const trashOpen = ref(false)
-const restoredTick = ref(0)
-function onRestored() {
-  if (isTw.value || isQw.value || isQd.value || isWb.value) restoredTick.value++
-  else load()
-}
-
 const accounts = ref<WebAccount[]>([])
+/** load() 原来主请求无 catch：失败只剩 console，页面呈「静默空列表」——
+    账号管理是主操作台，横幅明示失败原因 */
+const loadError = ref('')
+const loading = ref(false)
 
 // 临期角标（批次二十一）：快照通道之一，窗口 30 天（签到积分包天然落在
 // 25~30 天区间，窗口必须 ≥30 天才不会恒空）；按紧迫度把临期账号排前面
@@ -616,6 +617,8 @@ const detailOpen = ref(false)
 const saving = ref(false)
 const checkingAll = ref(false)
 const detailLoading = ref(false)
+// 详情读取失败：失败时抽屉不能停在永久空白（原实现无 catch）
+const detailError = ref('')
 const detail = ref<AccountStatus | null>(null)
 const busy = reactive<Record<number, boolean>>({})
 const probing = reactive<Record<number, boolean>>({})
@@ -651,6 +654,10 @@ const addMode = ref<'browser' | 'manual'>('browser')
 const browserAvailable = ref(true)
 const loginSession = ref<any>(null)
 let pollTimer: any = null
+// 连续失败计数：后端重启期间恒定 1.5s 重打是风暴，指数退避封顶 15s
+let pollFails = 0
+// 「保存成功 → 1.2s 后关弹窗」的定时器句柄（卸载时清）
+let addCloseTimer: ReturnType<typeof setTimeout> | null = null
 
 const loginAlertType = computed(() => {
   const s = loginSession.value?.status
@@ -715,9 +722,19 @@ function checkinColor(r: string) {
 
 async function load() {
   loadExpiring() // 独立数据源（临期快照），不阻塞账号列表
-  const { data } = await client.get('/web-accounts')
-  accounts.value = data.accounts
-  loginUrl.value = data.login_url
+  loading.value = true
+  try {
+    const { data } = await client.get('/web-accounts')
+    accounts.value = data.accounts
+    loginUrl.value = data.login_url
+    clearQuietError('web-accounts')
+    loadError.value = ''
+  } catch (e: any) {
+    loadError.value = e?.response?.data?.error || '读取账号列表失败——点「刷新」重试'
+    quietError(message.error, 'web-accounts', loadError.value)
+  } finally {
+    loading.value = false
+  }
   // 池状态单独取：它依赖网关进程，网关没起时其余信息仍要能显示
   try {
     const { data: p } = await client.get('/web-accounts/pool')
@@ -891,16 +908,29 @@ async function startBrowserLogin() {
 
 async function pollLogin() {
   const q = form.name ? `?name=${encodeURIComponent(form.name)}` : ''
-  const { data } = await client.get(`/web-accounts/login/poll${q}`)
-  loginSession.value = data
-  if (data.status === 'saved') {
-    stopPoll()
-    message.success(`已添加账号：${data.account?.name ?? ''}`)
-    await load()
-    setTimeout(() => { addOpen.value = false }, 1200)
-  } else if (data.status === 'failed' || data.status === 'cancelled') {
-    stopPoll()
-    if (data.status === 'failed') message.error(data.message || '登录失败')
+  try {
+    const { data } = await client.get(`/web-accounts/login/poll${q}`)
+    loginSession.value = data
+    if (data.status === 'saved') {
+      stopPoll()
+      pollFails = 0
+      message.success(`已添加账号：${data.account?.name ?? ''}`)
+      await load()
+      if (addCloseTimer) clearTimeout(addCloseTimer)
+      addCloseTimer = setTimeout(() => { addOpen.value = false }, 1200)
+    } else if (data.status === 'failed' || data.status === 'cancelled') {
+      stopPoll()
+      if (data.status === 'failed') message.error(data.message || '登录失败')
+    } else {
+      pollFails = 0
+    }
+  } catch (e: any) {
+    // 原实现无 catch：一次网络错误 = 游离 rejection，且 interval 不停、每 tick 再抛
+    pollFails += 1
+    if (pollFails >= 3) {
+      stopPoll()
+      message.error(e?.response?.data?.error || '轮询登录状态失败，已停止（可重新点「浏览器登录」）')
+    }
   }
 }
 
@@ -1000,9 +1030,13 @@ async function toggle(a: WebAccount, v: boolean) {  await client.patch(`/web-acc
 }
 
 async function remove(a: WebAccount) {
-  await client.delete(`/web-accounts/${a.id}`)
-  message.success('已移入回收站（30 天内可恢复）')
-  await load()
+  try {
+    await client.delete(`/web-accounts/${a.id}`)
+    message.success('已移入回收站（30 天内可恢复）')
+    await load()
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || e?.message || '删除失败')
+  }
 }
 
 async function checkin(a: WebAccount) {
@@ -1058,9 +1092,13 @@ async function openDetail(a: WebAccount) {
   detailOpen.value = true
   detailLoading.value = true
   detail.value = null
+  detailError.value = ''
   try {
     const { data } = await client.get(`/web-accounts/${a.id}/status`)
     detail.value = data
+    detailError.value = ''
+  } catch (e: any) {
+    detailError.value = e?.response?.data?.error || e?.message || '读取详情失败'
   } finally {
     detailLoading.value = false
   }
@@ -1071,6 +1109,12 @@ async function openDetail(a: WebAccount) {
 // 在 Qoder / WorkBuddy 通道下打开本页会去打搭子的 /web-accounts 与
 // /login-url（无账号时 502/空数据），纯属多余请求。
 const isDirectView = () => isTw.value || isQw.value || isQd.value || isWb.value
+
+// 浏览器登录等待中切走页面：不清理的话轮询与关弹窗定时器在卸载后继续跑
+onBeforeUnmount(() => {
+  stopPoll()
+  if (addCloseTimer) { clearTimeout(addCloseTimer); addCloseTimer = null }
+})
 
 onMounted(async () => {
   if (isDirectView()) return

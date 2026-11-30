@@ -82,7 +82,14 @@ function log(...args) {
 // textContent 渲染）。这里补最后一块：**安全响应头**。
 //
 // CSP 的取舍（实测调出来的，别「收紧」）：
-//   script-src 'self'             Vite 的 chunk 全是同源文件，没有内联 script
+//   script-src 'self' 'sha256-gvo7…'  Vite 的 chunk 全是同源文件；但 index.html
+//                                 的 head 里有一个**防白闪主题判定内联脚本**
+//                                 （首帧同步执行，不能外链）。P2-21 加固时漏算
+//                                 了它——CSP 拦截后脚本从未执行，深色用户每次
+//                                 进页白闪（探针每页必刷 CSP 报错才暴露）。
+//                                 **改 index.html 那段脚本必须同步换这里的
+//                                 hash**，test/unit/admin-security-headers.test.js
+//                                 有断言锁（从 dist/index.html 现算比对）。
 //   style-src 'self' 'unsafe-inline'  Vue 的 :style 绑定与 ECharts 的内联
 //                                 样式都是 style 属性（style-src-attr 继承
 //                                 style-src），不放开页面会裸奔
@@ -92,9 +99,10 @@ function log(...args) {
 //   object-src 'none'; base-uri 'none'  收窄插件与 <base> 注入面
 // 管理端只绑 127.0.0.1，CSP 是纵深防御而不是唯一防线——但「公网化之前
 // 必须做」的就是这一块，现在补齐后公网化只剩改监听地址一件事。
+const THEME_SCRIPT_HASH = 'sha256-gvo7ZKLQWWMvSrWrCbJGRqP0hvg7pmArJf1p048VL9E=';
 const CSP_HTML = [
   "default-src 'self'",
-  "script-src 'self'",
+  `script-src 'self' '${THEME_SCRIPT_HASH}'`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "connect-src 'self'",
@@ -213,6 +221,9 @@ router.mount(PREFIX + '/stats', statsRoutes);
 router.mount(PREFIX + '/usage', usageRoutes);
 router.mount(PREFIX + '/reqlogs', reqlogRoutes);
 router.mount(PREFIX + '/chatlab', chatlabRoutes);
+// 媒体与搜索（生图 / TTS / 视频 / 联网搜索 / 图搜）：此前只有 OpenAI 协议入口，
+// 管理端没有任何页面——进程内直调 media.js 与 qwenwork/search.js（chatlab 同模式）
+router.mount(PREFIX + '/media', require('./routes/media').routes);
 router.mount(PREFIX + '/models', modelsRoutes);
 // 路由组（P1-7）：只读观测面（当前会走谁 / 跳过了谁 / 配置里被丢弃的条目）
 router.mount(PREFIX + '/route-groups', require('./routes/route-groups').routes);

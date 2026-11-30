@@ -43,7 +43,7 @@
           <span class="section-title">条目明细</span>
           <a-space>
             <span class="text-xs text-slate-400">
-              已选 <span class="num text-slate-200">{{ selectedNames.length }}</span> 项 /
+              已选 <span class="num" style="color: var(--lab-text)">{{ selectedNames.length }}</span> 项 /
               <span class="num">{{ fmtBytes(selectedBytes) }}</span>
             </span>
             <a-button size="small" type="primary" danger :disabled="!selectedNames.length" @click="openPreview">
@@ -67,6 +67,7 @@
           row-key="name"
           size="small"
           :pagination="{ pageSize: 20, showSizeChanger: false }"
+          :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'pick'">
@@ -162,6 +163,8 @@ import {
   type CleanupItem,
   type CleanupRefused,
 } from '@/api/storage'
+import { fmtTime } from '@/utils/format'
+import { fmtBytes } from '@/utils/format'
 
 const { message } = App.useApp()
 
@@ -213,17 +216,6 @@ function catColor(id: StorageCategoryId): string {
     other: 'default',
   }
   return map[id]
-}
-
-function fmtBytes(n: number | undefined): string {
-  if (!n && n !== 0) return '—'
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
-  return `${(n / 1024 / 1024).toFixed(2)} MB`
-}
-function fmtTime(ts: number | null | undefined): string {
-  if (!ts) return '—'
-  return new Date(ts).toLocaleString('zh-CN', { hour12: false })
 }
 
 function togglePick(name: string, on: boolean) {

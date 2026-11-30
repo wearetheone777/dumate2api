@@ -453,11 +453,22 @@ const routes = [
       // credits 账本按 req_id 索引（与请求日志同一关联键）
       const costByReqId = credits.indexByReqId();
 
+      // 区域口径与 /usage/overview（usage.js 的 filterRegion）一致：
+      //   · 行内 region 缺失的历史行（chatlab 时代没记区域，实测 118 条全空）
+      //     按「缺省 = 国内」归——严格相等会把它们整批滤没，用量分析显示 0
+      //     而请求日志里明明有流量；
+      //   · 术语归一：网关路径落的是 'intl'（server.js 的 onAccount），chatlab
+      //     落的是 'global'（页面 regionParam），两边必须折到同一个词再比。
+      const wantRegion = region === 'global' ? 'intl' : region;
       const rows = reqlog.read({
         limit: 0,
-        filter: (r) => r && r.channel === 'qoder'
-          && r.ts >= since
-          && (!region || String(r.region || '') === region),
+        filter: (r) => {
+          if (!r || r.channel !== 'qoder' || r.ts < since) return false;
+          if (!wantRegion) return true;
+          const raw = String(r.region || '');
+          const reg = raw === '' ? 'cn' : (raw === 'global' ? 'intl' : raw);
+          return reg === wantRegion;
+        },
       }).rows;
 
       const okRows = rows.filter((r) => r.status >= 200 && r.status < 400);

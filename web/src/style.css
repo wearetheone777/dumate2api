@@ -227,6 +227,18 @@ body::before {
 .ant-table-thead > tr > th::before {
   display: none !important;
 }
+/* 窄屏下顶栏折成多行（MainLayout 的 ≤1366px 媒体查询，与顶栏换行断点
+   必须一致），表格粘性表头的 58px 偏移不再对得齐顶栏底缘——窄屏干脆
+   关掉粘性，回到普通滚动。sticky 是桌面增强：桌面端长表才滚得深。
+   注意 sticky 落在表头容器（ant-table-sticky-holder，antd-vue 由它整体
+   钉住、th 跟随），不是 th 本身——选择器打 th 上永远无效（2026-11-29
+   仪表盘实测：th 无内联样式，holder 才有 position:sticky; top:58px）。 */
+@media (max-width: 1366px) {
+  .ant-table-sticky-holder {
+    position: static !important;
+    top: auto !important;
+  }
+}
 .ant-table-tbody > tr > td {
   border-bottom: 1px solid var(--lab-border);
   padding: 10px 12px !important;
@@ -242,6 +254,15 @@ body::before {
 .ant-table-tbody > tr.row-selected > td {
   background: var(--lab-primary-dim) !important;
 }
+/* 窄屏下宽表在卡片内横向滚，而不是把整页撑出横向滚动条：
+   操作列按钮被裁一半 + 页面能左右晃几十 px（实测 /keys 640px 横向 scrollWidth 670/630）。
+   只压 ≤768px——桌面端宽表有粘性表头接管，横滚会破坏列对齐的阅读流。 */
+@media (max-width: 768px) {
+  .ant-table-wrapper {
+    overflow-x: auto;
+  }
+}
+
 /* 表格里的数字对齐：等宽 + 右对齐由列定义决定，这里只统一字形 */
 .ant-table-tbody .num {
   font-family: var(--lab-mono);
@@ -423,6 +444,13 @@ button:focus-visible,
   .page > *:nth-child(4) { animation-delay: 0.17s; }
   .page > *:nth-child(5) { animation-delay: 0.22s; }
   .page > *:nth-child(6) { animation-delay: 0.27s; }
+}
+/* 嵌套 .page：聚合壳（*TabsView / WebAccountsView / AccountView）与被嵌
+   视图都带 .page，内层的 .page > * 会再跑一遍错峰——双重 translate、
+   节奏失效。只让最外层编排：内层的子元素不再各自动画，内层 .page 整体
+   作为外层的一个直接子元素照常浮起。 */
+.page .page > * {
+  animation: none;
 }
 
 /* ============================================================
@@ -899,6 +927,30 @@ html.dark .text-slate-800 { color: #e6edf7; }
 html.dark .bg-slate-50 { background-color: var(--lab-surface-2); }
 html.dark .bg-slate-300 { background-color: #33455f; }
 html.dark .bg-slate-800 { background-color: #1b2739; }
+
+/* ---------- Tailwind 语义状态色的深色重映射 ----------
+   -600/-700 档是为白底校准的深色字（白底对比 4.5:1+），放到近黑底
+   （--lab-surface #111a29）上骤降到 ≈2:1——「成功/警告/失败」是关键
+   信息，不能糊。按 slate-* 同款模式提亮到 400 档（与 --lab-* 深色
+   信号色同值：red-600→#f87171 = --lab-danger、cyan-700→#22d3ee =
+   --lab-primary、emerald-600→#34d399 = --lab-ok、amber-700→#fbbf24 =
+   --lab-warn）。400/500 档本身够亮，不动。grep 实测无 hover:/dark:
+   变体混用，bg-* 健康条都是 400/500 档不受影响。 */
+html.dark .text-orange-700 { color: #fb923c; }
+html.dark .text-orange-600 { color: #fb923c; }
+html.dark .text-red-700 { color: #f87171; }
+html.dark .text-red-600 { color: #f87171; }
+html.dark .text-green-700 { color: #4ade80; }
+html.dark .text-cyan-700 { color: #22d3ee; }
+html.dark .text-cyan-600 { color: #22d3ee; }
+html.dark .text-amber-700 { color: #fbbf24; }
+html.dark .text-amber-600 { color: #fbbf24; }
+html.dark .text-emerald-700 { color: #34d399; }
+html.dark .text-emerald-600 { color: #34d399; }
+html.dark .text-sky-700 { color: #38bdf8; }
+html.dark .text-sky-600 { color: #38bdf8; }
+html.dark .text-rose-600 { color: #fb7185; }
+html.dark .text-blue-600 { color: #60a5fa; }
 
 /* ---------- 深色下的 AntD 细节修正 ----------
    darkAlgorithm 已经处理了大头，剩下三处是它按浅色语义推导、

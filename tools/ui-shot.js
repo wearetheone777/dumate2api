@@ -56,6 +56,9 @@ const REGION = arg('region', '');
 // 点击操作：--click "文本" 会找第一个 innerText 完全匹配的可点元素并点击，
 // 用于「点开某个按钮后才出现的内容」（如成长中心的「查询」）
 const CLICKS = args('click');
+// 会话 cookie（dumate_admin 的 token）：给不了明文密码时的登录方式。
+// cookie 是 HttpOnly，document.cookie 写不进去，必须走 CDP Network.setCookie。
+const COOKIE = String(arg('cookie', ''));
 const EDGE = arg('edge', 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe');
 
 function httpJson(urlPath, port) {
@@ -173,6 +176,14 @@ async function main() {
     const status = lr.result && lr.result.value;
     if (status !== 200) { console.error('登录失败 HTTP', status); process.exit(1); }
     console.log('登录 OK');
+  } else if (COOKIE) {
+    await cdp.send('Network.enable');
+    const cr = await cdp.send('Network.setCookie', {
+      name: 'dumate_admin', value: COOKIE, url: origin,
+      httpOnly: true, sameSite: 'Lax',
+    });
+    if (!cr.success) { console.error('cookie 写入失败'); process.exit(1); }
+    console.log('会话 cookie 已注入');
   }
 
   // ---- 2. 设置通道/区域（必须在导航到目标页之前：store 从 localStorage 读初始值）----

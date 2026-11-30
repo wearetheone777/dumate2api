@@ -2,6 +2,8 @@
   <div class="page">
     <PageHeader title="API Key" sub="网关鉴权密钥与来源白名单" />
 
+    <a-alert v-if="loadErr" type="error" show-icon :message="loadErr" class="mb-1" />
+
     <a-alert
       :type="data?.require_key ? 'success' : data?.require_key === false ? 'warning' : 'info'"
       show-icon
@@ -79,10 +81,12 @@
 
       <a-table
         size="small"
+        :loading="loading"
         :pagination="false"
         :data-source="data?.keys ?? []"
         :columns="columns"
         row-key="id"
+        :sticky="{ offsetHeader: 58 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
@@ -137,8 +141,11 @@
             <div v-if="quotaText(record).over" class="text-xs text-rose-500">已超限 · 429 至本地零点</div>
           </template>
           <template v-else-if="column.key === 'usage'">
-            <div class="num">{{ record.usage.requests }} 次</div>
-            <div class="num text-xs text-slate-400">{{ compact(record.usage.total_tokens) }} tokens</div>
+            <!-- 次数与 token 同一行：竖排会把行高撑到 5 行，表格一屏放不下几把 key -->
+            <div class="num">
+              {{ record.usage.requests }} 次
+              <span class="text-xs text-slate-400">· {{ compact(record.usage.total_tokens) }} tokens</span>
+            </div>
             <!-- 按通道拆开：同一把 key 可能两条通道都在用，合并就看不出分别跑了多少 -->
             <div v-if="record.usage.channels && Object.keys(record.usage.channels).length > 1" class="text-xs mt-1">
               <a-tag
@@ -176,8 +183,10 @@
         </template>
       </a-table>
 
-      <!-- 空态交给表格自带的 "No data"：再叠一个 a-empty 会并排出现两个空提示 -->
-      <div v-if="!data?.keys.length" class="hint-text mt-2">
+      <!-- 空态交给表格自带的 "No data"：再叠一个 a-empty 会并排出现两个空提示。
+           data 为 null（读取中/读取失败）时不能说「还没有」——那是不知道，
+           不是真没有；加载中由表格 :loading 表达，失败由页头横幅表达 -->
+      <div v-if="data && !data.keys.length" class="hint-text mt-2">
         还没有 API Key。{{ isAdmin ? '点右上角「新建 Key」签发第一把。' : '请联系管理员创建。' }}
       </div>
     </a-card>
@@ -263,9 +272,9 @@
         </a-form-item>
         <a-form-item label="每日配额" extra="0 = 不限。超限后该 key 的请求一律 429（客户端自动退避），本地零点重置。适合把 key 发给别人时设上限。">
           <a-space>
-            <a-input-number v-model:value="form.quotaRequests" :min="0" :step="100" style="width: 130px" />
+            <a-input-number v-model:value="form.quotaRequests" :min="0" :max="10000000" :precision="0" :step="100" style="width: 130px" />
             <span class="text-xs text-slate-400">次 / 日</span>
-            <a-input-number v-model:value="form.quotaTokens" :min="0" :step="10000" style="width: 150px" />
+            <a-input-number v-model:value="form.quotaTokens" :min="0" :max="1e12" :precision="0" :step="10000" style="width: 150px" />
             <span class="text-xs text-slate-400">tokens / 日</span>
           </a-space>
         </a-form-item>
@@ -315,11 +324,15 @@ import CcSwitchDialog from '@/components/CcSwitchDialog.vue'
 import { App as AntApp } from 'ant-design-vue'
 import dayjs, { type Dayjs } from 'dayjs'
 import client from '@/api/client'
-import { channelStore, isTraework, isQwenwork, isQoder, channelLabel } from '@/stores/channel'
+import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy, channelLabel } from '@/stores/channel'
 import { isAdmin } from '@/stores/auth'
 import type { ApiKey, KeysData } from '@/api/keys'
+import { fmtTime, compact } from '@/utils/format'
 
 const data = ref<KeysData | null>(null)
+const loading = ref(false)
+// 读取失败横幅：失败时列表为空，没有它会把「读取失败」读成「还没有 key」
+const loadErr = ref('')
 // message 走 App.useApp() 的上下文（App.vue 已包 <a-app>），静态方法拿不到主题上下文
 const { message } = AntApp.useApp()
 const modelOptions = ref<Array<{ label: string; value: string }>>([])
@@ -359,6 +372,7 @@ const tagFor = (ch: string | number): string[] => usageTag[String(ch)] ?? [Strin
 const isTw = computed(() => isTraework())
 const isQw = computed(() => isQwenwork())
 const isQd = computed(() => isQoder())
+const isWb = computed(() => isWorkBuddy())
 
 const form = reactive({
   name: '',
@@ -402,15 +416,16 @@ const regionOptions = [
 ]
 
 const columns = [
-  { title: '名称', key: 'name', width: '15%' },
-  { title: '通道', key: 'channel', width: '8%' },
-  { title: '区域', key: 'region', width: '7%' },
-  { title: '状态', key: 'state', width: '8%' },
-  { title: '限制', key: 'limits', width: '17%' },
-  { title: '今日/限额', key: 'quota', width: '15%' },
-  { title: '用量', key: 'usage', width: '16%' },
+  // 合计 100%：原先是 111%，最后两列必被挤压（2026-11-30 修正）
+  { title: '名称', key: 'name', width: '14%' },
+  { title: '通道', key: 'channel', width: '6%' },
+  { title: '区域', key: 'region', width: '6%' },
+  { title: '状态', key: 'state', width: '7%' },
+  { title: '限制', key: 'limits', width: '16%' },
+  { title: '今日/限额', key: 'quota', width: '14%' },
+  { title: '用量', key: 'usage', width: '15%' },
   { title: '有效期', key: 'expires', width: '10%' },
-  { title: '操作', key: 'action', width: '15%' },
+  { title: '操作', key: 'action', width: '12%' },
 ]
 
 // 配额列：今日用量 vs 每日限额。超限红色（网关正在对该 key 回 429）。
@@ -433,9 +448,7 @@ function quotaText(k: ApiKey) {
   return { used, over, text: parts.join(' · ') }
 }
 
-const compact = (n: number) =>
-  n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : String(n)
-const dateText = (ts: number) => new Date(ts).toLocaleString('zh-CN')
+const dateText = fmtTime
 
 function stateText(k: ApiKey) {
   if (!k.enabled) return '已停用'
@@ -455,8 +468,17 @@ const ipList = computed(() =>
 async function load() {
   // 列表全量（2026-11-01 用户要求）：API Key 管理页显示所有 key，
   // 不再随顶栏通道切换过滤——通道归属在「通道」列一眼可见
-  const { data: d } = await client.get('/keys')
-  data.value = d
+  loading.value = true
+  try {
+    const { data: d } = await client.get('/keys')
+    data.value = d
+    loadErr.value = ''
+  } catch (e: any) {
+    // 失败保留旧列表；横幅说明原因，避免空表被读成「还没有 key」
+    loadErr.value = e?.response?.data?.error || e?.message || '读取 API Key 失败'
+  } finally {
+    loading.value = false
+  }
   try {
     const { data: g } = await client.get('/models/gateway-list')
     modelOptions.value = (g.data || []).map((m: any) => ({ label: m.id, value: m.id }))
@@ -469,9 +491,12 @@ function openCreate() {
   form.ipText = ''
   form.models = []
   form.accounts = []
-  // 在千问/TRAE 通道下新建，默认绑定到该通道——用户在这一页点「新建」，
-  // 想要的显然是能调该通道模型的 key
-  form.channel = isQw.value ? 'qwenwork' : isTw.value ? 'traework' : isQd.value ? 'qoder' : ''
+  // 在千问/TRAE/Qoder/WorkBuddy 通道下新建，默认绑定到该通道——用户在这一页
+  // 点「新建」，想要的显然是能调该通道模型的 key。五条通道齐全，别漏 isWb
+  form.channel = isQw.value ? 'qwenwork' : isTw.value ? 'traework'
+    : isQd.value ? 'qoder' : isWb.value ? 'workbuddy' : ''
+  // 区域也必须重置：上一次编辑过「仅国际」的 key 后取消，再点新建会静默带上 intl
+  form.region = ''
   form.expiresAt = null
   form.note = ''
   form.quotaRequests = 0
@@ -551,15 +576,25 @@ async function save() {
 }
 
 async function toggle(k: ApiKey, v: boolean) {
-  await client.patch(`/keys/${k.id}`, { enabled: v })
-  message.success(v ? '已启用' : '已停用')
-  await load()
+  try {
+    await client.patch(`/keys/${k.id}`, { enabled: v })
+    message.success(v ? '已启用' : '已停用')
+    await load()
+  } catch (e: any) {
+    // 失败要让开关回滚到真实状态（load 会拿服务端数据覆盖），并说明原因
+    message.error(e?.response?.data?.error || '切换失败')
+    await load()
+  }
 }
 
 async function remove(k: ApiKey) {
-  await client.delete(`/keys/${k.id}`)
-  message.success('已删除')
-  await load()
+  try {
+    await client.delete(`/keys/${k.id}`)
+    message.success('已删除')
+    await load()
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '删除失败')
+  }
 }
 
 const viewOpen = ref(false)

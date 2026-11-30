@@ -405,8 +405,9 @@
               </a-tag>
             </template>
             <template v-else-if="column.key === 'accounts'">
-              <span class="text-xs">{{ record.accountCount }} 个号</span>
-              <span class="text-xs text-slate-400">（{{ record.accounts.join('、') }}）</span>
+              <a-tooltip :title="(record.accounts || []).join('、')">
+                <span class="truncate block">{{ (record.accounts || []).join('、') || '—' }}</span>
+              </a-tooltip>
             </template>
             <template v-else-if="column.key === 'earliest'">
               <span class="num text-xs">{{ msText(record.earliestInMs) }}</span>
@@ -441,12 +442,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { App } from 'ant-design-vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { qoderApi } from '@/api/qoder'
 import type { QoderAccount, QoderAutoCheckin, QoderRuntime, QoderRuntimeConfig, QoderModelLocks } from '@/api/qoder'
-import { regionParam } from '@/stores/region'
+import { regionParam, regionStore } from '@/stores/region'
+import { fmtTime } from '@/utils/format'
 import { isAdmin } from '@/stores/auth'
 
 const { message } = App.useApp()
@@ -526,7 +528,7 @@ const modelLocks = ref<QoderModelLocks>({
 })
 const lockColumns = [
   { title: '模型', key: 'model', width: '26%' },
-  { title: '被锁账号', key: 'accounts', width: '20%' },
+  { title: '被锁账号', key: 'accounts', width: '20%', ellipsis: true },
   { title: '最早解锁', key: 'earliest', width: '13%' },
   { title: '全池解锁', key: 'allClear', width: '13%' },
   { title: '原因', key: 'reason' },
@@ -565,10 +567,7 @@ function fmtQ(v: number | null | undefined) {
   const n = Number(v)
   return Math.abs(n) >= 100 ? n.toFixed(0) : n.toFixed(2)
 }
-function dateText(ts: number | null) {
-  if (!ts) return '—'
-  return new Date(ts).toLocaleString('zh-CN', { hour12: false })
-}
+const dateText = fmtTime
 function triggerText(t: string) {
   return ({ scheduled: '定时', catchup: '补跑', manual: '手动', enable: '启用即跑' } as Record<string, string>)[t] || t
 }
@@ -654,6 +653,9 @@ async function loadAll() {
   try { await Promise.all([loadRuntime(), loadAuto(), loadLocks(), loadCredentials()]) } finally { loading.value = false }
 }
 
+// 切区域重拉（顶栏统一切换）：模型锁池与凭证健康按区域过滤，不重拉会看到旧区域的残留
+watch(() => regionStore.current, () => { loadLocks(); loadCredentials() })
+
 function refreshText(a: QoderAccount) {
   if (!a.refreshExpiresAt) return '未知'
   const ms = a.refreshExpiresAt - Date.now()
@@ -726,19 +728,25 @@ async function toggleAuto(enabled?: boolean, includeIntl?: boolean) {
   }
 }
 
+// 触发后延迟回读的定时器句柄：4s 内切走页面时要在卸载时清掉
+let autoRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
 async function runAuto() {
   autoBusy.value = true
   try {
     await qoderApi.runAutocheckin()
     message.success('已触发，一轮完成后刷新可见结果')
     // 一轮要打上游若干次，给一点时间再回读
-    setTimeout(loadAuto, 4000)
+    autoRefreshTimer = setTimeout(loadAuto, 4000)
   } catch (e: any) {
     message.error(e?.response?.data?.error || '触发失败')
   } finally { autoBusy.value = false }
 }
 
 onMounted(loadAll)
+onBeforeUnmount(() => {
+  if (autoRefreshTimer) { clearTimeout(autoRefreshTimer); autoRefreshTimer = null }
+})
 </script>
 
 <style scoped>

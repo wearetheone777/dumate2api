@@ -6,17 +6,18 @@
           size="small"
           class="ghost-btn"
           :loading="loading"
-          :disabled="!enabledCount"
+          :disabled="readonly || !enabledCount"
           @click="checkinAll"
         >
           一键签到
         </a-button>
-        <a-button size="small" class="ghost-btn" :loading="phoneLoading" @click="refreshPhone">
+        <a-button v-if="!readonly" size="small" class="ghost-btn" :loading="phoneLoading" @click="refreshPhone">
           补手机号
         </a-button>
+        <TrashButton channel="traework" @restored="load" />
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
-        <AccountTransferCard @imported="load" />
-        <a-button type="primary" size="small" @click="openLogin">添加账号</a-button>
+        <AccountTransferCard v-if="!readonly" @imported="load" />
+        <a-button v-if="!readonly" type="primary" size="small" @click="openLogin">添加账号</a-button>
       </template>
     </PageHeader>
 
@@ -69,10 +70,10 @@
              单条失败不影响其余。「恢复」默认保留上游冷却，force 才清。 -->
         <a-space v-if="selectedIds.length" size="6">
           <span class="text-xs text-slate-400">已选 {{ selectedIds.length }} 个</span>
-          <a-button size="small" :loading="batchBusy" @click="runBatch('checkin')">批量签到</a-button>
+          <a-button v-if="!readonly" size="small" :loading="batchBusy" @click="runBatch('checkin')">批量签到</a-button>
           <a-button size="small" :loading="batchBusy" @click="runBatch('probe')">探活</a-button>
-          <a-button size="small" :loading="batchBusy" @click="runBatch('pause')">暂停</a-button>
-          <a-button size="small" :loading="batchBusy" @click="runBatch('resume')">恢复</a-button>
+          <a-button v-if="!readonly" size="small" :loading="batchBusy" @click="runBatch('pause')">暂停</a-button>
+          <a-button v-if="!readonly" size="small" :loading="batchBusy" @click="runBatch('resume')">恢复</a-button>
           <a-button size="small" :loading="batchBusy" @click="runBatch('export')">导出</a-button>
           <a-button size="small" type="link" @click="selectedIds = []">取消选择</a-button>
         </a-space>
@@ -125,7 +126,7 @@
                   <a-switch
                     size="small"
                     :checked="a.enabled"
-                    :disabled="busy[a.id]"
+                    :disabled="readonly || busy[a.id]"
                     @change="(v: boolean) => toggle(a, v)"
                   />
                 </label>
@@ -134,7 +135,7 @@
                   <a-switch
                     size="small"
                     :checked="a.modelEnabled !== false"
-                    :disabled="busy[a.id]"
+                    :disabled="readonly || busy[a.id]"
                     @change="(v: boolean) => toggleModel(a, v)"
                   />
                 </label>
@@ -202,11 +203,11 @@
             </div>
 
             <div class="mt-3 flex flex-wrap gap-1">
-              <a-button size="small" :loading="busy[a.id]" @click="checkin(a)">签到</a-button>
+              <a-button v-if="!readonly" size="small" :loading="busy[a.id]" @click="checkin(a)">签到</a-button>
               <!-- 人工恢复（P0-3）：冷却/熔断/凭证拒绝的号，这条是唯一出口。
                    与上面的「恢复」批量按钮不同——它总是清，不保留上游冷却 -->
-              <a-button size="small" :loading="busy[a.id]" @click="recover(a)">恢复</a-button>
-              <a-popconfirm title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
+              <a-button v-if="!readonly" size="small" :loading="busy[a.id]" @click="recover(a)">恢复</a-button>
+              <a-popconfirm v-if="!readonly" title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
                 <a-button size="small" danger>删除</a-button>
               </a-popconfirm>
             </div>
@@ -346,20 +347,26 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { App } from 'ant-design-vue'
 import PageHeader from '@/components/PageHeader.vue'
+import TrashButton from '@/components/TrashButton.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import { channelStore, isTraework } from '@/stores/channel'
 import { regionStore, regionParam, isIntlRegion } from '@/stores/region'
+import { isAdmin } from '@/stores/auth'
 import { traeworkApi } from '@/api/traework'
 import type { TraeworkAccount, TraeworkCreditRow, TraeworkIntlPlan, TraeworkStatus } from '@/api/traework'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
 import ExpiringTag from '@/components/ExpiringTag.vue'
 import { useExpiring } from '@/utils/expiringBadge'
+import { fmtTime } from '@/utils/format'
 
 // message 走 App.useApp() 的实例（App.vue 已包 <a-app>），静态 import 拿不到上下文
 const { message } = App.useApp()
+
+// viewer 只读：写按钮藏/禁（服务端本就 403）
+const readonly = computed(() => !isAdmin.value)
 
 const status = ref<TraeworkStatus | null>(null)
 const credits = ref<{ count: number; rows: TraeworkCreditRow[] } | null>(null)
@@ -464,6 +471,8 @@ const loginExpiresAt = ref(0)
 const loginRemain = ref(0)
 const cancelLoading = ref(false)
 let loginTimer: ReturnType<typeof setTimeout> | null = null
+// 连续失败计数：供轮询退避用（成功后清零）
+let loginPollFails = 0
 let loginTick: ReturnType<typeof setInterval> | null = null
 // 账号区域跟随顶栏切换器（当前区域视图）——两个独立视图各登各区的账号
 const loginRegion = computed<'cn' | 'intl'>(() => regionStore.current)
@@ -532,7 +541,7 @@ function tokenExpired(a: TraeworkAccount) {
   return !!a.expiresAt && Date.now() >= a.expiresAt
 }
 
-const dateText = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: false })
+const dateText = fmtTime
 
 // lastError 只在换票/请求成功时才清空，会停在旧错误上。新鲜度判定收敛到
 // utils/lastError.ts（无时间戳的旧数据一律当陈旧，不当成当前故障）。
@@ -558,14 +567,25 @@ async function load() {
 }
 
 async function toggle(a: TraeworkAccount, v: boolean) {
-  await traeworkApi.patchAccount(a.id, { enabled: v })
-  await load()
+  try {
+    await traeworkApi.patchAccount(a.id, { enabled: v })
+    await load()
+  } catch (e: any) {
+    // 失败要让开关回弹到真实状态（load 拿服务端数据覆盖）并说明原因
+    message.error(e?.response?.data?.error || e?.message || '切换失败')
+    await load()
+  }
 }
 
 /** 模型请求开关（P0-4）：与总闸分开，关闭后账号仍能签到领积分 */
 async function toggleModel(a: TraeworkAccount, v: boolean) {
-  await traeworkApi.patchAccount(a.id, { modelEnabled: v })
-  await load()
+  try {
+    await traeworkApi.patchAccount(a.id, { modelEnabled: v })
+    await load()
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || e?.message || '切换失败')
+    await load()
+  }
 }
 
 /** 单账号人工恢复：清冷却/熔断/401 计数并清掉 lastError 牌子 */
@@ -575,15 +595,21 @@ async function recover(a: TraeworkAccount) {
     const { data } = await traeworkApi.recoverAccount(a.id)
     message.success(data.revived ? '已恢复（冷却/熔断/计数已清）' : '已恢复（本来就没有冷却）')
     await load()
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || e?.message || '恢复失败')
   } finally {
     busy[a.id] = false
   }
 }
 
 async function remove(a: TraeworkAccount) {
-  await traeworkApi.removeAccount(a.id)
-  message.success('已移入回收站（30 天内可恢复）')
-  await load()
+  try {
+    await traeworkApi.removeAccount(a.id)
+    message.success('已移入回收站（30 天内可恢复）')
+    await load()
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || e?.message || '删除失败')
+  }
 }
 
 async function checkin(a: TraeworkAccount) {
@@ -678,7 +704,7 @@ function gotoPaste() {
 }
 
 /** 轮询回环登录状态直到终态 */
-function scheduleLoginPoll() {
+function scheduleLoginPoll(delayMs = 1500) {
   const sid = loginSessionId.value
   if (!sid) return
   loginTimer = setTimeout(async () => {
@@ -700,12 +726,15 @@ function scheduleLoginPoll() {
         if (data.error) loginError.value = data.error
         return
       }
+      loginPollFails = 0
       scheduleLoginPoll()
     } catch (e: any) {
-      // 网络抖动不该打死整个流程：继续轮询（终态由后端给）
-      scheduleLoginPoll()
+      // 网络抖动不该打死整个流程：继续轮询（终态由后端给）。
+      // 但恒定 1.5s 重打在后端重启期间是持续风暴——连续失败指数退避，封顶 15s
+      loginPollFails += 1
+      scheduleLoginPoll(Math.min(1500 * 2 ** (loginPollFails - 1), 15000))
     }
-  }, 1500)
+  }, delayMs)
 }
 
 /** 取消这次回环登录：停轮询 + 让后端关掉监听 */
@@ -802,6 +831,10 @@ async function submitCallback() {
 
 // 本页只在 TRAE 通道下有意义——其余通道由 WebAccountsView 的对应分支渲染
 onMounted(() => { if (isTraework()) load() })
+// 用户停在登录弹窗直接切路由：不清理的话轮询链与倒计时在卸载后继续跑
+onBeforeUnmount(() => {
+  stopLoginTimers()
+})
 watch(() => channelStore.current, () => { selectedIds.value = []; if (isTraework()) load() })
 // 切区域重拉：账号列表与额度都按当前区域视图。选中集合一并清空——批量操作
 // 只应作用于当前视图里看得见的账号。

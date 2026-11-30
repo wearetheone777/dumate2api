@@ -68,6 +68,12 @@ async function onSubmit() {
   // 按钮 click 与表单 finish 两条路都会进这里，重复提交会白白消耗一次
   // 失败计数（5 次就锁定）
   if (loading.value) return
+  // 空表单在本地拦住：后端对空密码同样记一次失败计数（auth.js 的 recordFail），
+  // 连点 5 次空表单就会把 IP 锁 15 分钟——这不是用户想试的「密码错」
+  if (!form.username.trim() || !form.password) {
+    error.value = '用户名和密码都必填'
+    return
+  }
   loading.value = true
   error.value = ''
   try {
@@ -78,8 +84,11 @@ async function onSubmit() {
     if (status === 429) {
       const secs = e?.response?.data?.retry_after ?? 0
       error.value = `尝试次数过多，请 ${Math.ceil(secs / 60)} 分钟后再试`
-    } else {
+    } else if (e?.response) {
       error.value = '用户名或密码错误'
+    } else {
+      // 没有响应体 = 网络断/后端没起，如实报而不是冤枉密码
+      error.value = '无法连接管理端，请确认服务在跑'
     }
   } finally {
     loading.value = false
