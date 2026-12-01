@@ -54,6 +54,7 @@
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="twExpiring.length">
                 {{ twExpiring.length }} 个额度包 7 天内到期
+                · 最近{{ remainText(twExpiring[0].expireAt) }}
               </template>
               <template v-else-if="twCreditsLoaded">7 天内无到期积分</template>
               <span v-else>—</span>
@@ -124,11 +125,11 @@
         </div>
       </a-card>
 
-      <a-row :gutter="[16, 16]" class="mt-4">
+      <a-row :gutter="[16, 16]">
         <a-col :xs="24" :lg="17">
           <a-card title="请求量趋势" :bordered="false" class="h-full">
             <template #extra><span class="text-xs text-slate-500">按天聚合 · 与搭子仪表盘同口径</span></template>
-            <a-empty v-if="!(usage?.daily || []).length" description="还没有 TRAE Work 请求记录" />
+            <a-empty v-if="!loading && !(usage?.daily || []).length" description="还没有 TRAE Work 请求记录" />
             <template v-else>
               <!-- 与搭子一样拆成上下两张共享 X 轴的小图，而不是双 Y 轴：
                    请求数与 Token 量纲不同，刻度对齐点没有依据。 -->
@@ -175,7 +176,7 @@
       <!-- 账号健康快照（多账号）：每账号一张卡，仿搭子/千问仪表盘。
            与千问的关键差异：TRAE 的 credits 会被消耗、由签到补充，
            所以健康条按「剩余额度占上限的比例」，而不是存活天数。 -->
-      <a-card :bordered="false" class="mt-4">
+      <a-card :bordered="false">
         <template #title>
           <span>账号健康快照</span>
           <a-tag v-if="twAccounts.length" color="green" class="ml-2">
@@ -185,7 +186,7 @@
             今日已签 {{ twDash.summary.checkedInToday }} / {{ twAccounts.length }}
           </a-tag>
         </template>
-        <a-empty v-if="!twAccounts.length" description="还没有添加 TRAE Work 账号，到「账号管理」加一个" />
+        <a-empty v-if="!loading && !twAccounts.length" description="还没有添加 TRAE Work 账号，到「账号管理」加一个" />
         <a-row v-else :gutter="[16, 16]">
           <a-col v-for="a in twAccounts" :key="a.id" :xs="24" :sm="12" :lg="8">
             <div class="account-card">
@@ -226,14 +227,14 @@
       </a-card>
 
       <!-- 今日用量：三条通道同一套指标，抽成组件避免各写一份漂移 -->
-      <a-card title="今日用量" :bordered="false" class="mt-4">
+      <a-card title="今日用量" :bordered="false">
         <TodayUsageCard :today="usage?.cards.today" />
       </a-card>
 
       <!-- 今日积分明细：本地归因，按 req_id 与请求日志配对。
            成本取相邻 consumed 的差值——它是「这条请求花了多少」，
            与上面「剩余额度」是两回事，不要相加。 -->
-      <a-card title="今日积分明细" :bordered="false" class="mt-4">
+      <a-card title="今日积分明细" :bordered="false">
         <template #extra>
           <span class="text-xs text-slate-500">
             最近 {{ twRecords.length }} 条 · 合计 {{ fmt(twWindow.cost) }}
@@ -260,7 +261,7 @@
             </div>
           </a-col>
         </a-row>
-        <a-empty v-if="!twRecords.length" description="还没有经网关的积分记录" />
+        <a-empty v-if="!loading && !twRecords.length" description="还没有经网关的积分记录" />
         <a-table
           v-else
           size="small"
@@ -268,6 +269,7 @@
           :columns="twRecordColumns"
           row-key="req_id"
           :pagination="{ pageSize: 10, size: 'small', showSizeChanger: false }"
+          :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'ts'">
@@ -332,9 +334,15 @@
             正是账号被成批送走的路径。等窗口过去，或确认已解除后手动恢复。
           </div>
           <div class="mt-2">
-            <a-button size="small" danger :loading="wbClearing" @click="clearWbHold">
-              立即解除
-            </a-button>
+            <a-popconfirm
+              title="确认解除本区域 WorkBuddy 暂停？"
+              description="只清本地暂停标记，不改变上游风控判定；解除后账号会立即重新参与选号。"
+              ok-text="确认解除"
+              cancel-text="取消"
+              @confirm="clearWbHold"
+            >
+              <a-button size="small" danger :loading="wbClearing">立即解除</a-button>
+            </a-popconfirm>
             <span class="text-xs ml-2 text-slate-500">
               解除只清本地暂停，不改变上游对你的判定
             </span>
@@ -345,7 +353,7 @@
       <!-- 概览待办（M2.7，出处 Buddy Switch）：三类需要处理的事一眼可见，
            一点直达对应页面。只列**当前区域视图**下的问题；全空则整条不渲染——
            空的待办条本身就是噪音。 -->
-      <div v-if="wbTodos.length" class="wb-todos mb-3">
+      <div v-if="wbTodos.length" class="wb-todos">
         <a-button
           v-for="t in wbTodos"
           :key="t.key"
@@ -398,6 +406,7 @@
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="wbExpiring.count">
                 {{ wbExpiring.count }} 个套餐包临期 · 到期即作废
+                · 最近{{ remainText(wbExpiring.nearest) }}
               </template>
               <template v-else-if="isIntlRegion()">订阅制无套餐包</template>
               <template v-else>暂无临期套餐包</template>
@@ -439,13 +448,65 @@
         </a-col>
       </a-row>
 
+      <!-- 即将到期的套餐包明细（与 TRAE/千问同一张表结构）。只在真有风险时
+           出现——空的时候整块不显示。已用完的包不计入（到期不构成损失），
+           与指标卡同一判据，两处数字必须相等。 -->
+      <a-card
+        v-if="wbExpiringRows.length"
+        title="即将过期的积分"
+        :bordered="false"
+        class="mt-4"
+      >
+        <template #extra>
+          <span class="text-xs text-slate-500">7 天内到期 · 合计 {{ fmt(wbExpiring.amount) }}</span>
+        </template>
+        <a-table
+          size="small"
+          :pagination="false"
+          :data-source="wbExpiringShown"
+          :columns="expiringColumns"
+          row-key="key"
+          :sticky="{ offsetHeader: 58 }"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'account'">
+              <span class="text-xs">{{ record.account }}</span>
+            </template>
+            <template v-else-if="column.key === 'name'">
+              <a-tag :color="remainColor(record.expireAt)">{{ record.name }}</a-tag>
+            </template>
+            <template v-else-if="column.key === 'remain'">
+              <span class="font-medium text-amber-700 num">{{ fmt(record.remain) }}</span>
+              <span v-if="record.limit" class="text-xs text-slate-500 ml-1">/ {{ fmt(record.limit) }}</span>
+            </template>
+            <template v-else-if="column.key === 'expireAt'">
+              <span class="text-xs">{{ new Date(record.expireAt).toLocaleString('zh-CN', { hour12: false }) }}</span>
+            </template>
+            <template v-else-if="column.key === 'daysLeft'">
+              <a-tag :color="remainColor(record.expireAt)">{{ remainText(record.expireAt) }}</a-tag>
+            </template>
+          </template>
+        </a-table>
+        <!-- 29 个包时整表会把趋势/状态挤出一屏（与搭子同一经验）。
+             默认只露最先到期的 8 行，其余展开——数据不少给，只是别占满首屏 -->
+        <div v-if="wbExpiringRows.length > DASH_EXPIRING_PREVIEW" class="mt-2">
+          <a-button size="small" type="link" class="!px-0" @click="wbExpiringExpanded = !wbExpiringExpanded">
+            {{ wbExpiringExpanded ? '收起' : `展开全部 ${wbExpiringRows.length} 行` }}
+          </a-button>
+        </div>
+        <div class="text-xs text-slate-500 mt-2">
+          这些套餐包到期即作废（按各包 CycleEndTime，不累积）。已用完的包不计入——到期不构成损失。
+          国内 CLI 对话当前不实时扣套餐，因此「剩余」反映的是账单侧读数。
+        </div>
+      </a-card>
+
       <!-- 趋势 + 上游状态。与 TRAE/Qoder 同一布局（左趋势右状态），
            三条直连通道并排看时位置一致才不会找不着。 -->
-      <a-row :gutter="[16, 16]" class="mt-4">
+      <a-row :gutter="[16, 16]">
         <a-col :xs="24" :lg="17">
           <a-card title="近 14 天调用趋势" :bordered="false" class="h-full">
             <template #extra><span class="text-xs text-slate-500">按天聚合 · 与搭子仪表盘同口径</span></template>
-            <a-empty v-if="!wbDaily.length" description="还没有 WorkBuddy 请求记录" />
+            <a-empty v-if="!loading && !wbDaily.length" description="还没有 WorkBuddy 请求记录" />
             <!-- 请求数与 Token 拆成上下两张共享 X 轴的小图：量纲不同，
                  共图会凭空造出「此消彼长」的相关性（与 TRAE/Qoder 同一画法） -->
             <template v-else>
@@ -499,7 +560,7 @@
       </a-row>
 
       <!-- 账号健康快照：本地落盘数据，不打上游 -->
-      <a-card :bordered="false" class="mt-4">
+      <a-card :bordered="false">
         <template #title>
           <span>账号健康快照</span>
           <a-tag v-if="wbAccounts.length" color="green" class="ml-2">
@@ -509,7 +570,7 @@
             {{ regionStore.current === 'intl' ? '国际版（workbuddy.ai）' : '国内版（copilot.tencent.com）' }}
           </a-tag>
         </template>
-        <a-empty v-if="!wbAccounts.length"
+        <a-empty v-if="!loading && !wbAccounts.length"
           :description="`还没有${regionStore.current === 'intl' ? '国际' : '国内'}版账号，到「账号管理」导入一个`" />
         <a-row v-else :gutter="[16, 16]">
           <a-col v-for="a in wbAccounts" :key="a.id" :xs="24" :sm="12" :lg="8">
@@ -539,7 +600,7 @@
       </a-card>
 
       <!-- 今日用量：与其它通道同一套指标 -->
-      <a-card title="今日用量" :bordered="false" class="mt-4">
+      <a-card title="今日用量" :bordered="false">
         <TodayUsageCard :today="usage?.cards.today" />
       </a-card>
     </template>
@@ -593,8 +654,9 @@
             />
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="qdCreditsSummary?.expiringCount">
-                {{ qdCreditsSummary.expiringCount }} 个批次 7 天内到期 ·
-                {{ qdCreditsSummary.expiringEstimated === false ? '领取额口径' : '按消耗推算剩余' }}
+                {{ qdCreditsSummary.expiringCount }} 个批次 7 天内到期
+                · 最近{{ remainText(qdExpiringNearest) }}
+                · {{ qdCreditsSummary.expiringEstimated === false ? '领取额口径' : '按消耗推算剩余' }}
               </template>
               <template v-else-if="qdCreditsSummary">暂无即将过期</template>
               <span v-else>—</span>
@@ -741,11 +803,11 @@
 
       <!-- 趋势 + 上游状态。与 TRAE 同一布局（左趋势右状态），
            三条直连通道并排看时位置一致才不会找不着。 -->
-      <a-row :gutter="[16, 16]" class="mt-4">
+      <a-row :gutter="[16, 16]">
         <a-col :xs="24" :lg="17">
           <a-card title="近 14 天调用趋势" :bordered="false" class="h-full">
             <template #extra><span class="text-xs text-slate-500">按天聚合 · 与搭子仪表盘同口径</span></template>
-            <a-empty v-if="!qdDaily.length" description="还没有 Qoder 请求记录" />
+            <a-empty v-if="!loading && !qdDaily.length" description="还没有 Qoder 请求记录" />
             <!-- 同样拆成上下两张共享 X 轴的小图而不是双 Y 轴：请求数与 Token
                  量纲不同，共图会凭空造出「此消彼长」的相关性。 -->
             <template v-else>
@@ -803,12 +865,12 @@
       </a-row>
 
       <!-- 账号健康快照：本地落盘数据，不打上游 -->
-      <a-card :bordered="false" class="mt-4">
+      <a-card :bordered="false">
         <template #title>
           <span>账号健康快照</span>
           <a-tag v-if="qdDashAccounts.length" color="green" class="ml-2">在线 {{ qdOnlineCount }}</a-tag>
         </template>
-        <a-empty v-if="!qdDashAccounts.length" description="还没有添加 Qoder 账号，到「账号管理」加一个" />
+        <a-empty v-if="!loading && !qdDashAccounts.length" description="还没有添加 Qoder 账号，到「账号管理」加一个" />
         <a-row v-else :gutter="[16, 16]">
           <a-col v-for="a in qdDashAccounts" :key="a.id" :xs="24" :sm="12" :lg="8">
             <div class="account-card">
@@ -876,7 +938,7 @@
       </a-card>
 
       <!-- 今日用量：三条通道同一套指标，抽成组件避免各写一份漂移 -->
-      <a-card title="今日用量" :bordered="false" class="mt-4">
+      <a-card title="今日用量" :bordered="false">
         <TodayUsageCard :today="usage?.cards.today" />
       </a-card>
     </template>
@@ -925,6 +987,7 @@
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="qwSummary?.expiringSoon">
                 {{ qwSummary.expiringSoon }} 个账号有到期积分
+                <template v-if="qwExpiringRows.length">· 最近{{ remainText(qwExpiringRows[0].expireAt) }}</template>
               </template>
               <template v-else-if="qwSummary">暂无即将过期</template>
               <span v-else>—</span>
@@ -1070,11 +1133,11 @@
         </a-col>
       </a-row>
 
-      <a-row :gutter="[16, 16]" class="mt-4">
+      <a-row :gutter="[16, 16]">
         <a-col :xs="24" :lg="17">
           <a-card title="用量趋势" :bordered="false" class="h-full">
             <template #extra><span class="text-xs text-slate-500">按天聚合</span></template>
-            <a-empty v-if="!qwDaily.length" description="还没有归因记录" />
+            <a-empty v-if="!loading && !qwDaily.length" description="还没有归因记录" />
             <template v-else>
               <div ref="qwChartEl" class="qw-chart" />
               <!-- 再加一张 Token 图：积分是千问独有的口径，
@@ -1152,14 +1215,14 @@
       <!-- 账号健康快照（多账号）：每账号一张卡，仿搭子仪表盘。
            千与搭子的「会员剩余天数」语义不同——这里用「账号存活天数」
            （从 createdAt 算到今天）。 -->
-      <a-card :bordered="false" class="mt-4">
+      <a-card :bordered="false">
         <template #title>
           <span>账号健康快照</span>
           <a-tag v-if="qwAccounts.length" color="green" class="ml-2">
             在线 {{ qwAccounts.filter(a => a.enabled && a.usable).length }}
           </a-tag>
         </template>
-        <a-empty v-if="!qwAccounts.length" description="还没有添加千问账号，到「账号管理」加一个" />
+        <a-empty v-if="!loading && !qwAccounts.length" description="还没有添加千问账号，到「账号管理」加一个" />
         <a-row v-else :gutter="[16, 16]">
           <a-col v-for="a in qwAccounts" :key="a.id" :xs="24" :sm="12" :lg="8">
             <div class="account-card">
@@ -1221,14 +1284,14 @@
       </a-card>
 
       <!-- 今日用量：三条通道同一套指标，抽成组件避免各写一份漂移 -->
-      <a-card title="今日用量" :bordered="false" class="mt-4">
+      <a-card title="今日用量" :bordered="false">
         <TodayUsageCard :today="usage?.cards.today" />
       </a-card>
 
       <!-- 今日积分明细：与 TRAE 侧同一套结构（本地归因、按 req_id 配对）。
            千问只有一个付费池可扣（每日免费额度上游已停发），所以不再分
            「免费/付费」两列——那两列现在恒为 0 与全额。 -->
-      <a-card title="今日积分明细" :bordered="false" class="mt-4">
+      <a-card title="今日积分明细" :bordered="false">
         <template #extra>
           <span class="text-xs text-slate-500">
             最近 {{ qwRecords.length }} 条 · 合计 {{ fmtQw(qwWindow.total) }}
@@ -1246,7 +1309,7 @@
             </div>
           </a-col>
         </a-row>
-        <a-empty v-if="!qwRecords.length" description="还没有经网关的积分记录" />
+        <a-empty v-if="!loading && !qwRecords.length" description="还没有经网关的积分记录" />
         <a-table
           v-else
           size="small"
@@ -1254,6 +1317,7 @@
           :columns="qwRecordColumns"
           row-key="req_id"
           :pagination="{ pageSize: 10, size: 'small', showSizeChanger: false }"
+          :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'ts'">
@@ -1435,6 +1499,7 @@
           <div class="text-xs text-slate-500 mt-2">
             <template v-if="dashExpiringRows.length">
               {{ dashExpiringRows.length }} 笔 · {{ dash?.summary.expiring_days }} 天内作废
+              · 最近{{ remainText(dashExpiringNearest) }}
             </template>
             <template v-else-if="dash">{{ dash.summary.expiring_days }} 天内无到期积分</template>
             <span v-else>—</span>
@@ -1524,10 +1589,10 @@
     </a-card>
 
     <!-- 趋势 + 上游状态 -->
-    <a-row :gutter="[16, 16]" class="mt-4">
+    <a-row :gutter="[16, 16]">
       <a-col :xs="24" :lg="17">
         <a-card title="近 14 天调用趋势" :bordered="false" class="h-full">
-          <a-empty v-if="!daily.length" description="还没有请求记录" />
+          <a-empty v-if="!loading && !daily.length" description="还没有请求记录" />
           <!-- 请求数与 Token 拆成上下两张共享 X 轴的小图，而不是叠在一张图上用双 Y 轴：
                两个量纲的刻度对齐点是任意的，共图会凭空造出「此消彼长」的相关性。
                小倍数保留「同一时间轴上看两条趋势」的能力，又不需要读者在两套刻度间换算。 -->
@@ -1581,13 +1646,14 @@
     </a-row>
 
     <!-- 账号健康快照 -->
-    <a-card :bordered="false" class="mt-4">
+    <a-card :bordered="false">
       <template #title>
         <span>账号健康快照</span>
         <a-tag v-if="dash" color="green" class="ml-2">在线 {{ dash.summary.valid }}</a-tag>
       </template>
-      <a-empty v-if="!dash?.accounts.length" description="还没有添加账号" />
-      <a-row v-else :gutter="[16, 16]">
+      <a-spin v-if="loading && !dash" />
+      <a-empty v-else-if="!(dash?.accounts || []).length" description="还没有添加账号" />
+      <a-row v-else-if="dash" :gutter="[16, 16]">
         <a-col v-for="a in dash.accounts" :key="a.id" :xs="24" :sm="12" :lg="8">
           <div class="account-card">
             <div class="account-card-header">
@@ -1625,7 +1691,7 @@
          （DUMATE_SOURCE=auto 时才有 desktop 账号可列），默认 web 链路下
          恒为空——空卡挂半宽纯属占地方，隐藏后今日用量占满整行；
          有数据（切回桌面链路）时恢复两栏 -->
-    <a-row :gutter="[16, 16]" class="mt-4">
+    <a-row :gutter="[16, 16]">
       <a-col :xs="24" :lg="localAccounts.length ? 12 : 24">
         <a-card title="今日用量" :bordered="false">
           <!-- 与千问/TRAE 用同一个组件：同一组指标（含成功率、首字延迟、
@@ -1738,6 +1804,8 @@ interface DashExpiringRow {
   count: number
   sources: string[]
   daysLeft: number
+  /** 该「账号×到期日」下最晚的到期时刻（≤1 天时界面显示小时用它） */
+  latest: number
 }
 
 interface DashData {
@@ -1811,20 +1879,62 @@ const wbCreditsTotals = computed(() => {
 })
 // 7 天内到期（按包的 expireAt 聚合；已用完的包不计入——到期不构成损失）
 const wbExpiring = computed(() => {
-  if (!wbCreditsLoaded.value) return { amount: 0, count: 0 }
+  if (!wbCreditsLoaded.value) return { amount: 0, count: 0, nearest: null as number | null }
   const now = Date.now()
   let amount = 0
   let count = 0
+  let nearest: number | null = null
   for (const r of wbCreditRows.value) {
     for (const p of r.packages || []) {
+      // renewable = 月度刷新池（体验版）：到期是刷新点不是作废点，不算临期
+      if (p.renewable) continue
       if (p.expireAt && p.expireAt > now && p.expireAt <= now + 7 * 86400000 && p.remain > 0) {
         amount += p.remainPrecise != null ? p.remainPrecise : p.remain
         count++
+        if (nearest == null || p.expireAt < nearest) nearest = p.expireAt
       }
     }
   }
-  return { amount, count }
+  return { amount, count, nearest }
 })
+// 临期套餐包摊平成行（与 TRAE/千问共用 expiringColumns 的表结构）。
+// 判据与 wbExpiring 逐字相同（7 天窗口 + 未到期 + remain>0），
+// 两个数字必须相等——两处各写一份判据迟早漂移。
+const wbExpiringRows = computed(() => {
+  if (!wbCreditsLoaded.value) return [] as Array<{
+    key: string; account: string; name: string; remain: number
+    limit: number | null; expireAt: number; daysLeft: number
+  }>
+  const now = Date.now()
+  const out: Array<{
+    key: string; account: string; name: string; remain: number
+    limit: number | null; expireAt: number; daysLeft: number
+  }> = []
+  for (const r of wbCreditRows.value) {
+    for (let i = 0; i < (r.packages || []).length; i++) {
+      const p = r.packages[i]
+      if (p.renewable) continue // 月度刷新池，到期不构成损失
+      if (p.expireAt && p.expireAt > now && p.expireAt <= now + 7 * 86400000 && p.remain > 0) {
+        out.push({
+          key: `${r.id}-${i}-${p.expireAt}`,
+          account: r.nickname || `#${r.id}`,
+          name: p.name,
+          remain: p.remainPrecise != null ? p.remainPrecise : p.remain,
+          limit: p.size || null,
+          expireAt: p.expireAt,
+          daysLeft: Math.max(0, Math.ceil((p.expireAt - now) / 86400000)),
+        })
+      }
+    }
+  }
+  return out.sort((a, b) => a.expireAt - b.expireAt)
+})
+// 与搭子同一收纳策略（DASH_EXPIRING_PREVIEW 行 + 展开全部）
+const wbExpiringExpanded = ref(false)
+const wbExpiringShown = computed(() =>
+  wbExpiringExpanded.value
+    ? wbExpiringRows.value
+    : wbExpiringRows.value.slice(0, DASH_EXPIRING_PREVIEW))
 const wbSummary = computed(() => wbDash.value?.summary || null)
 const wbInfo = computed(() => channelStore.infos['workbuddy'] || null)
 // 趋势数据：/usage/overview?days=14&channel=workbuddy 已在 refreshWb 里拉了
@@ -1964,6 +2074,19 @@ const qdInfo = computed(() => channelStore.infos['qoder'] || null)
 // 是推算剩余（把上游权威总余额从最新批次往回分配，与消耗顺序一致）。
 const qdGrants = ref<QoderGrant[]>([])
 const qdGrantsWindowDays = ref(30)
+// 7 天内最早到期的批次时刻（指标卡副标题「最近还剩 N 天 M 小时」用）。
+// 取自 credits 行的 expiringNearest——**与卡片上的 expiringCount 同一份
+// 数据**（都是 /qoder/credits 的 7 天窗口口径）。不要从 grants 明细里
+// 找：那是 30 天窗口，混用会把「最近到期」报成 20 天后，与计数自相矛盾。
+// 没有临期批次时为 null → 模板显示「—」而不是编一个日期。
+const qdExpiringNearest = computed<number | null>(() => {
+  let m: number | null = null
+  for (const r of qdCreditRows.value) {
+    const t = r.expiringNearest
+    if (t && (m == null || t < m)) m = t
+  }
+  return m
+})
 const qdGrantColumns = [
   { title: '账号', key: 'account', width: '14%' },
   { title: '推算剩余', key: 'estimatedRemaining', width: '14%' },
@@ -2078,6 +2201,16 @@ const dashExpiringRows = computed(() => {
   return rows.map((r) => ({ ...r, key: `${r.accountId}-${r.date}` }))
 })
 
+// 最早到期时刻：行按「日期」升序，但同日不同包的 latest 仍可能更早——
+// 取全表 min 才是「最近几点会作废」的真值（模板副标题用）。
+const dashExpiringNearest = computed<number | null>(() => {
+  let m: number | null = null
+  for (const r of dashExpiringRows.value) {
+    if (r.latest && (m == null || r.latest < m)) m = r.latest
+  }
+  return m
+})
+
 // 收纳（实测：余额几乎全部临期时这张表有 30 行，把请求趋势/上游状态挤到
 // 一屏之外）。默认只露最先到期的 8 行，其余「展开全部」——数据不少给，
 // 只是别让次要信息占满首屏。
@@ -2176,20 +2309,20 @@ const accountColumns = [
 // 后者是「花完还剩多少」，混成一列会被读成同一个指标。
 const twRecordColumns = [
   { title: '时间', key: 'ts', width: '20%' },
-  { title: '账号', key: 'account', width: '18%' },
-  { title: '模型', key: 'model', width: '16%' },
-  { title: '本次消耗', key: 'cost', width: '16%' },
-  { title: '剩余额度', key: 'remain', width: '14%' },
+  { title: '账号', key: 'account', width: '19%' },
+  { title: '模型', key: 'model', width: '17%' },
+  { title: '本次消耗', key: 'cost', width: '17%' },
+  { title: '剩余额度', key: 'remain', width: '15%' },
   { title: '耗时', key: 'ms', width: '12%' },
 ]
 
 // 千问今日积分明细的列。只有「消耗」一列——每日免费额度上游已停发
 // （2026-11-01 起），不再分免费/付费。
 const qwRecordColumns = [
-  { title: '时间', key: 'ts', width: '26%' },
-  { title: '模型', key: 'model', width: '20%' },
-  { title: '消耗', key: 'total', width: '22%' },
-  { title: '耗时', key: 'ms', width: '18%' },
+  { title: '时间', key: 'ts', width: '30%' },
+  { title: '模型', key: 'model', width: '23%' },
+  { title: '消耗', key: 'total', width: '26%' },
+  { title: '耗时', key: 'ms', width: '21%' },
 ]
 
 const fmt = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })

@@ -9,7 +9,7 @@
         <!-- 通道跟随顶栏的全局切换，不在这里另设选择器——两处各有一个
              开关必然出现互相矛盾的状态。这里只显示当前在看哪条通道 -->
         <a-tag :color="isQw ? 'cyan' : 'blue'" class="mr-1">{{ chLabel }}</a-tag>
-        <a-select v-model:value="days" size="small" style="width: 110px" :options="dayOptions" />
+        <a-select aria-label="统计窗口" v-model:value="days" size="small" style="width: 110px" :options="dayOptions" />
         <!-- 月度账单 CSV（P2-18）：按当前页面选的月份导出，BOM + 公式注入防护在服务端 -->
         <a-select v-model:value="billMonth" size="small" style="width: 130px" :options="billMonthOptions" />
         <a-button size="small" class="ghost-btn" :loading="exporting" @click="exportMonthly">导出账单</a-button>
@@ -153,7 +153,7 @@
            - TTFB 的分母只数**报了首字的请求**（老日志没这个字段），无样本显示「—」
            - 命中率的分母剔掉**缓存写入**（写入这轮没被读过，算进分母等于把预热轮
              当成没命中）；分母为 0 时显示「—」而不是 0% -->
-    <a-card title="首字延迟与缓存命中" :bordered="false" class="mt-4">
+    <a-card title="首字延迟与缓存命中" :bordered="false">
       <template #extra>
         <span class="text-xs text-slate-400">分桶账本 · 含已折叠的历史</span>
       </template>
@@ -237,7 +237,7 @@
 
     <!-- 今日概览：只有请求数与 token 说不清「今天跑得怎么样」，
          补上成功率、快慢与今日在用的模型 -->
-    <a-card title="今日概览" :bordered="false" class="mt-4">
+    <a-card title="今日概览" :bordered="false">
       <a-spin v-if="loading && !data" size="small" />
       <a-empty v-else-if="!data || !data.cards.today.requests" description="今天还没有请求" />
       <template v-else>
@@ -327,7 +327,7 @@
 
     <!-- 全价请求洞察（hub v1.7.21 融合）：prompt ≥ 阈值且确认零缓存的请求——
          换前缀 / 新开会话 / 压缩后首轮的高成本形态，单行日志看不出来。 -->
-    <a-card title="全价请求洞察" :bordered="false" class="mt-4">
+    <a-card title="全价请求洞察" :bordered="false">
       <template #extra>
         <span class="text-xs text-slate-400">阈值 ≥ {{ compact(agg?.full_price?.threshold ?? 100000) }} prompt token 且确认零缓存</span>
       </template>
@@ -372,7 +372,7 @@
     />
 
     <!-- Token 消耗趋势 -->
-    <a-card title="Token 消耗趋势" :bordered="false" class="mt-4">
+    <a-card title="Token 消耗趋势" :bordered="false">
       <template #extra><span class="text-xs text-slate-400">按天聚合</span></template>
       <a-spin v-if="loading && !data" size="small" />
       <a-empty v-else-if="!data || !data.daily.length" description="还没有请求记录" />
@@ -381,7 +381,7 @@
 
     <!-- 模型 Top 10（批次二十）：窗口内 Token 消耗前十，横向条形——
          按模型表是全量明细，这张图回答「大头在哪」 -->
-    <a-card title="模型 Top 10" :bordered="false" class="mt-4">
+    <a-card title="模型 Top 10" :bordered="false">
       <template #extra><span class="text-xs text-slate-400">窗口内 Token 消耗</span></template>
       <a-spin v-if="loading && !data" size="small" />
       <a-empty v-else-if="!data || !data.by_model.length" description="窗口内没有请求" />
@@ -389,7 +389,7 @@
     </a-card>
 
     <!-- 按模型 / 按密钥 -->
-    <a-row :gutter="[16, 16]" class="mt-4">
+    <a-row :gutter="[16, 16]">
       <a-col :xs="24" :md="12">
         <a-card title="按模型" :bordered="false">
           <a-spin v-if="loading && !data" size="small" />
@@ -453,7 +453,7 @@
 
     <!-- 千问办公的积分池。与搭子的「按账号积分消耗」是两套账：
          千问的积分在 qwenwork.cn 的付费池里（每日免费额度上游已停发） -->
-    <a-card v-if="isQw" title="千问办公积分" :bordered="false" class="mt-4">
+    <a-card v-if="isQw" title="千问办公积分" :bordered="false">
       <a-spin v-if="loading && !qw" size="small" />
       <a-empty v-else-if="!qw || !qw.ok" :description="qw?.error || '取不到千问积分'" />
       <template v-else>
@@ -508,7 +508,7 @@
 
     <!-- TRAE Work 的额度。与千问的三个池子、搭子的上游账单是三套账，
          不合并成一个「积分」区块——合并出来的数字没有任何一处对得上 -->
-    <a-card v-if="isTw" title="TRAE Work 额度" :bordered="false" class="mt-4">
+    <a-card v-if="isTw" title="TRAE Work 额度" :bordered="false">
       <a-spin v-if="loading && !twLoaded" size="small" />
       <!-- 三态：读取中 / 读取失败（twLoaded 还是 false） / 真没账号——
            网络故障被读成「没有账号」正是 TRAE 段踩过的坑 -->
@@ -558,7 +558,7 @@
 
     <!-- WorkBuddy 的额度。与千问的三个池子、TRAE 的单一 credits 都是不同的账：
          国内是套餐包（各包独立到期），国际是订阅制（无积分口径） -->
-    <a-card v-if="isWb" title="WorkBuddy 额度" :bordered="false" class="mt-4">
+    <a-card v-if="isWb" title="WorkBuddy 额度" :bordered="false">
       <a-spin v-if="loading && !wbLoaded" size="small" />
       <a-empty
         v-else-if="!wbRows.length"
@@ -613,7 +613,7 @@
 
     <!-- 按账号积分消耗：只有搭子有上游计费账单。直连通道的账在各自的
          池子里，挂一张空表出来只会让人以为「这条通道没消耗」 -->
-    <a-card v-if="!isQw && !isTw && !isWb" title="按账号积分消耗" :bordered="false" class="mt-4">
+    <a-card v-if="!isQw && !isTw && !isWb" title="按账号积分消耗" :bordered="false">
       <div class="text-xs text-slate-500 mb-2">
         来自上游计费记录（{{ (data?.days ?? days) === 1 ? '今天' : `近 ${data?.days ?? days} 天` }}）——本地日志算不出扣费，单价在上游。
         <!-- 批次二十：命中预热缓存时必须标时间——缓存与实时混着看却不标，
@@ -938,15 +938,18 @@ const dayOptions = [
   { label: '近 90 天', value: 90 },
 ]
 
+// 数值列可排序：窗口内模型/密钥按请求数或 Token 倒序看「大头在哪」，
+// 不必在几十行里肉眼找最大值
+const numSorter = (key: string) => (a: any, b: any) => (a[key] || 0) - (b[key] || 0)
 const modelColumns = [
   { title: '模型', key: 'name' },
-  { title: '请求', key: 'requests', width: '26%' },
-  { title: 'Token', key: 'tokens', width: '26%' },
+  { title: '请求', key: 'requests', width: '26%', sorter: numSorter('requests') },
+  { title: 'Token', key: 'tokens', width: '26%', sorter: numSorter('tokens') },
 ]
 const keyColumns = [
   { title: '密钥', key: 'name' },
-  { title: '请求', key: 'requests', width: '26%' },
-  { title: 'Token', key: 'tokens', width: '26%' },
+  { title: '请求', key: 'requests', width: '26%', sorter: numSorter('requests') },
+  { title: 'Token', key: 'tokens', width: '26%', sorter: numSorter('tokens') },
 ]
 const accountColumns = [
   { title: '账号', key: 'name' },

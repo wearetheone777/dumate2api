@@ -7,7 +7,11 @@
       </template>
     </PageHeader>
 
-    <a-alert type="info" show-icon class="mb-3">
+    <a-alert v-if="loadErr" type="error" show-icon closable @close="loadErr = ''"
+      :message="`读取运行配置失败：${loadErr}`"
+      description="页面当前显示的是内置默认值，不是已保存的配置。排查后点右上角「刷新」重试。" />
+
+    <a-alert type="info" show-icon>
       <template #message>全部开关默认关闭</template>
       <template #description>
         配置落 <code>{{ file || 'data/traework-runtime.json' }}</code>，网关按 mtime 热读，无需重启。
@@ -16,7 +20,7 @@
       </template>
     </a-alert>
 
-    <a-card :bordered="false" title="账号健康（侧栏角标同源）" class="mb-4">
+    <a-card :bordered="false" title="账号健康（侧栏角标同源）">
       <a-row :gutter="[12, 12]">
         <a-col v-for="c in healthCards" :key="c.label" :xs="12" :sm="8" :md="6">
           <div class="health-cell">
@@ -28,7 +32,7 @@
       <div class="text-xs text-slate-400 mt-2">额度未知单独计一列：查不到不等于 0，也不计入「耗尽」。</div>
     </a-card>
 
-    <a-card :bordered="false" title="自动降级" class="mb-4">
+    <a-card :bordered="false" title="自动降级">
       <div class="space-y-3 max-w-3xl">
         <div class="flex items-center justify-between">
           <div><div>启用备用模型 / 区域</div><div class="text-xs text-slate-400">第一尝试吐出任何内容后不再降级</div></div>
@@ -47,7 +51,7 @@
       </div>
     </a-card>
 
-    <a-card :bordered="false" title="1M Max 模式" class="mb-4">
+    <a-card :bordered="false" title="1M Max 模式">
       <template #extra>
         <a-space>
           <a-button size="small" :loading="detecting" @click="detect">检测支持的模型</a-button>
@@ -67,7 +71,7 @@
       </div>
     </a-card>
 
-    <a-card :bordered="false" title="选号与护栏" class="mb-4">
+    <a-card :bordered="false" title="选号与护栏">
       <div class="space-y-3 max-w-3xl">
         <div class="flex items-center justify-between">
           <div><div>积分优先轮询</div><div class="text-xs text-slate-400">默认轮转 + FEFO；切到 credits-desc 后按已落盘余额降序，未知值沉底</div></div>
@@ -135,7 +139,7 @@
       </div>
     </a-card>
 
-    <a-card :bordered="false" title="默认思考档（客户端没给档位时才套）" class="mb-4">
+    <a-card :bordered="false" title="默认思考档（客户端没给档位时才套）">
       <div class="text-xs text-slate-400 mb-3">
         模式写法：精确模型名（<code>glm-5.2</code>）／前缀通配（<code>gemini*</code>）／兜底 <code>*</code>；
         优先级 精确 &gt; 最长前缀 &gt; <code>*</code>。<br />
@@ -161,7 +165,7 @@
       />
     </a-card>
 
-    <a-card :bordered="false" title="跨区容灾（默认关）" class="mb-4">
+    <a-card :bordered="false" title="跨区容灾（默认关）">
       <div class="flex items-center justify-between max-w-3xl">
         <div>
           <div>本区一个可用账号都没有时，改派对方区</div>
@@ -198,15 +202,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { App } from 'ant-design-vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { traeRuntimeApi } from '@/api/traeruntime'
 import type { TraeRuntimeConfig } from '@/api/traeruntime'
 import { isAdmin } from '@/stores/auth'
-import { regionParam } from '@/stores/region'
+import { regionParam, regionStore } from '@/stores/region'
 
 const { message } = App.useApp()
+// 读取失败用持久横幅表达而不是 toast：页面停在默认配置值上，
+// 光靠一闪即逝的 toast 用户分不清「配置正常」和「读取失败」
+const loadErr = ref('')
 const loading = ref(false)
 const saving = ref(false)
 const detecting = ref(false)
@@ -298,9 +305,10 @@ async function load() {
     const { data } = await traeRuntimeApi.get()
     file.value = data.file
     accounts.value = data.accounts || {}
+    loadErr.value = ''
     copyForm(data.config)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '读取运行配置失败')
+    loadErr.value = e?.response?.data?.error || '读取运行配置失败'
   } finally {
     loading.value = false
   }
@@ -381,6 +389,10 @@ async function applyMax() {
     applying.value = false
   }
 }
+
+// 探测结果是按区域的：切区域后必须清掉，否则会把上一区的模型表
+// 显示成当前区的结果（探测本身是显式动作，不在这里自动重跑）
+watch(() => regionStore.current, () => { maxProbe.value = null })
 
 onMounted(load)
 </script>

@@ -548,7 +548,9 @@ const dateText = fmtTime
 const errAt = (a: TraeworkAccount) => a.lastErrorAt ?? null
 const errFresh = (a: TraeworkAccount) => lastErrorFresh(a)
 
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   loadExpiring() // 独立数据源（临期快照），不阻塞账号列表
   try {
@@ -559,10 +561,11 @@ async function load() {
       })),
       traeworkApi.credits(r).catch(() => ({ data: { count: 0, rows: [] } })),
     ])
+    if (seq !== loadSeq) return
     status.value = s.data as TraeworkStatus
     credits.value = c.data
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

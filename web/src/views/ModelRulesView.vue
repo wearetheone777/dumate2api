@@ -7,7 +7,7 @@
       </template>
     </PageHeader>
 
-    <a-alert type="info" show-icon class="mb-3">
+    <a-alert type="info" show-icon>
       <template #message>deny 黑名单 / allow 白名单 · 多条并集 · deny 优先</template>
       <template #description>
         <div>
@@ -25,7 +25,7 @@
     <a-alert v-if="err" type="warning" show-icon class="mb-3" :message="err" />
 
     <!-- ========= 规则列表 ========= -->
-    <a-card :bordered="false" title="规则" class="mb-4">
+    <a-card :bordered="false" title="规则">
       <a-table
         :data-source="rules"
         :columns="ruleCols"
@@ -67,7 +67,7 @@
     </a-card>
 
     <!-- ========= 账号挂载 ========= -->
-    <a-card :bordered="false" title="账号挂载" class="mb-4">
+    <a-card :bordered="false" title="账号挂载">
       <template #extra>
         <span class="text-xs text-slate-400">每个账号可挂多条规则；「配置」是整体替换</span>
       </template>
@@ -194,7 +194,9 @@
       </div>
       <template #footer>
         <a-button @click="applyOpen = false">取消</a-button>
-        <a-button danger :loading="saving" @click="saveApply(false)">从勾选账号摘除</a-button>
+        <a-popconfirm title="从勾选账号摘除这条规则？" description="保存后立即生效，这些账号将不再受此规则约束。" ok-text="确认摘除" cancel-text="取消" @confirm="saveApply(false)">
+          <a-button danger :loading="saving">从勾选账号摘除</a-button>
+        </a-popconfirm>
         <a-button type="primary" :loading="saving" @click="saveApply(true)">挂到勾选账号</a-button>
       </template>
     </a-modal>

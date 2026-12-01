@@ -140,7 +140,7 @@
          放在操作台上会让「同一件事」在三个页面各有一个视图。
          跑完的即时反馈由上面的 lastRun 提示条给，历史去积分明细查。 -->
 
-    <a-card title="任务与抽奖" :bordered="false" class="mt-4">
+    <a-card title="任务与抽奖" :bordered="false">
       <div class="flex items-center justify-between mb-3">
         <span class="text-xs text-slate-500">
           可自动完成：发提示词给模型（QUERY_INPUT）、体验技能（USE_SKILL）。
@@ -255,7 +255,7 @@
       </a-table>
     </a-card>
 
-    <a-card title="模型网关" :bordered="false" class="mt-4">
+    <a-card title="模型网关" :bordered="false">
       <a-alert
         :type="pool?.gateway_online ? 'success' : 'warning'"
         show-icon
@@ -720,27 +720,32 @@ function checkinColor(r: string) {
   return r === 'claimed' || r === 'already' ? 'green' : r === 'failed' ? 'red' : 'default'
 }
 
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loadExpiring() // 独立数据源（临期快照），不阻塞账号列表
   loading.value = true
   try {
     const { data } = await client.get('/web-accounts')
+    if (seq !== loadSeq) return
     accounts.value = data.accounts
     loginUrl.value = data.login_url
     clearQuietError('web-accounts')
     loadError.value = ''
   } catch (e: any) {
+    if (seq !== loadSeq) return
     loadError.value = e?.response?.data?.error || '读取账号列表失败——点「刷新」重试'
     quietError(message.error, 'web-accounts', loadError.value)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
+  if (seq !== loadSeq) return
   // 池状态单独取：它依赖网关进程，网关没起时其余信息仍要能显示
   try {
     const { data: p } = await client.get('/web-accounts/pool')
-    pool.value = p
+    if (seq === loadSeq) pool.value = p
   } catch (e) { /* 忽略 */ }
-  await loadTasks()
+  if (seq === loadSeq) await loadTasks()
 }
 
 async function loadTasks() {

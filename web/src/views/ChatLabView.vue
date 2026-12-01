@@ -10,17 +10,19 @@
           <template #icon><ReloadOutlined /></template>
           刷新模型
         </a-button>
-        <a-button size="small" class="ghost-btn" :disabled="!messages.length" @click="clearChat">
-          <template #icon><DeleteOutlined /></template>
-          清空对话
-        </a-button>
+        <a-popconfirm title="清空当前对话？" description="历史消息和本次计费基准都会重置，无法撤销。" ok-text="清空" cancel-text="取消" @confirm="clearChat">
+          <a-button size="small" class="ghost-btn" :disabled="!messages.length">
+            <template #icon><DeleteOutlined /></template>
+            清空对话
+          </a-button>
+        </a-popconfirm>
       </template>
     </PageHeader>
 
     <!-- 模型表加载失败：不挡对话区（历史消息仍可看），明示原因与重试入口 -->
-    <a-alert v-if="modelsError" type="error" show-icon class="mb-3" :message="modelsError">
+    <a-alert v-if="modelsError" type="error" show-icon :message="modelsError">
       <template #description>
-        <a @click="refreshModels" class="text-cyan-600">重试加载模型表</a>
+        <a-button type="link" size="small" class="text-cyan-600" @click="refreshModels">重试加载模型表</a-button>
       </template>
     </a-alert>
 
@@ -461,10 +463,14 @@ async function applyChannel(id: string, force = false) {
 watch(() => channelStore.current, (id) => {
   if (labChannel.value === id) return
   labChannel.value = id
+  // 切通道时中断在途 SSE：否则旧通道的 delta 会继续写进同一条消息，
+  // 表现为「切过去之后回答还在蹦，内容是上一个通道的模型」
+  if (streamCtl) { streamCtl.abort(); streamCtl = null }
   applyChannel(id)
 })
 
 function onChannelChange(id: string) {
+  if (streamCtl) { streamCtl.abort(); streamCtl = null }
   channelStore.set(id)
   applyChannel(id)
 }
@@ -603,6 +609,7 @@ async function send() {
     .filter((m) => m.content && !m.streaming)
     .map((m) => ({ role: m.role, content: m.content }))
 
+  let ctl: AbortController | null = null
   try {
     if (streamMode.value === 'plain') {
       const { data } = await client.post('/chatlab/chat', {
@@ -622,12 +629,13 @@ async function send() {
     }
 
     // 流式：用 fetch 读 SSE（axios 不方便逐块读）
-    streamCtl = new AbortController()
+    ctl = new AbortController()
+    streamCtl = ctl
     const resp = await fetch('/api/admin/chatlab/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
-      signal: streamCtl.signal,
+      signal: ctl.signal,
       body: JSON.stringify({ model: model.value, messages: history, stream: true, region: regionParam(), linkOverride: linkOverride.value }),
     })
     if (!resp.ok) {
@@ -669,10 +677,19 @@ async function send() {
     if (!target.content) target.content = target.error ? '' : '(空回答)'
     await loadSessionCost()
   } catch (e: any) {
-    target.error = e?.message || '请求失败'
-    target.streaming = false
+    if (e?.name === 'AbortError') {
+      // 用户切通道/离开页面主动中断——不是请求失败，不往消息上贴错误
+      target.streaming = false
+    } else {
+      target.error = e?.message || '请求失败'
+      target.streaming = false
+    }
   } finally {
-    sending.value = false
+    // 旧流被切通道中断后，finally 不能关掉新流刚置起的 sending
+    if (streamCtl === ctl) {
+      sending.value = false
+      streamCtl = null
+    }
     await scrollToBottom()
   }
 }

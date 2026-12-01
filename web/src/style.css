@@ -938,19 +938,26 @@ html.dark .bg-slate-800 { background-color: #1b2739; }
    变体混用，bg-* 健康条都是 400/500 档不受影响。 */
 html.dark .text-orange-700 { color: #fb923c; }
 html.dark .text-orange-600 { color: #fb923c; }
+html.dark .text-orange-500 { color: #fdba74; }
 html.dark .text-red-700 { color: #f87171; }
 html.dark .text-red-600 { color: #f87171; }
+html.dark .text-red-500 { color: #fca5a5; }
 html.dark .text-green-700 { color: #4ade80; }
 html.dark .text-cyan-700 { color: #22d3ee; }
 html.dark .text-cyan-600 { color: #22d3ee; }
+/* cyan-400 在浅底是亮强调，到深底已接近 --lab-primary，直接同值即可 */
+html.dark .text-cyan-400 { color: #22d3ee; }
 html.dark .text-amber-700 { color: #fbbf24; }
 html.dark .text-amber-600 { color: #fbbf24; }
+html.dark .text-amber-500 { color: #fcd34d; }
 html.dark .text-emerald-700 { color: #34d399; }
 html.dark .text-emerald-600 { color: #34d399; }
 html.dark .text-sky-700 { color: #38bdf8; }
 html.dark .text-sky-600 { color: #38bdf8; }
 html.dark .text-rose-600 { color: #fb7185; }
+html.dark .text-rose-500 { color: #fda4af; }
 html.dark .text-blue-600 { color: #60a5fa; }
+html.dark .text-purple-500 { color: #c084fc; }
 
 /* ---------- 深色下的 AntD 细节修正 ----------
    darkAlgorithm 已经处理了大头，剩下三处是它按浅色语义推导、

@@ -7,7 +7,11 @@
       </template>
     </PageHeader>
 
-    <a-alert type="info" show-icon class="mb-3">
+    <a-alert v-if="loadErr" type="error" show-icon closable @close="loadErr = ''"
+      :message="`读取风控参数失败：${loadErr}`"
+      description="页面当前显示的是内置默认值，不是已保存的配置。排查后点右上角「刷新」重试。" />
+
+    <a-alert type="info" show-icon>
       <template #message>优先级：本页面板 &gt; 环境变量 &gt; 内置默认</template>
       <template #description>
         落 <code>{{ file || 'data/livecfg.json' }}</code>，四个网关进程按 mtime 热读，<b>不需要重启</b>。
@@ -16,7 +20,7 @@
       </template>
     </a-alert>
 
-    <a-card :bordered="false" title="按通道" class="mb-4">
+    <a-card :bordered="false" title="按通道">
       <a-table
         size="small"
         :pagination="false"
@@ -62,9 +66,17 @@
           </template>
           <template v-else-if="column.key === 'ops'">
             <a-space>
-              <a-button size="small" danger ghost :loading="reviving === record.channel" @click="revive(record.channel)">
-                恢复本通道
-              </a-button>
+              <a-popconfirm
+                title="复位本通道所有冷却/熔断账号？"
+                description="会清空该通道的冷却与熔断状态，账号会立即重新进入选号池——若上游确实在限流，可能立刻再撞一次。"
+                ok-text="确认复位"
+                cancel-text="取消"
+                @confirm="revive(record.channel)"
+              >
+                <a-button size="small" danger ghost :loading="reviving === record.channel">
+                  恢复本通道
+                </a-button>
+              </a-popconfirm>
               <a-button v-if="isAdmin" size="small" class="ghost-btn" @click="resetChannel(record.channel)">重置</a-button>
             </a-space>
           </template>
@@ -77,7 +89,7 @@
       </div>
     </a-card>
 
-    <a-card :bordered="false" title="内联图片上限（P1-6）" class="mb-4">
+    <a-card :bordered="false" title="内联图片上限（P1-6）">
       <div class="space-y-2 max-w-3xl">
         <div class="grid gap-3" style="grid-template-columns: repeat(auto-fit, minmax(240px, 1fr))">
           <label class="field-line">
@@ -180,6 +192,9 @@ import type { ThrottleChannel, ThrottleKnob, ThrottleSnapshot } from '@/api/thro
 import { isAdmin } from '@/stores/auth'
 
 const { message } = App.useApp()
+// 读取失败用持久横幅：表格只显示空白行，toast 一闪即逝，
+// 用户会把「读取失败」当成「没有配置」
+const loadErr = ref('')
 const loading = ref(false)
 const saving = ref(false)
 const reviving = ref('')
@@ -295,6 +310,7 @@ function resetChannel(channel: string) {
 
 async function load() {
   loading.value = true
+  loadErr.value = ''
   try {
     const { data } = await throttleApi.get() as { data: ThrottleSnapshot }
     file.value = data.file || ''
@@ -327,7 +343,7 @@ async function load() {
       }
     }
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '读取风控参数失败')
+    loadErr.value = e?.response?.data?.error || '读取风控参数失败'
   } finally {
     loading.value = false
   }

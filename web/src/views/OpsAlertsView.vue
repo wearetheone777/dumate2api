@@ -22,7 +22,7 @@
       description="读取告警配置失败；可点右上角「刷新」重试。"
     />
 
-    <a-alert type="info" show-icon class="mb-3">
+    <a-alert type="info" show-icon>
       <template #message>判据只认本地事实</template>
       <template #description>
         规则读请求日志、账号列表和任务轮结果；<b>余额/状态未知不猜 0</b>（查不到就不参与判断，
@@ -41,7 +41,7 @@
     <!-- 当前活跃告警：恢复后会带 resolved_at 消失，这里只显示「现在还没恢复」的。
          info 级（非工作时段）单独分开展示：它是提示不是待办，混在一起会让
          「有 2 条告警」看起来和「账号池见底」一样严重。 -->
-    <a-card :bordered="false" class="mb-4">
+    <a-card :bordered="false">
       <template #title>
         <span class="section-title">当前活跃告警</span>
         <a-tag v-if="actionable.length" color="red" class="ml-2">{{ actionable.length }}</a-tag>
@@ -82,7 +82,7 @@
     </a-card>
 
     <!-- 最近一次评估结果：candidates = 本轮命中，notify = 真正推送的（过了静默窗） -->
-    <a-card v-if="lastRun" :bordered="false" class="mb-4">
+    <a-card v-if="lastRun" :bordered="false">
       <template #title><span class="section-title">最近一次评估</span></template>
       <a-descriptions size="small" :column="3" class="mb-2">
         <a-descriptions-item label="本轮命中"><span class="num">{{ lastRun.candidates.length }}</span></a-descriptions-item>
@@ -172,7 +172,7 @@
     </a-card>
 
     <!-- 指标端点：后端做了却没有任何界面入口 = 等于没交付 -->
-    <a-card :bordered="false" class="mt-4" title="Prometheus 指标">
+    <a-card :bordered="false" title="Prometheus 指标">
       <div class="text-sm space-y-2">
         <div>
           抓取地址

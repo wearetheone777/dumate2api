@@ -11,6 +11,7 @@
     <template #extra>
       <a-space>
         <a-select
+          aria-label="筛选年份"
           v-model:value="year"
           size="small"
           style="width: 104px"
@@ -18,6 +19,7 @@
           @change="load"
         />
         <a-select
+          aria-label="筛选月份"
           v-model:value="month"
           size="small"
           style="width: 92px"

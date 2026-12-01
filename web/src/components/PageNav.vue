@@ -11,7 +11,8 @@
     <div class="pn-chips" :class="{ 'pn-open': expanded }"
       @mouseenter="expanded = true" @mouseleave="expanded = false">
       <div class="pn-toggle" title="页面区块导航" role="button" tabindex="0"
-        @keydown.enter.prevent="expanded = !expanded">
+        @keydown.enter.prevent="expanded = !expanded"
+        @keydown.space.prevent="expanded = !expanded">
         <AppstoreOutlined />
       </div>
       <template v-if="expanded">
@@ -25,12 +26,13 @@
           tabindex="0"
           @click="go(a)"
           @keydown.enter.prevent="go(a)"
+          @keydown.space.prevent="go(a)"
         >
           {{ short(a.label) }}
         </div>
       </template>
     </div>
-    <div v-show="showTop" class="pn-top" title="返回顶部" role="button" tabindex="0" @click="toTop" @keydown.enter.prevent="toTop">
+    <div v-show="showTop" class="pn-top" title="返回顶部" role="button" tabindex="0" @click="toTop" @keydown.enter.prevent="toTop" @keydown.space.prevent="toTop">
       <VerticalAlignTopOutlined />
     </div>
   </template>

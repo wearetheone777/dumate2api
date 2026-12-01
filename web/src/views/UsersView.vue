@@ -2,7 +2,7 @@
   <div class="page">
     <PageHeader title="账户管理" sub="管理端多账户：admin 全权限，viewer 只读" />
 
-    <a-alert type="info" show-icon class="mb-3">
+    <a-alert type="info" show-icon>
       <template #message>角色权限</template>
       <template #description>
         <b>admin</b>：全部操作，含查看/复制完整 API key。<b>viewer</b>：只读——
@@ -62,7 +62,7 @@
 
     <!-- 审计日志（admin-only，viewer 会 403）：auth.audit 在 15+ 处埋点，
          此前只有落盘没有读取口。倒序展示 + 动作/操作人筛选。 -->
-    <a-card v-if="isAdmin" :bordered="false" title="审计日志" class="mt-4">
+    <a-card v-if="isAdmin" :bordered="false" title="审计日志">
       <template #extra>
         <a-space>
           <a-select
@@ -84,6 +84,7 @@
         row-key="__i"
         :loading="auditLoading"
         :pagination="{ pageSize: 15, showSizeChanger: false }"
+        :sticky="{ offsetHeader: 58 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'ts'">
@@ -101,7 +102,7 @@
     </a-card>
 
     <!-- 运维动作（admin-only，清单项 11/13/14）：每个写操作都落审计 -->
-    <a-card v-if="isAdmin" :bordered="false" title="运维动作" class="mt-4">
+    <a-card v-if="isAdmin" :bordered="false" title="运维动作">
       <a-alert type="warning" show-icon class="mb-3">
         <template #message>这些是写操作，按下去立即生效</template>
         <template #description>
@@ -139,7 +140,7 @@
 
     <!-- 热配置开关（livecfg，admin-only 编辑）：保存即时生效（网关按 mtime 重读），
          不需要重启任何进程。viewer 看得到但控件禁用。 -->
-    <a-card :bordered="false" title="运行时开关（热配置）" class="mt-4">
+    <a-card :bordered="false" title="运行时开关（热配置）">
       <!-- 读取失败必须拦住保存：saveLive 是整包 PUT，失败后表单停在默认值，
            直接保存会把真实热配置覆盖成默认——宁可禁用也不要静默破坏 -->
       <a-alert

@@ -39,30 +39,30 @@ const VIDEO_TIMEOUT = 920_000
 export const mediaApi = {
   meta: () => client.get<MediaMeta>('/media/meta').then((r) => r.data),
 
-  image: (payload: { prompt: string; model?: string; size?: string; n?: number; quality?: string }) =>
+  image: (payload: { prompt: string; model?: string; size?: string; n?: number; quality?: string }, signal?: AbortSignal) =>
     client
       .post<{ ok: boolean; model?: string; taskId?: string; data?: MediaImageItem[]; error?: string }>(
         '/media/image',
         payload,
-        { timeout: LONG },
+        { timeout: LONG, signal },
       )
       .then((r) => r.data),
 
-  tts: (payload: { text: string; voice?: string; format?: string }) =>
+  tts: (payload: { text: string; voice?: string; format?: string }, signal?: AbortSignal) =>
     client
       .post<{ ok: boolean; contentType?: string; audio_base64?: string; error?: string }>(
         '/media/tts',
         payload,
-        { timeout: LONG },
+        { timeout: LONG, signal },
       )
       .then((r) => r.data),
 
-  video: (payload: { prompt: string; model?: string }) =>
+  video: (payload: { prompt: string; model?: string }, signal?: AbortSignal) =>
     client
       .post<{ ok: boolean; model?: string; taskId?: string; data?: { url: string }[]; error?: string }>(
         '/media/video',
         payload,
-        { timeout: VIDEO_TIMEOUT },
+        { timeout: VIDEO_TIMEOUT, signal },
       )
       .then((r) => r.data),
 

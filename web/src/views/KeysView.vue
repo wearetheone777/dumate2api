@@ -33,7 +33,7 @@
     <!-- 配置示例（P2-8，hub #704）：三协议各一段可直接复制的 cURL。
          本项目是三协议网关，示例比 hub 的 OpenAI-only 还该全——
          漏一段就会有人拿 OpenAI 的地址去配 Claude Code（路径不同，必 404）。 -->
-    <a-card :bordered="false" class="mt-4">
+    <a-card :bordered="false">
       <a-collapse ghost>
         <a-collapse-panel key="examples" header="配置示例（OpenAI / Responses / Anthropic / Google）">
           <div class="text-xs text-slate-500 mb-2">
@@ -93,7 +93,7 @@
             <div>{{ record.name }}</div>
             <div class="text-xs text-slate-400 font-mono">
               {{ record.prefix }}…
-              <a v-if="record.plain" class="ml-1" @click="openView(record)">查看</a>
+              <a-button v-if="record.plain" type="link" size="small" class="ml-1" @click="openView(record)">查看</a-button>
               <a-tooltip v-else-if="isAdmin" title="明文未存：此 key 创建于明文记录启用前，无法回填，需要查看请重建">
                 <span class="ml-1 text-slate-500 cursor-default">明文未存</span>
               </a-tooltip>

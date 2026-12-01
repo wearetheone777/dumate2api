@@ -21,7 +21,7 @@
       <!-- 行可点击：全局视野的下一步动作就是「去那条通道看明细」——
            点击 = 顶栏切通道 + 打开积分明细（积分明细五条通道都有） -->
       <div v-for="r in rows" :key="r.id" class="cb-row" role="button" tabindex="0"
-        @click="goChannel(r)" @keydown.enter="goChannel(r)">
+        @click="goChannel(r)" @keydown.enter.prevent="goChannel(r)" @keydown.space.prevent="goChannel(r)">
         <div class="cb-cell">
           <div class="cb-name">{{ r.label }}</div>
           <div class="text-xs text-slate-500">

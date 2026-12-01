@@ -31,7 +31,7 @@
 
     <a-alert v-if="err" type="warning" show-icon class="mt-4" :message="err" />
 
-    <a-card :bordered="false" class="mt-4">
+    <a-card :bordered="false">
       <div class="flex items-center justify-between mb-3">
         <div>
           <span class="section-title">账号列表</span>
@@ -515,7 +515,9 @@ async function cancelLogin() {
 }
 
 // ---- 账号操作 ----
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   try {
     // 区域视图（2026-11-03）：账号列表/额度/批次都按当前区域出——
@@ -528,6 +530,7 @@ async function load() {
       qoderApi.grants(365, r).catch(() => ({ data: { rows: [] as QoderGrant[] } })),
       qoderApi.proEligibility().catch(() => ({ data: { rows: [], note: '' } })),
     ])
+    if (seq !== loadSeq) return
     rows.value = s.data.rows || []
     credits.value = (c.data.rows || []) as QoderCreditRow[]
     grants.value = (g.data.rows || []) as QoderGrant[]
@@ -538,13 +541,14 @@ async function load() {
     proEligibility.value = next
     err.value = s.data.error || ''
   } catch (e: any) {
+    if (seq !== loadSeq) return
     rows.value = []
     credits.value = []
     grants.value = []
     proEligibility.value = {}
     err.value = e?.response?.data?.error || e?.message || '读取 Qoder 账号失败'
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

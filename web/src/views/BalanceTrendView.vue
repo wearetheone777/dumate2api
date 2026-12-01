@@ -19,7 +19,7 @@
       description="读取余额流水失败；可点右上角「刷新」重试。"
     />
 
-    <a-alert type="info" show-icon class="mb-3">
+    <a-alert type="info" show-icon>
       <template #message>怎么看这张图</template>
       <template #description>
         数据来自签到 / 保活 / 手动刷新时真实查到的余额（变动即留痕，无变动不记）。
@@ -30,7 +30,7 @@
       </template>
     </a-alert>
 
-    <a-card :bordered="false" class="mb-3">
+    <a-card :bordered="false">
       <div class="flex flex-wrap items-center gap-2">
         <a-select v-model:value="windowHours" size="small" style="width: 130px" :options="windowOptions" />
         <a-select v-model:value="selected" size="small" mode="multiple" allow-clear
@@ -40,14 +40,14 @@
         <a-tag v-if="expiringHit" :color="onlyExpiring ? 'orange' : 'default'" class="cursor-pointer select-none"
           :title="`只看 ${EXPIRING_DAYS} 天内到期的账号（来自临期快照${expiringFresh ? '' : '；快照已陈旧，账号集合可能过时'}）`"
           role="button" tabindex="0"
-          @click="onlyExpiring = !onlyExpiring" @keydown.enter.prevent="onlyExpiring = !onlyExpiring">
+          @click="onlyExpiring = !onlyExpiring" @keydown.enter.prevent="onlyExpiring = !onlyExpiring" @keydown.space.prevent="onlyExpiring = !onlyExpiring">
           临期 ≤{{ EXPIRING_DAYS }} 天 · {{ expiringHit }} 账号
         </a-tag>
         <span class="text-xs text-slate-400">{{ rangeHint }}</span>
       </div>
     </a-card>
 
-    <a-card :bordered="false" class="mb-3">
+    <a-card :bordered="false">
       <template #title>余额曲线</template>
       <a-spin v-if="loading && !loaded" size="small" />
       <a-empty v-else-if="loadErr" description="读取失败，见上方横幅" />
@@ -60,28 +60,28 @@
       <div v-show="hasData" ref="chartEl" style="height: 420px" />
     </a-card>
 
-    <a-row :gutter="12" class="mb-3">
+    <a-row :gutter="12">
       <!-- 无观测显示 ——— 不显示 0.00：0 会被读成「有观测且没动」，
            而这里是「窗口内一条观测都没有」（null ≠ 0 的同一纪律） -->
-      <a-col :span="6">
+      <a-col :xs="12" :sm="12" :md="6">
         <a-card :bordered="false" size="small">
           <a-statistic v-if="rateStat.samples" title="窗口消耗（下界）" :value="rateStat.consumed" :precision="smartPrecision(rateStat.consumed)" />
           <a-statistic v-else title="窗口消耗（下界）" :value="0" :formatter="() => '—'" />
         </a-card>
       </a-col>
-      <a-col :span="6">
+      <a-col :xs="12" :sm="12" :md="6">
         <a-card :bordered="false" size="small">
           <a-statistic v-if="rateStat.samples" title="窗口获取" :value="rateStat.gained" :precision="smartPrecision(rateStat.gained)" />
           <a-statistic v-else title="窗口获取" :value="0" :formatter="() => '—'" />
         </a-card>
       </a-col>
-      <a-col :span="6">
+      <a-col :xs="12" :sm="12" :md="6">
         <a-card :bordered="false" size="small">
           <a-statistic v-if="rateStat.samples" title="净变动" :value="rateStat.net" :precision="smartPrecision(rateStat.net)" />
           <a-statistic v-else title="净变动" :value="0" :formatter="() => '—'" />
         </a-card>
       </a-col>
-      <a-col :span="6">
+      <a-col :xs="12" :sm="12" :md="6">
         <a-card :bordered="false" size="small">
           <a-statistic v-if="rateStat.samples" title="每小时消耗（下界）" :value="rateStat.perHour" :precision="smartPrecision(rateStat.perHour)" />
           <a-statistic v-else title="每小时消耗（下界）" :value="0" :formatter="() => '—'" />

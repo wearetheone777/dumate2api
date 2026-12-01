@@ -152,7 +152,7 @@ import { isAdmin } from '@/stores/auth'
 import { channelLabel, channelStore } from '@/stores/channel'
 import { regionStore, hasRegion as hasRegionFn } from '@/stores/region'
 
-const { message } = App.useApp()
+const { message, modal } = App.useApp()
 
 const emit = defineEmits<{ (e: 'imported'): void }>()
 
@@ -239,7 +239,6 @@ async function doExport(ch: string) {
  * 阻止 a-upload 自己上传）。JSON 解析失败在这里就报，不用等服务端。
  */
 async function onFile(file: File) {
-  importing.value = true
   importResult.value = null
   err.value = ''
   try {
@@ -250,6 +249,27 @@ async function onFile(file: File) {
       // 导入失败（列表里看不见），所以默认跟随视图
       opts.region = importRegion.value || (regionStore.current === 'intl' ? 'intl' : 'cn')
     }
+    // 覆盖模式会改写现有账号的凭据字段——选错文件不可撤销。
+    // 先弹确认把「模式 / 通道 / 区域 / 条数」摊开给人看，确认后才落库。
+    const count = Array.isArray(payload?.accounts)
+      ? payload.accounts.length
+      : (payload && typeof payload === 'object' ? Object.keys(payload).length : 0)
+    const confirmed = await new Promise<boolean>((resolve) => {
+      modal.confirm({
+        title: importMode.value === 'overwrite' ? '确认覆盖导入账号？' : '确认导入账号？',
+        content: `通道：${currentLabel.value} · 区域：${opts.region || '不限'} · 记录数：${count}`
+          + (importMode.value === 'overwrite'
+            ? '。覆盖模式会用文件里的凭据字段改写同 id 的现有账号，操作不可撤销。'
+            : '。同 id 的现有账号会被跳过。'),
+        okText: importMode.value === 'overwrite' ? '确认覆盖' : '确认导入',
+        okType: importMode.value === 'overwrite' ? 'danger' : 'primary',
+        cancelText: '取消',
+        onOk: () => resolve(true),
+        onCancel: () => resolve(false),
+      })
+    })
+    if (!confirmed) return false
+    importing.value = true
     const { data } = await accountTransferApi.import(payload, opts)
     importResult.value = data
     const t = data.totals

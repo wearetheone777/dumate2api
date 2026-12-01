@@ -33,7 +33,7 @@
     />
 
     <a-row :gutter="[16, 16]">
-      <a-col :span="8">
+      <a-col :xs="24" :sm="12" :md="8">
         <a-card :bordered="false" class="h-full">
           <a-statistic title="可用账号" :value="status?.accounts ?? '—'">
             <template #suffix><span class="text-sm text-slate-400">个</span></template>
@@ -43,7 +43,7 @@
           </div>
         </a-card>
       </a-col>
-      <a-col :span="8">
+      <a-col :xs="24" :sm="12" :md="8">
         <a-card :bordered="false" class="h-full">
           <a-statistic
             title="通道状态"
@@ -55,7 +55,7 @@
           </div>
         </a-card>
       </a-col>
-      <a-col :span="8">
+      <a-col :xs="24" :sm="12" :md="8">
         <a-card :bordered="false" class="h-full">
           <a-statistic
             title="最近到期"
@@ -79,8 +79,9 @@
       description="access token 到期后无法自动续期，该账号会失效。请到「账号管理」删除后重新登录（浏览器 OAuth / 客户端导入 / 手动粘贴 token）。"
     />
 
-    <a-card title="账号凭证" :bordered="false" class="mt-4">
-      <a-empty v-if="!rows.length" :description="`还没有${isIntl ? '国际' : '国内'}版账号`">
+    <a-card title="账号凭证" :bordered="false">
+      <a-alert v-if="loadErr" type="error" show-icon :message="`读取账号失败：${loadErr}`" />
+      <a-empty v-else-if="!loading && !rows.length" :description="`还没有${isIntl ? '国际' : '国内'}版账号`">
         <a-button type="primary" @click="goAccounts">去添加账号</a-button>
       </a-empty>
       <a-table
@@ -160,6 +161,7 @@ import { fmtTime } from '@/utils/format'
 const dateText = fmtTime
 const router = useRouter()
 const status = ref<WorkBuddyStatus | null>(null)
+const loadErr = ref('')
 const loading = ref(false)
 const isIntl = computed(() => regionStore.current === 'intl')
 
@@ -225,7 +227,9 @@ async function load() {
     const r = regionStore.current as 'cn' | 'intl'
     const { data } = await workbuddyApi.status(r)
     status.value = data
+    loadErr.value = ''
   } catch (e: any) {
+    loadErr.value = e?.response?.data?.error || e?.message || '读取失败'
     status.value = {
       ready: false, error: e?.message || '读取失败', accounts: 0,
       mode: 'multi', modeNote: '', rows: [],

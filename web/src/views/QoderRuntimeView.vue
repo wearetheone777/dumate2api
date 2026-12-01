@@ -7,7 +7,7 @@
       </template>
     </PageHeader>
 
-    <a-alert type="info" show-icon class="mb-3">
+    <a-alert type="info" show-icon>
       <template #message>全部参数热生效，改阈值不用重启网关</template>
       <template #description>
         <div>
@@ -24,7 +24,7 @@
     <a-alert v-if="err" type="warning" show-icon class="mb-3" :message="err" />
 
     <!-- ========= 自动签到 ========= -->
-    <a-card :bordered="false" title="自动签到（P0-1）" class="mb-4">
+    <a-card :bordered="false" title="自动签到（P0-1）">
       <template #extra>
         <a-space>
           <a-button size="small" class="ghost-btn" :loading="autoBusy" @click="runAuto">立即跑一轮</a-button>
@@ -127,7 +127,7 @@
     </a-card>
 
     <!-- ========= 凭证健康（P2-1，只读本地状态，不打上游） ========= -->
-    <a-card :bordered="false" title="Qoder 凭证健康" class="mb-4">
+    <a-card :bordered="false" title="Qoder 凭证健康">
       <div class="text-xs text-slate-400 mb-3">
         只读展示 <code>/qoder/status</code> 的本地凭证信息：<b>null 显示「未知」，不显示 0</b>。
         续期状态由后台轮转探针写；没记录就标「未观测」，不猜成正常。
@@ -176,7 +176,7 @@
     </a-card>
 
     <!-- ========= 计时器 ========= -->
-    <a-card :bordered="false" title="超时与体积（P0-3）" class="mb-4">
+    <a-card :bordered="false" title="超时与体积（P0-3）">
       <div class="text-xs text-slate-400 mb-3">
         这三组计时器此前在模块加载时读一次 env 就定死，调阈值要重启网关。
         <b>0 = 关闭</b>该项计时器。读空闲必须大于首字节超时，否则两个计时器会抢跑。
@@ -203,7 +203,7 @@
     </a-card>
 
     <!-- ========= 排队 ========= -->
-    <a-card :bordered="false" title="排队与限流" class="mb-4">
+    <a-card :bordered="false" title="排队与限流">
       <div class="space-y-3 max-w-3xl">
         <div class="flex items-center justify-between">
           <div>
@@ -235,7 +235,7 @@
     </a-card>
 
     <!-- ========= 冷却与额度 ========= -->
-    <a-card :bordered="false" title="冷却与 FEFO" class="mb-4">
+    <a-card :bordered="false" title="冷却与 FEFO">
       <a-row :gutter="[16, 12]">
         <a-col v-for="f in limitFields" :key="f.key" :xs="24" :sm="12" :md="8">
           <div class="cfg-cell">
@@ -258,7 +258,7 @@
     </a-card>
 
     <!-- ========= 播报即收尾 ========= -->
-    <a-card :bordered="false" title="「播报即收尾」修复" class="mb-4">
+    <a-card :bordered="false" title="「播报即收尾」修复">
       <a-row :gutter="[16, 12]">
         <a-col v-for="f in repairFields" :key="f.key" :xs="24" :sm="12" :md="8">
           <div class="cfg-cell">
@@ -278,7 +278,7 @@
     </a-card>
 
     <!-- ========= 并发与选号 ========= -->
-    <a-card :bordered="false" title="单号并发与选号策略（P1-6 / P1-7）" class="mb-4">
+    <a-card :bordered="false" title="单号并发与选号策略（P1-6 / P1-7）">
       <div class="text-xs text-slate-400 mb-3">
         <b>默认全关（0）</b>——调研建议 Qoder 默认并发 1，但那是「先埋点观察 10605 排队率
         再定阈值」的结论。升级时静默把吞吐砍四分之三不是该做的事，所以要不要收紧是显式决定。
@@ -348,7 +348,7 @@
     </a-card>
 
     <!-- ========= 出站身份句守卫（P0-1） ========= -->
-    <a-card :bordered="false" title="出站身份句守卫（P0-1）" class="mb-4">
+    <a-card :bordered="false" title="出站身份句守卫（P0-1）">
       <div class="flex items-start justify-between gap-4">
         <div class="text-xs text-slate-400">
           <p class="mb-1">
@@ -367,7 +367,7 @@
     </a-card>
 
     <!-- ========= 模型锁池（P2-19） ========= -->
-    <a-card :bordered="false" title="模型锁池（P2-19）" class="mb-4">
+    <a-card :bordered="false" title="模型锁池（P2-19）">
       <template #extra>
         <a-space>
           <span class="text-xs text-slate-500">
@@ -558,7 +558,7 @@ async function loadLocks() {
     const { data } = await qoderApi.modelLocks(regionParam() as 'cn' | 'intl' | undefined)
     modelLocks.value = data
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '读取模型锁池失败')
+    err.value = e?.response?.data?.error || '读取模型锁池失败'
   } finally { locksLoading.value = false }
 }
 

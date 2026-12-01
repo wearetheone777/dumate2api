@@ -118,7 +118,12 @@
                     v-if="a.group"
                     color="geekblue"
                     class="ml-1 cursor-pointer"
+                    role="button"
+                    tabindex="0"
+                    :title="`查看分组「${a.group}」`"
                     @click="openGroup(a)"
+                    @keydown.enter.prevent="openGroup(a)"
+                    @keydown.space.prevent="openGroup(a)"
                   >{{ a.group }}</a-tag>
                   <!-- 改名：后端 PATCH 支持 nickname，此前一直没有入口 -->
                   <a-button type="text" size="small" class="ml-1" style="padding: 0 4px" aria-label="改名" title="改名" @click="openRename(a)">
@@ -302,6 +307,7 @@
             :class="packSoon(p) ? 'text-orange-700' : ''">
             <span>
               {{ p.name }}
+              <a-tag v-if="p.renewable" color="blue" class="ml-1" size="small">按月刷新</a-tag>
               <a-tag v-if="packSoon(p)" color="orange" class="ml-1" size="small">还剩 {{ packDaysLeft(p) }} 天</a-tag>
             </span>
             <span class="num">
@@ -376,7 +382,7 @@
          三块都是**运行期配置**：保存即生效，网关下一次判定/选号就按新值走。
          纪律：开关一律配外部文字标签（小尺寸 a-switch 不渲染 checked-children，
          两个外观相同的开关并排会看起来只有一个——CLAUDE.md 已记） -->
-    <a-card title="自动化与护栏" :bordered="false" class="mt-4">
+    <a-card title="自动化与护栏" :bordered="false">
       <template #extra>
         <span class="text-xs text-slate-400">保存即生效，无需重启</span>
       </template>
@@ -716,7 +722,7 @@
     </a-card>
 
     <!-- 签到结果 -->
-    <a-alert v-if="checkinMsg" :type="checkinMsgType" show-icon class="mt-4" message="签到结果">
+    <a-alert v-if="checkinMsg" :type="checkinMsgType" show-icon message="签到结果">
       <template #description>
         <ul class="pl-4 mb-0 text-xs">
           <li v-for="(l, i) in checkinDetail" :key="i">{{ l }}</li>
@@ -872,6 +878,7 @@ function tokenExpired(a: WorkBuddyAccount) {
 
 // ---- 套餐包临期（与积分明细页同口径：7 天窗口，已用完的包不算）----
 const packSoon = (p: NonNullable<WorkBuddyCreditRow['packages']>[number]) => {
+  if (p.renewable) return false // 月度刷新池：到期是刷新点不是作废点（与仪表盘同判据）
   const now = Date.now()
   return !!(p.expireAt && p.expireAt > now && p.expireAt <= now + 7 * 86400000 && p.remain > 0)
 }
