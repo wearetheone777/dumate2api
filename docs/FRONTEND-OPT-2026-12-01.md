@@ -56,3 +56,57 @@
 - **`PointsView` 5 个子卡的序号守卫未做端到端验证**：切区域快速刷新的竞态需要真实区域数据才能复现，离线只做了类型检查。
 - **`AccountTransferCard` 确认弹窗里的 `count` 推断**：按 `payload.accounts` 数组长度或顶层键数估算条数；若导入文件格式不同，显示的数字可能不准（仅提示用，不影响导入结果）。
 - **构建产物的 `antd` chunk 1.3MB / `echarts` 573KB**：既存问题，首屏加载偏重；若要优化需做路由级代码分割，超出本次「保持功能稳定」的范围。
+
+---
+
+## 追加：浏览器回归轮（2026-12-01 22:15–23:30）
+
+用已登录的 playwriter 会话（session 29）做了端到端回归，覆盖 5 通道 × 4 关键页、
+故障注入、竞态、响应式、确认弹窗、abort、截图核对。结论：上一轮改动的行为
+全部符合预期；另发现并修复了 3 个问题。
+
+### 本轮新修
+1. **TRAE 临期积分查询失败显示 0（eb85c94）**：`credits` 接口失败被 catch 吞成
+   `expiringPoints: 0`，仪表盘把「查不到」显示成「没有临期积分」——违反 null≠0。
+   改为 null 透传 + `—` 展示 +「额度查询失败，无法判断」副文案。用 route 拦截
+   500 验证失败态、恢复后验证正常态（1,096.86 / 12 个包）。
+2. **两个时间依赖测试在 12-01 失效（555b337）**：
+   - `qoder-hungerg`：HungerG 活动截止 2026-11-30 24:00，今天起 `supplementRows()`
+     默认过滤，但 `qoderRows` 测试没注入时钟（同文件其它用例都用 `IN_WINDOW()`）。
+     给 `qoderRows` 加可选 `now` 参数透传，测试传 `IN_WINDOW()`，生产行为不变。
+   - `verify-checkin-workbuddy`：「两天签到」用 `now-1 天`，每月 1 号落到上个月，
+     而接口只查当月。改为选同月内另一天，覆盖起点断言取两天中较早者。
+   修复后 `npm test` 1941/1941、`npm run verify` 56/56。
+3. **WorkBuddy 模型额度窗口的「登记详情」列撑宽表格（f871019）**：上游 6004 的
+   `detail` 是整段 JSON，1600px 截图里撑到 688px。列宽设 220px + scoped CSS
+   单行省略（全文走 title tooltip）。注意 Tailwind arbitrary 类 `max-w-[210px]`
+   在本项目编译后 `computed maxWidth=none`——用 scoped CSS 才生效。
+
+### 验证明细
+- **20 组合巡检**（5 通道 × 仪表盘/模型/积分/用量）：无空白页、无 JS 异常。
+- **失败态**：route 注入 500 后，TraeRuntime / ChannelPolicy 显示持久横幅，
+  三个 LoginState 显示「读取账号失败」而非「还没有账号」；横幅可关闭、刷新后
+  错误仍在则重现、恢复后消失。
+- **加载态**：延迟全部 API 2.5s，页面显示 spin、无误报空态；ModelsView 显示
+  「正在读取模型列表…」而非「未取到模型列表」。
+- **竞态**：快速切通道（千问→TRAE→搭子）与切区域（WorkBuddy 国内/国际），
+  ModelsView / PointsView / DashboardView 均无旧数据残留。
+- **交互**：sticky 表头 `position: sticky` 生效；表格 sorter 升序/降序切换；
+  覆盖导入 / 通道复位 / 清空对话的确认弹窗正确出现且可取消；PageNav 的
+  Enter+Space 可展开/收起 8 个锚点。
+- **AbortController**：媒体生成请求发出后离开页面，捕获 `net::ERR_ABORTED`。
+- **响应式**：800px / 640px 下 4 个页面均无横向溢出；截图核对统计卡两列布局。
+- **主题**：深浅切换正常，7 个新增深色槽位计算值正确；浅色无白底白字。
+- **HungerG 过期行为**：`/v1/models` 不列出（0 条），但显式 `qoder/hmodel`
+  仍解析并透传上游裁决——符合「过期只隐藏不删条目」纪律。
+
+### 本轮确认的既有局限（未改）
+- **AntD Select 的 `aria-label` 落在根 div 而非内部 combobox input**：AntD Vue 4
+  不透传该属性（查 `vc-select` 源码确认），屏幕阅读器支持度取决于实现。彻底
+  解决需改 `aria-labelledby` + 外部 label 结构，改动面大、收益有限。
+- **WorkBuddy 免费档 `hy4flash-free` 实测上游 401**（openresty Authorization
+  Required）：上游凭证/区域问题，错误正确显示在聊天气泡里。
+- **控制台中的 500/502**：全部来自本轮注入的故障测试或已知的 WSL 无桌面凭证
+  502，非新增问题。
+- **ChatLab 的 SSE 中断未构造出有效场景**：请求在 350ms 内已完成；切通道后
+  消息正确归属（气泡标注来源通道）、模型下拉已切换，无串话。
