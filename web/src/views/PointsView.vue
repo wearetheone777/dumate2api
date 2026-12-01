@@ -850,7 +850,7 @@
                 <span v-else class="text-slate-400 ml-1 num">{{ Math.ceil(record.in_ms / 60000) }} 分钟后</span>
               </template>
               <template v-else-if="column.key === 'detail'">
-                <span class="text-slate-400" :title="record.detail">{{ record.detail || '—' }}</span>
+                <span class="wb-win-detail" :title="record.detail">{{ record.detail || '—' }}</span>
               </template>
             </template>
           </a-table>
@@ -1945,7 +1945,8 @@ const wbWindowColumns = [
   { title: '模型', dataIndex: 'model' },
   { title: '尝试次数', dataIndex: 'attempts', width: 90 },
   { title: '重置时刻', key: 'resetAt', width: 230 },
-  { title: '登记详情', key: 'detail' },
+  // 上游 6004 的 detail 是一整段 JSON，不设宽会撑宽整表；全文走 title tooltip
+  { title: '登记详情', key: 'detail', width: 220 },
 ]
 // 官方逐请求用量账本（P1-6）：与网关侧账本并列的官方那本（含客户端直连消耗）
 const wbUsageOfficial = ref<WorkBuddyUsageOfficial | null>(null)
@@ -2541,6 +2542,18 @@ onBeforeUnmount(() => {
   border-left: 3px solid var(--lab-primary);
   border-radius: 10px;
   padding: 14px 18px;
+}
+
+/* 6004 登记详情是整段 JSON：单行省略，全文走 title tooltip。
+   Tailwind arbitrary 类在本项目未生效（实测 computed maxWidth=none），
+   用 scoped CSS 钉住宽度——列宽 220px，留 10px 内边距 */
+.wb-win-detail {
+  display: block;
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--lab-text-mute);
 }
 
 /* 切换账号时整块淡入：数据换了要有个视觉确认 */
