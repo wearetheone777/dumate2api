@@ -5,6 +5,7 @@ import './style.css'
 import App from './App.vue'
 import router from './router'
 import { initTheme } from './stores/theme'
+import { installTableScope } from './utils/tableScope'
 
 // 必须在 mount 之前定主题：否则首帧会按浅色渲染一次再翻成深色（白闪）。
 // index.html 里另有一小段同步脚本做同一件事，用来覆盖「JS 包还没下载完」的窗口。
@@ -38,3 +39,7 @@ window.addEventListener('unhandledrejection', (ev) => {
 })
 
 app.use(Antd).use(router).mount('#app')
+
+// 表头 scope 后处理：AntD 不给 <th> 输出 scope，屏幕阅读器在长表里
+// 读不出列名。装在 mount 之后（要观察后续渲染出的表格）。
+installTableScope()
