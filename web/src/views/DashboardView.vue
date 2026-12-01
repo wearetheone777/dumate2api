@@ -47,15 +47,17 @@
           <a-card :bordered="false" class="h-full">
             <a-statistic
               title="即将过期积分"
-              :value="twExpiringPoints"
+              :value="twExpiringPoints ?? 0"
+              :formatter="() => twExpiringPoints == null ? '—' : fmt(twExpiringPoints)"
               :precision="smartPrecision(twExpiringPoints)"
-              :value-style="twExpiringPoints > 0 ? 'color:var(--lab-warn)' : ''"
+              :value-style="(twExpiringPoints ?? 0) > 0 ? 'color:var(--lab-warn)' : ''"
             />
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="twExpiring.length">
                 {{ twExpiring.length }} 个额度包 7 天内到期
                 · 最近{{ remainText(twExpiring[0].expireAt) }}
               </template>
+              <template v-else-if="twCreditsLoaded && twExpiringPoints == null">额度查询失败，无法判断</template>
               <template v-else-if="twCreditsLoaded">7 天内无到期积分</template>
               <span v-else>—</span>
             </div>
@@ -90,7 +92,7 @@
         class="mt-4"
       >
         <template #extra>
-          <span class="text-xs text-slate-500">7 天内到期 · 合计 {{ fmt(twExpiringPoints) }}</span>
+          <span class="text-xs text-slate-500">{{ twExpiringPoints == null ? "额度查询失败，无法判断临期积分" : `7 天内到期 · 合计 ${fmt(twExpiringPoints)}` }}</span>
         </template>
         <a-table
           size="small"
@@ -2170,7 +2172,7 @@ const twDash = ref<TraeworkDashboard | null>(null)
 // 而 /dashboard 刻意不打（见后端注释），所以汇总跟着 /credits 走。
 const twSummary = ref<TraeworkCreditsSummary | null>(null)
 const twExpiring = ref<TraeworkExpiring[]>([])
-const twExpiringPoints = ref(0)
+const twExpiringPoints = ref<number | null>(null) // null = 查询失败，不是「没有临期积分」
 // 区分「查过了没有」与「还没查」：前者显示「7 天内无到期积分」，
 // 后者显示 —。不然没数据时会被读成「没有风险」。
 const twCreditsLoaded = ref(false)
@@ -2610,7 +2612,7 @@ async function refreshTw(seq = 0) {
     const r = regionParam() as 'cn' | 'intl' | undefined
     const [c, u, d, rec] = await Promise.all([
       traeworkApi.credits(r).catch(() => ({
-        data: { count: 0, rows: [], summary: null, expiring: [], expiringPoints: 0 },
+        data: { count: 0, rows: [], summary: null, expiring: [], expiringPoints: null },
       })),
       client.get(`/usage/overview?days=14&channel=traework${r ? `&region=${r}` : ''}`).catch(() => ({ data: null })),
       // 账号健康快照 + 今日消耗：本地数据，不打上游（按当前区域视图过滤）
@@ -2621,7 +2623,7 @@ async function refreshTw(seq = 0) {
     twRows.value = c.data.rows || []
     twSummary.value = c.data.summary || null
     twExpiring.value = c.data.expiring || []
-    twExpiringPoints.value = c.data.expiringPoints || 0
+    twExpiringPoints.value = c.data.expiringPoints ?? null
     twCreditsLoaded.value = true
     usage.value = u.data
     twDash.value = d.data
