@@ -139,6 +139,19 @@ function parsePackages(rawAccounts) {
     const cycleUsed = num('CycleCapacityUsed');
     let remain = (size > 0 || cycleRemain > 0 || cycleUsed > 0) ? cycleRemain : num('CapacityRemain');
     if (remain < 0) remain = 0;
+    // **月度刷新池 vs 到期作废包**（2026-11-30 真机定案）：奖励包真实消耗，
+    // 两个维度逐字相等（CapacityRemain === CycleCapacityRemain，实测 117 个包
+    // 只有体验版一个分歧）；体验版的池子 CapacityRemain 恒等于 CapacitySize
+    // 不消耗、只有 CycleCapacityRemain 在降——它是**每月 1 号刷新的月度额度**，
+    // 「到期时间」只是刷新点，不是积分作废。把它算进「即将过期」会凭空报
+    // 出一笔不会损失的余额，官方 App「平台奖励积分」列表里也没有这一行。
+    // 判据只在两个维度都有数据且分歧时生效：旧形状（无 Cycle 字段）保持
+    // 原语义，不猜。
+    const capSize = num('CapacitySize');
+    const capRemain = num('CapacityRemain');
+    const hasCycle = size > 0 || cycleRemain > 0 || cycleUsed > 0;
+    const hasCap = capSize > 0 || capRemain > 0;
+    const renewable = hasCycle && hasCap && capRemain !== cycleRemain;
     total += remain;
     // 精确余额：整数 remain 是 floor（真机 "8.8" vs 8）——计费自检用它能
     // 摆脱整数量化。字符串小数原样取；**字段缺失不是 0**（num(undefined)=0
@@ -161,6 +174,9 @@ function parsePackages(rawAccounts) {
       // 到期：CycleEndTime（北京时间字符串）。FEFO 的数据源；没有如实 null
       expireAt: parseBeijingTime(a.CycleEndTime) || parseBeijingTime(a.ExpiredTime) || null,
       remainPrecise: remainPrecise >= 0 ? remainPrecise : null,
+      // true = 月度刷新池（到期时间是刷新点不是作废点）。临期消费方
+      // （仪表盘/积分页/账号卡/FEFO 快照）一律跳过——见上方判定注释。
+      renewable,
     });
   }
   return {

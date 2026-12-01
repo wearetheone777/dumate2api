@@ -870,3 +870,29 @@ if (!Number.isFinite(c)) return false;
 **前端页（批次十三，2026-11-28）**：`web/src/views/ModelRulesView.vue` + 路由 `#/model-rules`（adminOnly）+ 侧栏菜单「模型规则」（只在 WorkBuddy 通道 + admin 可见，与 TRAE/Qoder 运行策略同一规则）。页面 = 语义说明卡 + 规则表（模式 tag / 模型 tag / 挂载数 / 编辑·应用到账号·删除）+ 账号挂载表（每账号挂的规则，配置=整体替换）+ 三个弹窗（规则编辑：目录选项 cn+global 合并去重、mode="tags" 可手输前缀；账号挂载；单规则批量应用带「挂到勾选账号 / 从勾选账号摘除」两个动作）。真机截图验证过列表与编辑弹窗（tools/ui-shot.js，隔离数据目录 + 9085 临时管理端，不碰 9080/9081）。
 
 **验证**：workbuddy-modelrules 11 项（校验与别名归一 / 域前缀命中 / allow 零命中不挂 / deny 优先 / filterAccounts 全拦-部分拦-auto / mtime 热读 / 接线自证）+ verify-workbuddy-rules-api.js 9 项（HTTP 层直调 5 条路由：形状/校验错误/404/整体替换/幂等/账号诊断视图）；npm test 1858/1858、verify 54/54；vue-tsc 构建过、真机截图双张。**双进程都读同一份规则文件**（mtime 热读），重启非必须；管理端（9081）需重启才有新路由与新前端。
+
+### 11.15 批次十五：月度刷新池 ≠ 到期作废包（2026-11-30，真机字段定案）
+
+**问题**：仪表盘「即将过期积分」比官方 App「平台奖励积分」多出一笔——`CodeBuddy个人体验版`（面额 500）被当成到期作废包，官方列表里根本没有它。
+
+**真机字段（`get-user-resource` 的 Accounts[]，117 个包全量扫描只有体验版一个分歧）**：
+
+| 包类型 | `CapacityRemain` | `CycleCapacityRemain` | 语义 |
+|---|---|---|---|
+| 奖励包（裂变包/拉新权益/加油站…） | 8 | 8（逐字相等） | 真消耗，`CycleEndTime` = **作废时刻** |
+| 体验版 | **500 = CapacitySize**（池子不动） | 292（在降） | 月度额度，`CycleEndTime` = **每月 1 号刷新点** |
+
+体验版的 `CapacityRemain` 恒等于 `CapacitySize`、`CapacityUsed` 恒 0——消耗只记在周期维度上，周期结束翻篇重新发。和千问「`active_wallets` 的 `valid_to` 是刷新点不是作废点」是同一条纪律。
+
+**判据（`billing.parsePackages` 的 `renewable`）**：`hasCycle && hasCap && capRemain !== cycleRemain`。只在两个维度都有数据且分歧时生效——旧形状（无 Cycle 字段）保持原语义不猜；全 0 包两个维度都算「无数据」不误标。
+
+**消费方一律跳过 renewable**（约 6 处，改一处漏一处就会在别的页面复活同一个假数字）：
+- 后端 FEFO 喂数两处：`admin/routes/workbuddy.js` 的 `/credits` 快照、`keepalive.js` 的 refresh 腿
+- 前端临期聚合四处：`DashboardView` 的 `wbExpiring` / `wbExpiringRows`、`PointsView` 的 `wbRowExpiring` / `packSoon`、`WorkBuddyAccounts` 的 `packSoon`
+- 包明细里给 renewable 包打「按月刷新」蓝标（`packSoon` 返回 false 所以不会出现橙色临期标记）
+
+**顺带修掉第二个 FEFO 脏数据**：快照原来还挂 `remain=0` 的已用完包（账号 1 曾钉在 23:44:52 一个空包上）——界面文案早就写「已用完的包不计入」，但喂 FEFO 的两处没过滤。现在两处都加 `p.remain > 0`。
+
+修复前后：临期合计 1,705.11 → 1,378.08（去掉体验版 235.84 + 已用完包）；FEFO 快照账号 1 从 23:44:52（空包）改为 12/02 01:53:25（真会损失的包）。
+
+**验证**：`test/unit/workbuddy-billing.test.js` 新增 4 项（真机 renewable 夹具 / 奖励包非 renewable / 旧形状不猜 / 全 0 不误标），20/20；`verify-expiring-fefo.js` 8/8；`npm test` 1941/1941、verify 56/56；仪表盘与积分页真机截图核对（`tools/ui-shot.js`）。

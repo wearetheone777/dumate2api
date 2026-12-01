@@ -70,6 +70,11 @@ export interface WorkBuddyCreditRow {
     expireAt: number | null
     /** 精确剩余（缺失为 null——整数 remain 是 floor） */
     remainPrecise?: number | null
+    /**
+     * 月度刷新池（体验版等）：到期时间是刷新点不是作废点。
+     * 临期聚合/倒计时必须跳过——官方「平台奖励积分」列表也不列它。
+     */
+    renewable?: boolean
   }>
   lastCheckin: number | null
   error: string

@@ -473,6 +473,10 @@ const routes = [
       }
       for (const r of rows) {
         const expires = (r.packages || [])
+          // 月度刷新池不算临期（见 billing.parsePackages 的 renewable 判定）；
+          // 已用完的包也不算——到期不构成损失，拿它喂 FEFO 只会把流量钉在
+          // 一个省不下任何东西的账号上（与界面「已用完不计入」同一判据）
+          .filter((p) => !p.renewable && p.remain > 0)
           .map((p) => p.expireAt)
           .filter((x) => Number.isFinite(x) && x > nowMs && x <= nowMs + winMs);
         if (r.total == null && r.error) fefoKeep.push(r.id);
