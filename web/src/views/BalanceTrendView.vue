@@ -32,8 +32,8 @@
 
     <a-card :bordered="false">
       <div class="flex flex-wrap items-center gap-2">
-        <a-select v-model:value="windowHours" size="small" style="width: 130px" :options="windowOptions" />
-        <a-select v-model:value="selected" size="small" mode="multiple" allow-clear
+        <LabSelect label="观察窗口" v-model:value="windowHours" size="small" style="width: 130px" :options="windowOptions" />
+        <LabSelect label="账号筛选" v-model:value="selected" size="small" mode="multiple" allow-clear
           placeholder="全部账号" :max-tag-count="3" style="min-width: 260px" :options="accountOptions" />
         <!-- 临期快捷筛选：命中才显示（无临期时常驻一个点不出的按钮是噪音）。
              与手动多选叠加生效，四个视图（曲线/速率/变动表/账号数）一致 -->
@@ -127,6 +127,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { App } from 'ant-design-vue'
+import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { balanceApi } from '@/api/points'
 import type { BalanceEvent } from '@/api/points'

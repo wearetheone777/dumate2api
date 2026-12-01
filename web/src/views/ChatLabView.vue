@@ -115,7 +115,8 @@
         <div class="composer-bar">
           <div class="bar-left">
             <!-- 通道选择器：不选的话用户得手打 qwen/ 前缀才知道走哪条通道 -->
-            <a-select
+            <LabSelect
+              label="试调通道"
               v-model:value="labChannel"
               size="small"
               style="width: 122px"
@@ -128,7 +129,8 @@
               :color="regionStore.current === 'intl' ? 'purple' : 'blue'" size="small">
               {{ regionStore.current === 'intl' ? '国际' : '国内' }}
             </a-tag>
-            <a-select
+            <LabSelect
+              label="试调模型"
               v-model:value="model"
               class="model-select"
               size="small"
@@ -136,10 +138,11 @@
               show-search
               option-filter-prop="label"
             />
-            <a-select v-model:value="streamMode" size="small" style="width: 104px" :options="streamOptions" />
+            <LabSelect label="流式模式" v-model:value="streamMode" size="small" style="width: 104px" :options="streamOptions" />
             <!-- 链路指定（2026-11-06，#15）：traework 三条链路显式试调——
                  自动分流排障时用「按配置」之外的两档压过它。其他通道不显示 -->
-            <a-select
+            <LabSelect
+              label="链路指定"
               v-if="labChannel === 'traework'"
               v-model:value="linkOverride"
               size="small"
@@ -206,6 +209,7 @@ import {
 } from '@ant-design/icons-vue'
 import client from '@/api/client'
 import { agentSetupApi } from '@/api/agentsetup'
+import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { channelStore, CHANNELS, isDirectChannel } from '@/stores/channel'
 import { qwenworkApi as qwenApi } from '@/api/qwenwork'

@@ -3,7 +3,7 @@
   <a-card :bordered="false" title="计费对账（每模型实扣）">
     <template #extra>
       <a-space>
-        <a-select v-model:value="days" size="small" style="width: 110px" :options="dayOptions" @change="load" />
+        <LabSelect label="对账窗口" v-model:value="days" size="small" style="width: 110px" :options="dayOptions" @change="load" />
         <a-button size="small" :loading="loading" @click="load">刷新</a-button>
       </a-space>
     </template>
@@ -51,6 +51,7 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import LabSelect from '@/components/LabSelect.vue'
 import client from '@/api/client'
 import { channelStore } from '@/stores/channel'
 

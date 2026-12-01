@@ -957,7 +957,11 @@
             <a-input v-model:value="record.name" size="small" placeholder="客户端模型名" />
           </template>
           <template v-else-if="column.key === 'target'">
-            <a-select
+            <!-- 每行一个同名选择器，靠行内容区分：屏幕阅读器要能听出
+                 是哪个客户端模型名映射到哪个上游目标（AntD Select 不透传
+                 aria-label 到内部 input，故用 label 包裹） -->
+            <LabSelect
+              :label="`上游目标 · ${record.name || '未命名'}`"
               v-model:value="record.target"
               size="small"
               style="width: 100%"
@@ -1137,6 +1141,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { App } from 'ant-design-vue'
 

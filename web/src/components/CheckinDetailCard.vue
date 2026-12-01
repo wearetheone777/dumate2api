@@ -10,16 +10,16 @@
   <a-card title="签到详情" :bordered="false">
     <template #extra>
       <a-space>
-        <a-select
-          aria-label="筛选年份"
+        <LabSelect
+          label="筛选年份"
           v-model:value="year"
           size="small"
           style="width: 104px"
           :options="yearOptions"
           @change="load"
         />
-        <a-select
-          aria-label="筛选月份"
+        <LabSelect
+          label="筛选月份"
           v-model:value="month"
           size="small"
           style="width: 92px"
@@ -145,6 +145,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import LabSelect from '@/components/LabSelect.vue'
 import client from '@/api/client'
 import { channelStore, isQwenwork } from '@/stores/channel'
 import { regionStore } from '@/stores/region'

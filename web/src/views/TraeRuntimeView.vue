@@ -40,7 +40,7 @@
         </div>
         <div class="grid gap-2" style="grid-template-columns: 1fr 180px">
           <a-input v-model:value="form.degrade.fallbackModel" :disabled="!isAdmin" addon-before="备用模型" placeholder="如 deepseek-v4.1-flash（裸名）" />
-          <a-select v-model:value="form.degrade.fallbackRegion" :disabled="!isAdmin" :options="regionOptions" />
+          <LabSelect label="降级目标区域" v-model:value="form.degrade.fallbackRegion" :disabled="!isAdmin" :options="regionOptions" />
         </div>
         <div class="flex flex-wrap gap-4">
           <a-checkbox v-model:checked="form.degrade.onQuota" :disabled="!isAdmin">额度耗尽时降级</a-checkbox>
@@ -64,7 +64,7 @@
         <div><div>全局开启</div><div class="text-xs text-slate-400">descriptor 显式声明 max_mode 才生效；不改环境变量、不重启</div></div>
         <a-switch v-model:checked="form.maxMode.enabled" :disabled="!isAdmin" />
       </div>
-      <a-select v-model:value="form.maxMode.models" mode="tags" :disabled="!isAdmin" style="width: 100%" placeholder="模型白名单，留空 = 全部" :token-separators="[',', ' ']" />
+      <LabSelect label="Max 档模型白名单" v-model:value="form.maxMode.models" mode="tags" :disabled="!isAdmin" style="width: 100%" placeholder="模型白名单，留空 = 全部" :token-separators="[',', ' ']" />
       <div v-if="maxProbe" class="text-xs mt-2" :class="maxProbe.ok ? 'text-slate-400' : 'text-orange-500'">
         {{ maxProbe.ok ? `上游表 ${maxProbe.total} 个，声明 max_mode ${maxProbe.models.length} 个` : (maxProbe.error || '模型表不可用') }}
         <span v-if="maxProbe.ok && maxProbe.models.length">：{{ maxProbe.models.map((m: any) => m.id).join('、') }}</span>
@@ -75,7 +75,7 @@
       <div class="space-y-3 max-w-3xl">
         <div class="flex items-center justify-between">
           <div><div>积分优先轮询</div><div class="text-xs text-slate-400">默认轮转 + FEFO；切到 credits-desc 后按已落盘余额降序，未知值沉底</div></div>
-          <a-select v-model:value="form.pickStrategy" :disabled="!isAdmin" style="width: 180px" :options="strategyOptions" />
+          <LabSelect label="选号策略" v-model:value="form.pickStrategy" :disabled="!isAdmin" style="width: 180px" :options="strategyOptions" />
         </div>
         <div class="flex items-center justify-between">
           <div><div>保留积分护栏</div><div class="text-xs text-slate-400">余额低于阈值的账号不接新请求；余额未知不跳过</div></div>
@@ -150,7 +150,7 @@
       <div v-if="reasoningRows.length" class="space-y-2 max-w-3xl">
         <div v-for="(row, i) in reasoningRows" :key="i" class="flex items-center gap-2">
           <a-input v-model:value="row.pattern" :disabled="!isAdmin" placeholder="模型名或模式，如 glm-5.2 / gemini*" />
-          <a-select v-model:value="row.tier" :disabled="!isAdmin" :options="tierOptions" style="width: 150px" />
+          <LabSelect label="思考档" v-model:value="row.tier" :disabled="!isAdmin" :options="tierOptions" style="width: 150px" />
           <a-button size="small" danger :disabled="!isAdmin" @click="removeReasoningRow(i)">删除</a-button>
         </div>
       </div>
@@ -176,7 +176,8 @@
         </div>
         <a-space>
           <a-switch v-model:checked="form.crossRegionFailover.enabled" :disabled="!isAdmin" />
-          <a-select
+          <LabSelect
+            label="容灾目标区域"
             v-model:value="form.crossRegionFailover.to"
             :disabled="!isAdmin || !form.crossRegionFailover.enabled"
             :options="[{ label: '自动（对方区）', value: '' }, { label: '国内 cn', value: 'cn' }, { label: '国际 intl', value: 'intl' }]"
@@ -204,6 +205,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { App } from 'ant-design-vue'
+import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { traeRuntimeApi } from '@/api/traeruntime'
 import type { TraeRuntimeConfig } from '@/api/traeruntime'

@@ -308,7 +308,8 @@
         <a-col :xs="24" :sm="12" :md="8">
           <div class="cfg-cell">
             <div class="text-xs text-slate-400">选号策略</div>
-            <a-select
+            <LabSelect
+              label="选号策略"
               v-model:value="rt.concurrency.pickStrategy"
               :disabled="!isAdmin" style="width: 100%; margin-top: 4px"
               :options="strategyOptions"
@@ -444,6 +445,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { App } from 'ant-design-vue'
+import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { qoderApi } from '@/api/qoder'
 import type { QoderAccount, QoderAutoCheckin, QoderRuntime, QoderRuntimeConfig, QoderModelLocks } from '@/api/qoder'

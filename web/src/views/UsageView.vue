@@ -9,9 +9,9 @@
         <!-- 通道跟随顶栏的全局切换，不在这里另设选择器——两处各有一个
              开关必然出现互相矛盾的状态。这里只显示当前在看哪条通道 -->
         <a-tag :color="isQw ? 'cyan' : 'blue'" class="mr-1">{{ chLabel }}</a-tag>
-        <a-select aria-label="统计窗口" v-model:value="days" size="small" style="width: 110px" :options="dayOptions" />
+        <LabSelect label="统计窗口" v-model:value="days" size="small" style="width: 110px" :options="dayOptions" />
         <!-- 月度账单 CSV（P2-18）：按当前页面选的月份导出，BOM + 公式注入防护在服务端 -->
-        <a-select v-model:value="billMonth" size="small" style="width: 130px" :options="billMonthOptions" />
+        <LabSelect label="账单月份" v-model:value="billMonth" size="small" style="width: 130px" :options="billMonthOptions" />
         <a-button size="small" class="ghost-btn" :loading="exporting" @click="exportMonthly">导出账单</a-button>
         <!-- 用量聚合表 CSV（批次二十）：客户端生成（BOM + 公式注入防护与月度账单同款） -->
         <a-dropdown>

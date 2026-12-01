@@ -1388,9 +1388,9 @@
     <a-card title="操作流水" :bordered="false">
       <template #extra>
         <a-space>
-          <a-select aria-label="操作类型" v-model:value="opType" size="small" style="width: 110px" :options="opTypeOptions" />
-          <a-select aria-label="操作账号" v-model:value="opAccount" size="small" style="width: 140px" :options="opAccountOptions" />
-          <a-select aria-label="操作天数" v-model:value="opDays" size="small" style="width: 100px" :options="opDayOptions" />
+          <LabSelect label="操作类型" v-model:value="opType" size="small" style="width: 110px" :options="opTypeOptions" />
+          <LabSelect label="操作账号" v-model:value="opAccount" size="small" style="width: 140px" :options="opAccountOptions" />
+          <LabSelect label="操作天数" v-model:value="opDays" size="small" style="width: 100px" :options="opDayOptions" />
           <a-button size="small" class="ghost-btn" :loading="opLoading" @click="loadOps">刷新</a-button>
         </a-space>
       </template>

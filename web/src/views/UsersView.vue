@@ -65,7 +65,8 @@
     <a-card v-if="isAdmin" :bordered="false" title="审计日志">
       <template #extra>
         <a-space>
-          <a-select
+          <LabSelect
+            label="审计动作"
             v-model:value="auditAction"
             size="small"
             allow-clear
@@ -171,7 +172,8 @@
         </div>
         <div>
           <div>隐藏模型（不进 /v1/models，客户端选不到）</div>
-          <a-select
+          <LabSelect
+            label="隐藏模型"
             v-model:value="liveForm.hiddenModels"
             mode="tags"
             :disabled="!isAdmin"
@@ -211,7 +213,7 @@
           <a-input-password v-model:value="createForm.password" />
         </a-form-item>
         <a-form-item label="角色" required>
-          <a-select v-model:value="createForm.role" :options="[{ label: '管理员（admin）', value: 'admin' }, { label: '只读（viewer）', value: 'viewer' }]" />
+          <LabSelect label="角色" v-model:value="createForm.role" :options="[{ label: '管理员（admin）', value: 'admin' }, { label: '只读（viewer）', value: 'viewer' }]" />
         </a-form-item>
       </a-form>
     </a-modal>
@@ -230,6 +232,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { App as AntApp } from 'ant-design-vue'
+import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import client from '@/api/client'
 import { auth } from '@/stores/auth'

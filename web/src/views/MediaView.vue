@@ -32,9 +32,9 @@
             <a-textarea aria-label="生图提示词" v-model:value="imageForm.prompt" :rows="3" placeholder="提示词，如：一只戴耳机看控制台的橘猫，扁平插画"
               :disabled="imageBusy" />
             <div class="flex flex-wrap items-center gap-2">
-              <a-select aria-label="生图模型" v-model:value="imageForm.model" size="small" style="width: 170px"
+              <LabSelect label="生图模型" v-model:value="imageForm.model" size="small" style="width: 170px"
                 :options="imageModelOptions" :disabled="imageBusy" />
-              <a-select aria-label="生图尺寸" v-model:value="imageForm.size" size="small" style="width: 130px"
+              <LabSelect label="生图尺寸" v-model:value="imageForm.size" size="small" style="width: 130px"
                 :options="sizeOptions" :disabled="imageBusy" />
               <a-input-number aria-label="生图数量" v-model:value="imageForm.n" size="small" :min="1" :max="4" style="width: 90px"
                 :disabled="imageBusy" />
@@ -63,9 +63,9 @@
             <a-textarea v-model:value="ttsForm.text" :rows="3" placeholder="要转成语音的文本"
               :disabled="ttsBusy" />
             <div class="flex flex-wrap items-center gap-2">
-              <a-select v-model:value="ttsForm.voice" size="small" style="width: 150px"
+              <LabSelect label="音色" v-model:value="ttsForm.voice" size="small" style="width: 150px"
                 :options="voiceOptions" :disabled="ttsBusy" />
-              <a-select v-model:value="ttsForm.format" size="small" style="width: 100px"
+              <LabSelect label="音频格式" v-model:value="ttsForm.format" size="small" style="width: 100px"
                 :options="formatOptions" :disabled="ttsBusy" />
               <a-button size="small" type="primary" :loading="ttsBusy" :disabled="!ttsForm.text.trim()"
                 @click="runTts">合成</a-button>
@@ -135,7 +135,7 @@
         <a-textarea v-model:value="videoForm.prompt" :rows="2" placeholder="视频描述，如：一台服务器机柜里长出一棵发光的树，赛博朋克风格"
           :disabled="videoBusy" />
         <div class="flex flex-wrap items-center gap-2">
-          <a-select v-model:value="videoForm.model" size="small" style="width: 170px"
+          <LabSelect label="视频模型" v-model:value="videoForm.model" size="small" style="width: 170px"
             :options="videoModelOptions" :disabled="videoBusy" />
           <a-button size="small" type="primary" :loading="videoBusy" :disabled="!videoForm.prompt.trim()"
             @click="runVideo">{{ videoBusy ? '生成中（分钟级）…' : '提交生成' }}</a-button>

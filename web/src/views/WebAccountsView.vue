@@ -188,7 +188,8 @@
           </div>
         </div>
         <a-space>
-          <a-select
+          <LabSelect
+            label="签到时刻（分）"
             v-model:value="schedMinutes"
             size="small"
             style="width: 110px"
@@ -568,6 +569,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import TrashButton from '@/components/TrashButton.vue'
 import ExpiringTag from '@/components/ExpiringTag.vue'

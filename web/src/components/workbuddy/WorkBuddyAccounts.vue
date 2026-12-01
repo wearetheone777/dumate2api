@@ -3,8 +3,9 @@
     <PageHeader title="账号管理" :sub="subText">
       <template #actions>
         <!-- 分组筛选（M2.4）：选中组后一键签到只作用于该组，卡片列表同步收窄 -->
-        <a-select
+        <LabSelect
           v-if="groupOptions.length"
+          label="分组筛选"
           v-model:value="groupFilter"
           size="small"
           style="width: 132px"
@@ -14,7 +15,8 @@
         />
         <!-- 排序作用于**全量**再切页（P2-9）：先切页再排序会让每页各自成序，
              翻页时账号顺序乱跳。选项里的升/降序也按「全量口径」命名 -->
-        <a-select
+        <LabSelect
+          label="排序方式"
           v-model:value="sortMode"
           size="small"
           style="width: 128px"
@@ -736,6 +738,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { App } from 'ant-design-vue'
 import { EditOutlined } from '@ant-design/icons-vue'
+import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import TrashButton from '@/components/TrashButton.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'

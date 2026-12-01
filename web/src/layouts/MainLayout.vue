@@ -195,7 +195,8 @@
           </a-dropdown>
           <!-- 自动刷新（P2-12）：共享一个定时器，页面不可见时不刷。
                挂看板时不用一直手点；间隔选项与「不自动刷新」同一份常量。 -->
-          <a-select
+          <LabSelect
+            label="自动刷新间隔"
             v-model:value="autoRefreshMs"
             size="small"
             class="refresh-select"
@@ -232,6 +233,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { DashboardOutlined, DeploymentUnitOutlined, KeyOutlined, UserOutlined, WalletOutlined, TeamOutlined, BarChartOutlined, CommentOutlined, UsergroupAddOutlined, ControlOutlined, CodeOutlined, SafetyCertificateOutlined, BlockOutlined, DatabaseOutlined, PictureOutlined } from '@ant-design/icons-vue'
 import AppLogo from '@/components/AppLogo.vue'
 import PageNav from '@/components/PageNav.vue'
+import LabSelect from '@/components/LabSelect.vue'
 import client from '@/api/client'
 import { auth, isAdmin } from '@/stores/auth'
 import { channelStore, CHANNELS } from '@/stores/channel'

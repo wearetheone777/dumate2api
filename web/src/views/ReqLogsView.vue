@@ -14,23 +14,23 @@
       <template #actions>
         <!-- 通道跟随顶栏的全局切换，不另设选择器 -->
         <a-tag :color="isDirect ? 'cyan' : 'blue'" class="mr-1">{{ chLabel }}</a-tag>
-        <a-select
+        <LabSelect
           v-if="tab === 'gateway'"
-          aria-label="状态筛选"
+          label="状态筛选"
           v-model:value="filterStatus"
           size="small"
           style="width: 100px"
           :options="statusOptions"
         />
-        <a-select
+        <LabSelect
           v-else
-          aria-label="账号筛选"
+          label="账号筛选"
           v-model:value="filterAccount"
           size="small"
           style="width: 130px"
           :options="accountFilterOptions"
         />
-        <a-select aria-label="时间范围" v-model:value="days" size="small" style="width: 110px" :options="dayOptions" />
+        <LabSelect label="时间范围" v-model:value="days" size="small" style="width: 110px" :options="dayOptions" />
         <a-button
           size="small"
           class="ghost-btn"
@@ -531,6 +531,7 @@ import type { ReqLogRow, ReqLogsData, PointsRecord, PointsRecordsData } from '@/
 import { useAutoRefresh } from '@/stores/ui'
 import { App } from 'ant-design-vue'
 import { useTabQuery } from '@/utils/useTabQuery'
+import LabSelect from '@/components/LabSelect.vue'
 import { quietError, clearQuietError } from '@/utils/quietToast'
 import { fmtTime, fmtMs, fmtQw } from '@/utils/format'
 
