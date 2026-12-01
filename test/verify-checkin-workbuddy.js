@@ -57,10 +57,15 @@ function callDetail(query) {
   // 账本：给国内号记两天签到（今天 + 昨天）
   const now = Date.now();
   const today = ledger.dayOf(now);
-  const yesterday = ledger.dayOf(now - 86400000);
+  // 另一天必须落在本月：查询只取 year/month，用 now-1 天会在每月 1 号
+  // 落到上个月，断言「两天都渲染」假失败（2026-12-01 实测踩到）
+  const d0 = new Date();
+  const otherDay = d0.getDate() === 1 ? 2 : 1;
+  const otherTs = new Date(d0.getFullYear(), d0.getMonth(), otherDay, 12).getTime();
+  const other = ledger.dayOf(otherTs);
   ledger.appendMany([
     { channel: 'workbuddy', account_id: cn.id, account: '国内号', day: today, at: now, credits: 20, source: 'enable' },
-    { channel: 'workbuddy', account_id: cn.id, account: '国内号', day: yesterday, at: now - 86400000, credits: 20, source: 'manual' },
+    { channel: 'workbuddy', account_id: cn.id, account: '国内号', day: other, at: otherTs, credits: 20, source: 'manual' },
   ]);
 
   const d = new Date();
@@ -88,7 +93,7 @@ function callDetail(query) {
   await check('账本里的两天被渲染出来（今天已签）', () => {
     const cnRow = r.body.accounts.find((a) => a.id === cn.id);
     assert.ok(cnRow.days[today], '今天应出现');
-    assert.ok(cnRow.days[yesterday], '昨天应出现');
+    assert.ok(cnRow.days[other], '本月另一天应出现');
     assert.strictEqual(cnRow.days[today].credits, 20);
     assert.strictEqual(cnRow.days[today].source, 'enable');
     assert.strictEqual(cnRow.checkedToday, true);
@@ -102,8 +107,10 @@ function callDetail(query) {
   });
 
   await check('coverage 覆盖起点取到账本最早一天', () => {
-    assert.strictEqual(r.body.coverage.ledgerSince, yesterday);
-    assert.ok(r.body.coverage.since <= yesterday);
+    // 覆盖起点取账本里更早的那天（跨月边界时 other=2 号、today=1 号）
+    const earliest = today < other ? today : other;
+    assert.strictEqual(r.body.coverage.ledgerSince, earliest);
+    assert.ok(r.body.coverage.since <= earliest);
   });
 
   await check('其它通道不受影响（traework 仍 200，qwenwork 仍 400）', async () => {
