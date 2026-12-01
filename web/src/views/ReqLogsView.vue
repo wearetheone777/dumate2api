@@ -530,6 +530,7 @@ import { regionParam, regionStore } from '@/stores/region'
 import type { ReqLogRow, ReqLogsData, PointsRecord, PointsRecordsData } from '@/api/reqlogs'
 import { useAutoRefresh } from '@/stores/ui'
 import { App } from 'ant-design-vue'
+import { useTabQuery } from '@/utils/useTabQuery'
 import { quietError, clearQuietError } from '@/utils/quietToast'
 import { fmtTime, fmtMs, fmtQw } from '@/utils/format'
 
@@ -545,7 +546,9 @@ const filterStatus = ref('all')
 const page = ref(1)
 const pageSize = 50
 
-const tab = ref<'gateway' | 'points'>('gateway')
+// 内层 tab 也进 URL（参数 sub）：原来只是本地 ref，刷新回到「网关请求」、
+// 无法深链。键名与外层的 tab 不同，两个 tab 组才不会互相覆盖。
+const tab = useTabQuery(['gateway', 'points'], 'sub')
 const points = ref<PointsRecordsData | null>(null)
 const pointsLoading = ref(false)
 const pointsError = ref('')
