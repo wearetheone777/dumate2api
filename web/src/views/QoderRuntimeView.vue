@@ -42,21 +42,21 @@
             <div>启用每日自动签到</div>
             <div class="text-xs text-slate-400">打开时立即跑一轮（点开关就想看到结果）；关闭会取消排程并中断进行中一轮</div>
           </div>
-          <a-switch :checked="auto.enabled" :disabled="!isAdmin" @change="(v: boolean) => toggleAuto(v)" />
+          <a-switch aria-label="启用每日自动签到" :checked="auto.enabled" :disabled="!isAdmin" @change="(v: boolean) => toggleAuto(v)" />
         </div>
 
         <div class="grid gap-3" style="grid-template-columns: repeat(auto-fit, minmax(190px, 1fr))">
           <label class="field-line">
             <span class="text-xs text-slate-400">时点（时）</span>
-            <a-input-number v-model:value="auto.hour" :min="0" :max="23" :disabled="!isAdmin" style="width: 120px" />
+            <a-input-number aria-label="自动签到时点（时）" v-model:value="auto.hour" :min="0" :max="23" :disabled="!isAdmin" style="width: 120px" />
           </label>
           <label class="field-line">
             <span class="text-xs text-slate-400">时点（分）</span>
-            <a-input-number v-model:value="auto.minute" :min="0" :max="59" :disabled="!isAdmin" style="width: 120px" />
+            <a-input-number aria-label="自动签到时点（分）" v-model:value="auto.minute" :min="0" :max="59" :disabled="!isAdmin" style="width: 120px" />
           </label>
           <label class="field-line">
             <span class="text-xs text-slate-400">随机后延上限（分钟）</span>
-            <a-input-number v-model:value="auto.jitter_minutes" :min="0" :max="120" :disabled="!isAdmin" style="width: 120px" />
+            <a-input-number aria-label="随机后延上限（分钟）" v-model:value="auto.jitter_minutes" :min="0" :max="120" :disabled="!isAdmin" style="width: 120px" />
           </label>
         </div>
         <div class="text-xs text-slate-400">
@@ -69,7 +69,7 @@
             <div>把国际版账号也纳入</div>
             <div class="text-xs text-slate-400">campaigns 端点只在国内版有活动；打开后国际号会多打一次只读 GET（查空按「今日无可领」记，不重试）</div>
           </div>
-          <a-switch :checked="auto.include_intl" :disabled="!isAdmin" @change="(v: boolean) => toggleAuto(undefined, v)" />
+          <a-switch aria-label="把国际版账号也纳入" :checked="auto.include_intl" :disabled="!isAdmin" @change="(v: boolean) => toggleAuto(undefined, v)" />
         </div>
 
         <div v-if="isAdmin" class="flex items-center gap-2">
@@ -187,6 +187,7 @@
             <div class="text-xs text-slate-400">{{ f.label }}</div>
             <div class="flex items-center gap-2 mt-1">
               <a-input-number
+                :aria-label="f.label"
                 v-model:value="(rt.timeouts as any)[f.key]"
                 :min="f.min" :max="f.max" :step="f.step"
                 :disabled="!isAdmin" style="width: 100%"
@@ -213,7 +214,7 @@
               关掉回到纯快速轮询（拿到限流就 429 交还客户端）
             </div>
           </div>
-          <a-switch v-model:checked="rt.queue.pollEnabled" :disabled="!isAdmin" />
+          <a-switch aria-label="启用官方排队轮询协议" v-model:checked="rt.queue.pollEnabled" :disabled="!isAdmin" />
         </div>
         <a-row :gutter="[16, 12]">
           <a-col v-for="f in queueFields" :key="f.key" :xs="24" :sm="12" :md="8">
@@ -221,6 +222,7 @@
               <div class="text-xs text-slate-400">{{ f.label }}</div>
               <div class="flex items-center gap-2 mt-1">
                 <a-input-number
+                  :aria-label="f.label"
                   v-model:value="(rt.queue as any)[f.key]"
                   :min="f.min" :max="f.max" :step="f.step"
                   :disabled="!isAdmin" style="width: 100%"
@@ -242,6 +244,7 @@
             <div class="text-xs text-slate-400">{{ f.label }}</div>
             <div class="flex items-center gap-2 mt-1">
               <a-input-number
+                :aria-label="f.label"
                 v-model:value="(rt.limits as any)[f.key]"
                 :min="f.min" :max="f.max" :step="f.step"
                 :disabled="!isAdmin" style="width: 100%"
@@ -265,6 +268,7 @@
             <div class="text-xs text-slate-400">{{ f.label }}</div>
             <div class="flex items-center gap-2 mt-1">
               <a-input-number
+                :aria-label="f.label"
                 v-model:value="(rt.repair as any)[f.key]"
                 :min="f.min" :max="f.max" :step="f.step"
                 :disabled="!isAdmin" style="width: 100%"
@@ -289,7 +293,7 @@
           <div class="cfg-cell">
             <div class="text-xs text-slate-400">单号在途上限</div>
             <div class="flex items-center gap-2 mt-1">
-              <a-input-number v-model:value="rt.concurrency.inflightMax" :min="0" :max="64" :disabled="!isAdmin" style="width: 100%" />
+              <a-input-number aria-label="单号在途上限" v-model:value="rt.concurrency.inflightMax" :min="0" :max="64" :disabled="!isAdmin" style="width: 100%" />
               <span class="text-xs text-slate-400 shrink-0">个</span>
             </div>
             <div class="text-xs text-slate-400 mt-1">0 = 用池默认 4；1 = 单号串行（超出本地排队）</div>
@@ -299,7 +303,7 @@
           <div class="cfg-cell">
             <div class="text-xs text-slate-400">单号最小请求间隔</div>
             <div class="flex items-center gap-2 mt-1">
-              <a-input-number v-model:value="rt.concurrency.minIntervalMs" :min="0" :max="600000" :step="100" :disabled="!isAdmin" style="width: 100%" />
+              <a-input-number aria-label="单号最小请求间隔（毫秒）" v-model:value="rt.concurrency.minIntervalMs" :min="0" :max="600000" :step="100" :disabled="!isAdmin" style="width: 100%" />
               <span class="text-xs text-slate-400 shrink-0">ms</span>
             </div>
             <div class="text-xs text-slate-400 mt-1">0 = 关。约束发射节奏，不是请求时长</div>
@@ -330,6 +334,7 @@
             <div class="text-xs text-slate-400">积分保底</div>
             <div class="flex items-center gap-2 mt-1">
               <a-input-number
+                aria-label="积分保底（分）"
                 v-model:value="rt.concurrency.creditFloor"
                 :min="0" :max="1000000" :step="1" :disabled="!isAdmin"
                 style="width: 100%"
@@ -363,7 +368,7 @@
             <b>默认关闭</b>，与 env <code>DUMATE_QODER_IDENTITY_GUARD=1</code> 等价。
           </p>
         </div>
-        <a-switch v-model:checked="rt.identityGuard.enabled" :disabled="!isAdmin" />
+        <a-switch aria-label="启用身份守卫" v-model:checked="rt.identityGuard.enabled" :disabled="!isAdmin" />
       </div>
     </a-card>
 

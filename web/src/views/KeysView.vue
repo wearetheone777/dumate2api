@@ -171,6 +171,7 @@
               <a-button v-if="isAdmin" type="link" size="small" @click="openEdit(record)">编辑</a-button>
               <a-switch
                 v-if="isAdmin"
+                :aria-label="`启用 ${record.name}`"
                 size="small"
                 :checked="record.enabled"
                 @change="(v: boolean) => toggle(record, v)"
@@ -272,9 +273,9 @@
         </a-form-item>
         <a-form-item label="每日配额" extra="0 = 不限。超限后该 key 的请求一律 429（客户端自动退避），本地零点重置。适合把 key 发给别人时设上限。">
           <a-space>
-            <a-input-number v-model:value="form.quotaRequests" :min="0" :max="10000000" :precision="0" :step="100" style="width: 130px" />
+            <a-input-number aria-label="请求数配额" v-model:value="form.quotaRequests" :min="0" :max="10000000" :precision="0" :step="100" style="width: 130px" />
             <span class="text-xs text-slate-400">次 / 日</span>
-            <a-input-number v-model:value="form.quotaTokens" :min="0" :max="1e12" :precision="0" :step="10000" style="width: 150px" />
+            <a-input-number aria-label="Token 配额" v-model:value="form.quotaTokens" :min="0" :max="1e12" :precision="0" :step="10000" style="width: 150px" />
             <span class="text-xs text-slate-400">tokens / 日</span>
           </a-space>
         </a-form-item>

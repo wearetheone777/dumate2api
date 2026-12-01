@@ -71,6 +71,7 @@
                 </div>
               </div>
               <a-switch
+                :aria-label="`启用 ${a.name}`"
                 size="small"
                 :checked="a.enabled"
                 :disabled="readonly"
@@ -197,6 +198,7 @@
             :disabled="readonly"
           />
           <a-switch
+            aria-label="启用自动签到排程"
             :checked="sched?.enabled"
             :loading="schedSaving"
             :disabled="readonly"

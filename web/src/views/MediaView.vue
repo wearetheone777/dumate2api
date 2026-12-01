@@ -105,7 +105,7 @@
             <div class="flex items-center gap-2">
               <a-input v-model:value="imgSearchForm.query" placeholder="图搜关键词" @press-enter="runImageSearch"
                 :disabled="imgSearchBusy" />
-              <a-input-number v-model:value="imgSearchForm.count" size="small" :min="1" :max="10" style="width: 90px"
+              <a-input-number aria-label="图搜结果数" v-model:value="imgSearchForm.count" size="small" :min="1" :max="10" style="width: 90px"
                 :disabled="imgSearchBusy" />
               <a-button size="small" type="primary" :loading="imgSearchBusy"
                 :disabled="!imgSearchForm.query.trim()" @click="runImageSearch">搜索</a-button>

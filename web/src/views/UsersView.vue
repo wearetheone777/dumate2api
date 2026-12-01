@@ -168,7 +168,7 @@
             <div>请求日志记录调用来源</div>
             <div class="text-xs text-slate-400">关闭后请求日志不再记录 ip / ua（请求日志页的来源列将恒为空）</div>
           </div>
-          <a-switch v-model:checked="liveForm.recordClientInfo" :disabled="!isAdmin" />
+          <a-switch aria-label="记录客户端信息" v-model:checked="liveForm.recordClientInfo" :disabled="!isAdmin" />
         </div>
         <div>
           <div>隐藏模型（不进 /v1/models，客户端选不到）</div>
@@ -186,9 +186,9 @@
         <div>
           <div>请求日志保留策略（只清归档 .1）</div>
           <div class="flex items-center gap-2 mt-1">
-            <a-input-number v-model:value="liveForm.reqlogRetention.days" :min="0" :disabled="!isAdmin" style="width: 140px" />
+            <a-input-number aria-label="请求日志保留天数" v-model:value="liveForm.reqlogRetention.days" :min="0" :disabled="!isAdmin" style="width: 140px" />
             <span class="text-xs text-slate-400">天（0 = 不限）</span>
-            <a-input-number v-model:value="liveForm.reqlogRetention.maxLines" :min="0" :disabled="!isAdmin" style="width: 140px" />
+            <a-input-number aria-label="请求日志保留行数" v-model:value="liveForm.reqlogRetention.maxLines" :min="0" :disabled="!isAdmin" style="width: 140px" />
             <span class="text-xs text-slate-400">行（0 = 不限）</span>
           </div>
           <div class="text-xs text-slate-400 mt-1">正在写的 requests.jsonl 永不裁剪；仅超 32MB 轮转后的归档会被清理</div>
@@ -198,7 +198,7 @@
             <div>软冷却基数（毫秒）</div>
             <div class="text-xs text-slate-400">0 = 回退内置默认；改的是 429/限流类退避的基数</div>
           </div>
-          <a-input-number v-model:value="liveForm.softCooldownMs" :min="0" :disabled="!isAdmin" style="width: 140px" />
+          <a-input-number aria-label="软冷却基数（毫秒）" v-model:value="liveForm.softCooldownMs" :min="0" :disabled="!isAdmin" style="width: 140px" />
         </div>
       </div>
     </a-card>

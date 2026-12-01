@@ -36,7 +36,7 @@
       <div class="space-y-3 max-w-3xl">
         <div class="flex items-center justify-between">
           <div><div>启用备用模型 / 区域</div><div class="text-xs text-slate-400">第一尝试吐出任何内容后不再降级</div></div>
-          <a-switch v-model:checked="form.degrade.enabled" :disabled="!isAdmin" />
+          <a-switch aria-label="启用自动降级" v-model:checked="form.degrade.enabled" :disabled="!isAdmin" />
         </div>
         <div class="grid gap-2" style="grid-template-columns: 1fr 180px">
           <a-input v-model:value="form.degrade.fallbackModel" :disabled="!isAdmin" addon-before="备用模型" placeholder="如 deepseek-v4.1-flash（裸名）" />
@@ -46,7 +46,7 @@
           <a-checkbox v-model:checked="form.degrade.onQuota" :disabled="!isAdmin">额度耗尽时降级</a-checkbox>
           <a-checkbox v-model:checked="form.degrade.onUpgrade" :disabled="!isAdmin">订阅升级时降级</a-checkbox>
           <span class="text-xs text-slate-400">额度预警线</span>
-          <a-input-number v-model:value="warnBelow" :min="0" :disabled="!isAdmin" style="width: 130px" />
+          <a-input-number aria-label="降级告警阈值（积分）" v-model:value="warnBelow" :min="0" :disabled="!isAdmin" style="width: 130px" />
         </div>
       </div>
     </a-card>
@@ -62,7 +62,7 @@
       </template>
       <div class="flex items-center justify-between mb-2">
         <div><div>全局开启</div><div class="text-xs text-slate-400">descriptor 显式声明 max_mode 才生效；不改环境变量、不重启</div></div>
-        <a-switch v-model:checked="form.maxMode.enabled" :disabled="!isAdmin" />
+        <a-switch aria-label="启用 1M Max 模式" v-model:checked="form.maxMode.enabled" :disabled="!isAdmin" />
       </div>
       <LabSelect label="Max 档模型白名单" v-model:value="form.maxMode.models" mode="tags" :disabled="!isAdmin" style="width: 100%" placeholder="模型白名单，留空 = 全部" :token-separators="[',', ' ']" />
       <div v-if="maxProbe" class="text-xs mt-2" :class="maxProbe.ok ? 'text-slate-400' : 'text-orange-500'">
@@ -79,11 +79,11 @@
         </div>
         <div class="flex items-center justify-between">
           <div><div>保留积分护栏</div><div class="text-xs text-slate-400">余额低于阈值的账号不接新请求；余额未知不跳过</div></div>
-          <a-switch v-model:checked="form.accountGuard.enabled" :disabled="!isAdmin" />
+          <a-switch aria-label="启用账号护栏" v-model:checked="form.accountGuard.enabled" :disabled="!isAdmin" />
         </div>
         <div class="flex items-center gap-2">
           <span class="text-xs text-slate-400">保留积分阈值</span>
-          <a-input-number v-model:value="reserveCredits" :min="0" :disabled="!isAdmin" style="width: 140px" />
+          <a-input-number aria-label="预留积分" v-model:value="reserveCredits" :min="0" :disabled="!isAdmin" style="width: 140px" />
         </div>
 
         <a-divider style="margin: 10px 0" />
@@ -94,15 +94,15 @@
         <div class="grid gap-2" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr))">
           <label class="field-line">
             <span class="text-xs text-slate-400">每账号每日 token</span>
-            <a-input-number v-model:value="dailyTokens" :min="0" :step="100000" :disabled="!isAdmin" style="width: 150px" />
+            <a-input-number aria-label="每日 Token 上限" v-model:value="dailyTokens" :min="0" :step="100000" :disabled="!isAdmin" style="width: 150px" />
           </label>
           <label class="field-line">
             <span class="text-xs text-slate-400">每账号每日积分</span>
-            <a-input-number v-model:value="dailyCredits" :min="0" :step="100" :disabled="!isAdmin" style="width: 150px" />
+            <a-input-number aria-label="每日积分上限" v-model:value="dailyCredits" :min="0" :step="100" :disabled="!isAdmin" style="width: 150px" />
           </label>
           <label class="field-line">
             <span class="text-xs text-slate-400">每账号每模型每日 token</span>
-            <a-input-number v-model:value="modelTokens" :min="0" :step="100000" :disabled="!isAdmin" style="width: 150px" />
+            <a-input-number aria-label="单模型 Token 上限" v-model:value="modelTokens" :min="0" :step="100000" :disabled="!isAdmin" style="width: 150px" />
           </label>
         </div>
 
