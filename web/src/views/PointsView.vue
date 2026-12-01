@@ -1743,11 +1743,14 @@ const qdTotals = computed(() => {
   return { addOn, user, left, checked, pending }
 })
 
+// 数值列排序：积分表里「谁花得多/谁剩得少」是高频问题，原来只能肉眼看
+const numSorter = (key: string) => (a: any, b: any) => (a[key] ?? 0) - (b[key] ?? 0)
+
 const qdColumns = [
   { title: '账号', key: 'name', width: '18%' },
-  { title: '已消耗（上游真值）', key: 'used', width: '26%' },
-  { title: '剩余（签到）', key: 'addOn', width: '12%' },
-  { title: '剩余（订阅）', key: 'user', width: '12%' },
+  { title: '已消耗（上游真值）', key: 'used', width: '26%', sorter: numSorter('used') },
+  { title: '剩余（签到）', key: 'addOn', width: '12%', sorter: numSorter('addOn') },
+  { title: '剩余（订阅）', key: 'user', width: '12%', sorter: numSorter('user') },
   { title: '今日签到', key: 'checkin', width: '12%' },
   { title: '状态', key: 'err' },
 ]
@@ -1877,7 +1880,7 @@ const wbTotals = computed(() => {
 
 const wbColumns = [
   { title: '账号', key: 'name', width: '22%' },
-  { title: '套餐剩余', key: 'remain', width: '16%' },
+  { title: '套餐剩余', key: 'remain', width: '16%', sorter: numSorter('remain') },
   { title: '今日签到', key: 'checkin', width: '13%' },
   { title: '7 天内到期', key: 'expiring', width: '15%' },
   { title: '状态', key: 'err' },
@@ -2274,9 +2277,9 @@ function rowClass(record: AccountPoints) {
 // 多账号表的列
 const acctColumns = [
   { title: '账号', key: 'name' },
-  { title: '余额', key: 'left', width: '18%' },
-  { title: '总量', key: 'total', width: '16%' },
-  { title: '已用', key: 'used', width: '16%' },
+  { title: '余额', key: 'left', width: '18%', sorter: numSorter('left') },
+  { title: '总量', key: 'total', width: '16%', sorter: numSorter('total') },
+  { title: '已用', key: 'used', width: '16%', sorter: numSorter('used') },
   { title: '状态', key: 'state', width: '12%' },
 ]
 
