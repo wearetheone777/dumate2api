@@ -88,6 +88,7 @@
         :data-source="rows"
         :columns="columns"
         row-key="id"
+        :scroll="{ x: 900 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">

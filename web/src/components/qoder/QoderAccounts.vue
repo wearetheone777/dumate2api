@@ -77,7 +77,7 @@
                   <span v-else>—</span>
                   <span v-if="a.tokenRefresh?.error" class="ml-1">{{ a.tokenRefresh.error }}</span>
                   <span v-else-if="a.expiresAt" class="ml-1">
-                    到期 {{ new Date(a.expiresAt).toLocaleString('zh-CN') }}
+                    到期 {{ fmtTime(a.expiresAt) }}
                   </span>
                 </div>
                 <!-- 脱敏手机号：认号用（多个账号昵称可能相近）。
@@ -314,7 +314,7 @@ import { qoderApi } from '@/api/qoder'
 import type { QoderAccount, QoderCreditRow, QoderGrant } from '@/api/qoder'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
 import { remainText, remainColor } from '@/utils/remain'
-import { fmtTimeShort, fmtQw } from '@/utils/format'
+import { fmtTimeShort, fmtQw, fmtNum, fmtTime } from '@/utils/format'
 
 // message 走 App.useApp() 的实例，App.vue 已包 <a-app>（静态 import 会拿不到上下文主题）
 const { message } = App.useApp()
@@ -350,7 +350,7 @@ function expiringOf(id: number): { urgent: boolean; dateText: string; daysLeft: 
   const d = new Date(c.expiringNearest)
   const p = (n: number) => String(n).padStart(2, '0')
   const daysLeft = Math.max(1, Math.ceil((c.expiringNearest - Date.now()) / 86400000))
-  const amt = Number(c.expiringAmount).toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+  const amt = fmtNum(Number(c.expiringAmount))
   return {
     urgent: daysLeft <= 3,
     dateText: `${p(d.getMonth() + 1)}-${p(d.getDate())}`,

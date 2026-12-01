@@ -87,6 +87,7 @@
         :columns="columns"
         row-key="id"
         :sticky="{ offsetHeader: 58 }"
+        :scroll="{ x: 900 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">

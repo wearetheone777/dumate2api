@@ -114,7 +114,7 @@
               <span v-if="record.limit" class="text-xs text-slate-500 ml-1">/ {{ fmt(record.limit) }}</span>
             </template>
             <template v-else-if="column.key === 'expireAt'">
-              <span class="text-xs">{{ new Date(record.expireAt).toLocaleString('zh-CN', { hour12: false }) }}</span>
+              <span class="text-xs">{{ fmtTime(record.expireAt) }}</span>
             </template>
             <template v-else-if="column.key === 'daysLeft'">
               <a-tag :color="remainColor(record.expireAt)">{{ remainText(record.expireAt) }}</a-tag>
@@ -275,7 +275,7 @@
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'ts'">
-              <span class="text-xs">{{ new Date(record.ts).toLocaleString('zh-CN', { hour12: false }) }}</span>
+              <span class="text-xs">{{ fmtTime(record.ts) }}</span>
             </template>
             <template v-else-if="column.key === 'account'">
               <span class="text-xs">{{ record.account || '—' }}</span>
@@ -482,7 +482,7 @@
               <span v-if="record.limit" class="text-xs text-slate-500 ml-1">/ {{ fmt(record.limit) }}</span>
             </template>
             <template v-else-if="column.key === 'expireAt'">
-              <span class="text-xs">{{ new Date(record.expireAt).toLocaleString('zh-CN', { hour12: false }) }}</span>
+              <span class="text-xs">{{ fmtTime(record.expireAt) }}</span>
             </template>
             <template v-else-if="column.key === 'daysLeft'">
               <a-tag :color="remainColor(record.expireAt)">{{ remainText(record.expireAt) }}</a-tag>
@@ -773,10 +773,10 @@
               <span class="num text-slate-400">{{ fmt(record.amount) }}</span>
             </template>
             <template v-else-if="column.key === 'grantedAt'">
-              <span class="text-xs">{{ new Date(record.grantedAt).toLocaleString('zh-CN', { hour12: false }) }}</span>
+              <span class="text-xs">{{ fmtTime(record.grantedAt) }}</span>
             </template>
             <template v-else-if="column.key === 'expiresAt'">
-              <span class="text-xs">{{ new Date(record.expiresAt).toLocaleString('zh-CN', { hour12: false }) }}</span>
+              <span class="text-xs">{{ fmtTime(record.expiresAt) }}</span>
             </template>
             <template v-else-if="column.key === 'daysLeft'">
               <a-tag :color="remainColor(record.expiresAt)">
@@ -998,7 +998,7 @@
         </a-col>
         <a-col :xs="12" :sm="12" :xl="5">
           <a-card :bordered="false" class="h-full">
-            <a-statistic title="积分余额" :value="qwSummary?.pointsTotal ?? '—'" :precision="smartPrecision(qwSummary?.pointsTotal)" />
+            <a-statistic title="积分余额" :value="qwSummary?.pointsTotal ?? '—'" :precision="smartPrecision(qwSummary?.pointsTotal, 4)" />
             <div class="text-xs text-slate-500 mt-2">
               <!-- 与下方三个池子卡**同一个口径**（全账号合计），两处数字应当相等。
                    对不上时说明有账号余额没查到——那种情况池子卡会标出失败账号数 -->
@@ -1053,7 +1053,7 @@
               <span class="font-medium text-amber-700 num">{{ fmtQw(record.remain) }}</span>
             </template>
             <template v-else-if="column.key === 'expireAt'">
-              <span class="text-xs">{{ new Date(record.expireAt).toLocaleString('zh-CN', { hour12: false }) }}</span>
+              <span class="text-xs">{{ fmtTime(record.expireAt) }}</span>
             </template>
             <template v-else-if="column.key === 'daysLeft'">
               <a-tag :color="remainColor(record.expireAt)">{{ remainText(record.expireAt) }}</a-tag>
@@ -1073,7 +1073,7 @@
       <a-row :gutter="[16, 16]">
         <a-col v-for="w in qwWallets" :key="w.id" :xs="12" :sm="12" :lg="6" :xl="6">
           <a-card :bordered="false" class="h-full">
-            <a-statistic :title="w.label" :value="w.balance ?? '—'" :precision="smartPrecision(w.balance)">
+            <a-statistic :title="w.label" :value="w.balance ?? '—'" :precision="smartPrecision(w.balance, 4)">
               <template #suffix><span class="text-sm text-slate-400">积分</span></template>
             </a-statistic>
             <div class="text-xs text-slate-500 mt-2">
@@ -1594,7 +1594,7 @@
     <a-row :gutter="[16, 16]">
       <a-col :xs="24" :lg="17">
         <a-card title="近 14 天调用趋势" :bordered="false" class="h-full">
-          <a-empty v-if="!loading && !daily.length" description="还没有请求记录" />
+          <a-empty v-if="!loading && !daily.length" :description="error ? '趋势数据读取失败' : '还没有请求记录'" />
           <!-- 请求数与 Token 拆成上下两张共享 X 轴的小图，而不是叠在一张图上用双 Y 轴：
                两个量纲的刻度对齐点是任意的，共图会凭空造出「此消彼长」的相关性。
                小倍数保留「同一时间轴上看两条趋势」的能力，又不需要读者在两套刻度间换算。 -->
@@ -1756,7 +1756,7 @@ import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy } from '@/st
 import { isAdmin } from '@/stores/auth'
 import { qoderApi, type QoderDashboardAccount, type QoderCreditRow, type QoderGrant, type QoderGrantExpiryDay } from '@/api/qoder'
 import { qwenworkApi, type QwCredits, type QwDailyRow, type QwAccount, type QwCreditRecord, type QwAccountsSummary } from '@/api/qwenwork'
-import { lastErrorFresh, errorWhen } from '@/utils/lastError'
+import { lastErrorFresh, errorWhen, relTime } from '@/utils/lastError'
 import { remainText, remainColor } from '@/utils/remain'
 import { smartPrecision } from '@/utils/statPrecision'
 import { traeworkApi } from '@/api/traework'
@@ -2131,8 +2131,7 @@ function warnColor(w: string) {
 const qdCreditOf = (id: number) => qdCreditRows.value.find((c) => c.id === id) || null
 // 千问的积分单位很小（单次请求 0.0025 级），两位小数会全显示成 0.00，
 // 所以这条通道统一用四位小数（与 PointsView 的口径一致）
-const fmtQd = (n: number | null | undefined) =>
-  n == null ? '—' : n.toLocaleString('zh-CN', { maximumFractionDigits: 4 })
+const fmtQd = (n: number | null | undefined) => fmtQw(n)
 function qdHealthWidth(id: number) {
   const c = qdCreditOf(id)
   const total = c?.addOnQuota?.total ?? 0
@@ -2290,15 +2289,14 @@ function fmtExpire(iso?: string | null) {
   if (!iso) return '—'
   const t = Date.parse(iso)
   if (!Number.isFinite(t)) return '—'
-  return new Date(t).toLocaleString('zh-CN', { hour12: false })
+  return fmtTime(t)
 }
 
 /** FEFO 快照的相对年龄（TTL 默认 6 小时，分钟级展示足够） */
+// 相对时间统一走 relTime：本地再写一份「刚刚/N 分钟前」，迟早与共享口径
+// （边界、跨天文案）漂移——这就是 2026-11 那批约定偏差的来源。
 function fefoAgeText(at: number) {
-  const m = Math.floor((Date.now() - at) / 60000)
-  if (m < 1) return '刚刚'
-  if (m < 60) return `${m} 分钟前`
-  return `${Math.floor(m / 60)} 小时前`
+  return relTime(at) || '刚刚'
 }
 
 const accountColumns = [
@@ -2327,11 +2325,10 @@ const qwRecordColumns = [
   { title: '耗时', key: 'ms', width: '21%' },
 ]
 
-const fmt = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+const fmt = (n: number) => fmtNum(n)
 // 千问的积分单位很小（单次请求 0.0025 级别），两位小数会把它们全显示成 0.00。
 // 所以这个通道单独用四位小数——与 PointsView 的口径一致。
-const dateTimeText = (ts: number) =>
-  new Date(ts).toLocaleString('zh-CN', { hour12: false })
+const dateTimeText = (ts: number) => fmtTime(ts)
 
 // lastError 是「最近一次失败的错误串」，**只在换票/请求成功时才清空**，没有
 // 过期机制——所以它经常停在几小时前的一次瞬时抖动上（实测 2026-10-02：账号页
@@ -2434,7 +2431,7 @@ import {
   GridComponent, TooltipComponent, LegendComponent, DataZoomComponent,
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import { compact, fmtQw } from '@/utils/format'
+import { compact, fmtQw, fmtNum, fmtTime, fmtClock, fmtTimeShort } from '@/utils/format'
 
 echarts.use([
   LineChart, GridComponent, TooltipComponent, LegendComponent,
@@ -2545,7 +2542,7 @@ async function refreshQw(seq = 0) {
     qwWindow.value = (rec.data && rec.data.window) || { total: 0, requests: 0 }
     usage.value = u.data
     await channelStore.load()
-    lastRefresh.value = new Date().toLocaleTimeString('zh-CN')
+    lastRefresh.value = fmtClock(Date.now())
     await nextTick()
     renderQwChart()
     renderQwTokenChart()
@@ -2591,7 +2588,7 @@ async function refreshQd(seq = 0) {
     qdExpiryDist.value = (g.data.distribution || []) as QoderGrantExpiryDay[]
     usage.value = u.data
     await channelStore.load()
-    lastRefresh.value = new Date().toLocaleTimeString('zh-CN')
+    lastRefresh.value = fmtClock(Date.now())
     // 趋势图要在 DOM 挂上之后再画（v-if 控制的元素此时才存在）
     await nextTick()
     renderQdChart()
@@ -2630,7 +2627,7 @@ async function refreshTw(seq = 0) {
     twRecords.value = (rec.data && rec.data.rows) || []
     twWindow.value = (rec.data && rec.data.window) || { cost: 0, requests: 0, exact: 0 }
     await channelStore.load()
-    lastRefresh.value = new Date().toLocaleTimeString('zh-CN')
+    lastRefresh.value = fmtClock(Date.now())
     await nextTick()
     renderTwChart()
   } catch (e: any) {
@@ -2659,7 +2656,7 @@ async function refreshWb(seq = 0) {
     wbCreditsLoaded.value = true
     await loadWbRestriction()
     await channelStore.load()
-    lastRefresh.value = new Date().toLocaleTimeString('zh-CN')
+    lastRefresh.value = fmtClock(Date.now())
     await nextTick()
     renderWbChart()
   } catch (e: any) {
@@ -2679,8 +2676,7 @@ const healthBanner = computed(() => {
   if (warn > 0) return { type: 'warning' as const, text: `账号池 ${warn} 个警告（${enabled} 个启用账号，无危险项）` }
   return { type: 'success' as const, text: `账号池健康：${enabled} 个账号全部正常` }
 })
-const fmtHealthTime = (iso: string) =>
-  new Date(iso).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+const fmtHealthTime = (iso: string) => fmtTimeShort(Date.parse(iso))
 
 // ── 保活排程编辑 + 手动触发 ──
 // message 走 App.useApp() 实例（静态 import 拿不到上下文，与 WebAccountsView 同口径）
@@ -2829,7 +2825,7 @@ async function refresh(force = false) {
     dash.value = db.data
     usage.value = u.data
     health.value = h
-    lastRefresh.value = new Date().toLocaleTimeString('zh-CN')
+    lastRefresh.value = fmtClock(Date.now())
     // 等 DOM 更新后再渲染，否则 ref 还没挂上
     await nextTick()
     renderChart()

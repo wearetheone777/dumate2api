@@ -45,11 +45,12 @@
 
 <script setup lang="ts">
 import type { UsageToday } from '@/api/usage'
-import { fmtMs } from '@/utils/format'
+import { fmtMs, fmtInt, fmtNum } from '@/utils/format'
 
 defineProps<{ today: UsageToday | null | undefined }>()
 
-const fmt = (n: number) => n.toLocaleString('zh-CN')
+// 整数口径（请求数/流式数不会有小数），空值由 fmtInt 统一出 '—'
+const fmt = fmtInt
 // 百分比是除法产物（99.41176470588224%），一位小数足够读
-const rateText = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 1 })
+const rateText = (n: number) => fmtNum(n, 1)
 </script>

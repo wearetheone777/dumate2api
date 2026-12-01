@@ -283,22 +283,27 @@ function pickMonth(m: number) {
   load()
 }
 
+// 切通道/区域会立刻再发一轮，旧请求晚到时不能覆盖新视图的签到详情。
+let loadSeq = 0
 async function load() {
   if (isQwenwork()) return
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
     const { data: d } = await client.get<CheckinDetailData>('/checkin/detail', {
       params: { channel: channel.value, year: year.value, month: month.value, region: regionForChannel.value },
     })
+    if (seq !== loadSeq) return
     data.value = d
   } catch (e: any) {
+    if (seq !== loadSeq) return
     // 拉取失败与「这个月没签到」必须分开：后者是正常空态，
     // 折成空态等于把一次故障断言成「确实没签过」。
     error.value = e?.response?.data?.error || e?.message || '签到详情加载失败'
     data.value = null
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

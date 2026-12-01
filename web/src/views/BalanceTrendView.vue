@@ -132,7 +132,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import { balanceApi } from '@/api/points'
 import type { BalanceEvent } from '@/api/points'
 import client from '@/api/client'
-import { SERIES, INK, TOOLTIP_BASE, axisStyle, compactNum, exactNum } from '@/utils/chartTheme'
+import { SERIES, INK, TOOLTIP_BASE, axisStyle, compactNum, exactNum, ensureChart } from '@/utils/chartTheme'
 import { useAutoRefresh } from '@/stores/ui'
 import { smartPrecision } from '@/utils/statPrecision'
 import { quietError, clearQuietError } from '@/utils/quietToast'
@@ -425,10 +425,13 @@ let chartInst: echarts.ECharts | null = null
 
 function renderChart() {
   if (!chartEl.value) return
-  if (!chartInst) chartInst = echarts.init(chartEl.value)
+  // 统一走 ensureChart：将来容器一旦改成 v-if 重建，裸 init 的实例会指向已销毁
+  // 的 DOM（切通道后 canvas 永久空白），判据是 inst.getDom() !== el。
+  const fresh = !chartInst || chartInst.getDom() !== chartEl.value
+  chartInst = ensureChart(chartInst, chartEl.value)
   // 容器尺寸对不上就先 resize：首次渲染可能在 v-show 翻转前后发生，
   // init 拿到的尺寸/DPR 与当前不一致时会整幅画不出来（实测踩中）
-  else if (chartInst.getWidth() !== chartEl.value.clientWidth) chartInst.resize()
+  if (!fresh && chartInst.getWidth() !== chartEl.value.clientWidth) chartInst.resize()
   if (!hasData.value) { chartInst.clear(); return }
 
   const now = Date.now()

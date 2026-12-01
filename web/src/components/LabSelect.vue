@@ -9,7 +9,7 @@
        label 文本视觉隐藏：筛选器本身有可见文字或上下文说明，不重复占位。 -->
   <label class="lab-select">
     <span class="lab-select-label">{{ label }}</span>
-    <a-select v-bind="$attrs" :value="value" @update:value="onChange">
+    <a-select v-bind="$attrs" :value="value" @update:value="onChange" @change="onChange">
       <slot />
     </a-select>
   </label>
@@ -22,9 +22,16 @@ defineProps<{
   label: string
   value?: any
 }>()
-const emit = defineEmits<{ (e: 'update:value', v: any): void }>()
+// AntD Select 同时发 update:value 与 change；这里两个都转发——组件只 emit
+// update:value 时，调用方写的 @change 永远不触发（ReconcileCard 的「对账窗口」
+// 切换后不重新拉数据就是踩了这个坑）。两个事件都带同一个新值，重复触发无害。
+const emit = defineEmits<{
+  (e: 'update:value', v: any): void
+  (e: 'change', v: any): void
+}>()
 function onChange(v: any) {
   emit('update:value', v)
+  emit('change', v)
 }
 </script>
 

@@ -207,7 +207,7 @@
                 <div class="qw-pool-label">月请求数</div>
                 <div class="qw-pool-value num">
                   {{ qw.account.entitlements.monthRequests != null
-                    ? qw.account.entitlements.monthRequests.toLocaleString('zh-CN') : '—' }}
+                    ? fmtInt(qw.account.entitlements.monthRequests) : '—' }}
                 </div>
               </div>
             </a-col>
@@ -413,7 +413,7 @@ import WorkBuddyLoginState from '@/components/workbuddy/WorkBuddyLoginState.vue'
 import { qwenworkApi } from '@/api/qwenwork'
 import type { QwLogin } from '@/api/qwenwork'
 import type { AccountData } from '@/api/account'
-import { fmtTime } from '@/utils/format'
+import { fmtTime, fmtInt } from '@/utils/format'
 
 // 时间戳格式化统一走 utils/format（24 小时制；原 dateText 是 12 小时制，统一口径）
 const dateText = fmtTime

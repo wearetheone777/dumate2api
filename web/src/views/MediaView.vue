@@ -158,6 +158,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { mediaApi } from '@/api/media'
 import type { MediaMeta, MediaSearchItem, MediaImageSearchItem } from '@/api/media'
+import { fmtMs } from '@/utils/format'
 
 const loadingMeta = ref(false)
 const metaError = ref('')
@@ -226,11 +227,11 @@ const sizeOptions = [
   { value: '4K', label: '4K' },
 ]
 
-// 计时器：开始时记 t0，结束调 stop() 拿「x.x s」——不做成秒表组件，
-// 各任务卡的耗时展示一处小函数够用
+// 计时器：开始时记 t0，结束调 stop() 拿耗时——显示统一走 fmtMs
+// （≥1s 两位小数秒，否则毫秒），不做成秒表组件。
 function stopwatch() {
   const t0 = Date.now()
-  return () => `${((Date.now() - t0) / 1000).toFixed(1)}s`
+  return () => fmtMs(Date.now() - t0)
 }
 
 async function loadMeta() {

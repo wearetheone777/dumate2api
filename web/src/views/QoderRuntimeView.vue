@@ -172,7 +172,7 @@
           </template>
         </template>
       </a-table>
-      <div v-if="!credentialRows.length" class="text-xs text-slate-400 mt-2">当前区域没有 Qoder 账号。</div>
+      <div v-if="!credentialRows.length && !err" class="text-xs text-slate-400 mt-2">当前区域没有 Qoder 账号。</div>
     </a-card>
 
     <!-- ========= 计时器 ========= -->
@@ -559,14 +559,20 @@ function msText(ms: number) {
   const m = Math.ceil((ms % 3600000) / 60000)
   return `${h} 小时${m ? ` ${m} 分` : ''}`
 }
+// 区域串行守卫：切区域会立刻再发一轮请求，旧区域的慢响应晚到时不能覆盖新视图。
+// 与 WorkBuddyAccounts 的 seq 模式同构——两处请求都用同一个计数器。
+let regionSeq = 0
 async function loadLocks() {
+  const seq = ++regionSeq
   locksLoading.value = true
   try {
     const { data } = await qoderApi.modelLocks(regionParam() as 'cn' | 'intl' | undefined)
+    if (seq !== regionSeq) return
     modelLocks.value = data
   } catch (e: any) {
+    if (seq !== regionSeq) return
     err.value = e?.response?.data?.error || '读取模型锁池失败'
-  } finally { locksLoading.value = false }
+  } finally { if (seq === regionSeq) locksLoading.value = false }
 }
 
 function fmtQ(v: number | null | undefined) {
@@ -647,10 +653,13 @@ async function loadAuto() {
 }
 
 async function loadCredentials() {
+  const seq = ++regionSeq
   try {
     const { data } = await qoderApi.status(regionParam() as 'cn' | 'intl' | undefined)
+    if (seq !== regionSeq) return
     credentialRows.value = data.rows || []
   } catch (e: any) {
+    if (seq !== regionSeq) return
     err.value = e?.response?.data?.error || '读取凭证健康状态失败'
   }
 }

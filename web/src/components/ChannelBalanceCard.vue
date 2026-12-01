@@ -77,6 +77,7 @@ import { useRouter } from 'vue-router'
 import { RightOutlined } from '@ant-design/icons-vue'
 import { channelBalanceApi, type ChannelBalanceRow } from '@/api/channelbalance'
 import { channelStore } from '@/stores/channel'
+import { fmtNum, fmtClock } from '@/utils/format'
 
 const router = useRouter()
 const rows = ref<ChannelBalanceRow[]>([])
@@ -93,13 +94,9 @@ function goChannel(r: ChannelBalanceRow) {
   router.push('/points')
 }
 
-const atText = computed(() =>
-  at.value ? new Date(at.value).toLocaleTimeString('zh-CN') : '—',
-)
+const atText = computed(() => (at.value ? fmtClock(at.value) : '—'))
 
-function fmt(n: number): string {
-  return Number(n).toLocaleString('zh-CN', { maximumFractionDigits: 2 })
-}
+const fmt = (n: number): string => fmtNum(n)
 
 /** 失败明细拼成 tooltip（不隐藏失败账号——「有几个挂了」是这张卡的核心信息） */
 function errorDetail(r: ChannelBalanceRow): string {

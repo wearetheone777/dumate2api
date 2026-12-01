@@ -173,6 +173,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import client from '@/api/client'
 import { agentSetupApi, type SetupApplyResult, type SetupClient, type SetupPreviewResult } from '@/api/agentsetup'
 import { isAdmin } from '@/stores/auth'
+import { fmtInt } from '@/utils/format'
 
 const { message } = AntApp.useApp()
 
@@ -316,8 +317,6 @@ async function doRestore(c: SetupClient) {
 }
 
 // 上下文窗口这类大数不加分隔符会读错（CcSwitchDialog 同款教训：256000 → 2560）
-const fmtInt = (n: number | null | undefined) =>
-  n == null ? '—' : n.toLocaleString('zh-CN')
 
 onMounted(async () => {
   await Promise.all([load(), loadKeys()])

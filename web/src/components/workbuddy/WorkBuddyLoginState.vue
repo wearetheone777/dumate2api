@@ -91,6 +91,7 @@
         :data-source="rows"
         :columns="columns"
         row-key="id"
+        :scroll="{ x: 900 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
@@ -131,7 +132,12 @@
             <span class="font-mono text-xs">…{{ record.refreshTail || '—' }}</span>
           </template>
           <template v-else-if="column.key === 'err'">
-            <span v-if="record.lastError" :class="errFresh(record) ? 'text-xs text-red-600' : 'text-xs text-slate-500'">
+            <!-- 与 TRAE/Qoder 同款：上游错误体是整段 JSON，不截断会把表格撑宽
+                 （实测 1024px 视口下整页被顶出 137px 横向滚动） -->
+            <span v-if="record.lastError"
+              class="err-clip"
+              :class="errFresh(record) ? 'text-xs text-red-600' : 'text-xs text-slate-500'"
+              :title="`${errTime(record.lastErrorAt)}${record.lastError}`">
               <span class="text-slate-500">{{ errTime(record.lastErrorAt) }}</span>{{ record.lastError }}
             </span>
             <span v-else class="text-slate-400">—</span>
@@ -244,3 +250,16 @@ onMounted(() => { if (isWorkBuddy()) load() })
 watch(() => channelStore.current, () => { if (isWorkBuddy()) load() })
 watch(() => regionStore.current, () => { if (isWorkBuddy()) load() })
 </script>
+
+<style scoped>
+/* 与 TRAE/Qoder 的 err-clip 同款：错误串单行截断，全文走 title 悬浮看。
+   不截断的话整段 JSON 会把表格列撑到几百 px，整页跟着横向溢出。 */
+.err-clip {
+  display: block;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: help;
+}
+</style>

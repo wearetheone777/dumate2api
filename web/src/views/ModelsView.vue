@@ -158,8 +158,8 @@
               <div class="qw-pool-value num">
                 <!-- 浮点累加可能出 5392.629999999999（PointsView 同款问题）：
                      非整数时按 2 位小数 -->
-                {{ twTotals.remain == null ? '—' : (Number.isInteger(twTotals.remain) ? twTotals.remain.toLocaleString('zh-CN') : twTotals.remain.toFixed(2)) }}
-                <span v-if="twTotals.limit" class="qw-pool-cap">/ {{ twTotals.limit.toLocaleString('zh-CN') }}</span>
+                {{ fmtInt(twTotals.remain) }}
+                <span v-if="twTotals.limit" class="qw-pool-cap">/ {{ fmtInt(twTotals.limit) }}</span>
               </div>
               <div class="qw-pool-sub">
                 按账号独立计算，不共享
@@ -676,13 +676,13 @@
             <span v-else class="text-slate-400">—</span>
           </template>
           <template v-else-if="column.key === 'ctx'">
-            <span class="num">{{ record.contextWindow ? record.contextWindow.toLocaleString('zh-CN') : '—' }}</span>
+            <span class="num">{{ fmtInt(record.contextWindow) }}</span>
             <span v-if="record.contextWindowDefault" class="text-xs text-slate-400">
-              （默认 {{ record.contextWindowDefault.toLocaleString('zh-CN') }}）
+              （默认 {{ fmtInt(record.contextWindowDefault) }}）
             </span>
           </template>
           <template v-else-if="column.key === 'maxTokens'">
-            <span class="num">{{ record.maxTokens ? record.maxTokens.toLocaleString('zh-CN') : '—' }}</span>
+            <span class="num">{{ fmtInt(record.maxTokens) }}</span>
           </template>
           <template v-else-if="column.key === 'reasoning'">
             <span v-if="record.reasoning && record.reasoning.efforts.length" class="text-xs">
@@ -838,7 +838,8 @@
         <span class="text-xs text-slate-400 mr-2">{{ rgFile }}</span>
         <a-button size="small" class="ghost-btn" :loading="rgLoading" @click="loadRouteGroups">刷新</a-button>
       </template>
-      <a-empty v-if="!rgLoading && !rgGroups.length" description="未配置路由组（data/route-groups.json）" />
+      <a-alert v-if="rgError" type="error" show-icon :message="rgError" class="mb-2" />
+      <a-empty v-else-if="!rgLoading && !rgGroups.length" description="未配置路由组（data/route-groups.json）" />
       <div v-else class="space-y-3">
         <div v-for="g in rgGroups" :key="g.name">
           <div class="flex items-center gap-2">
@@ -1082,7 +1083,7 @@
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'cap'">
-            <span class="num">{{ record.cap == null ? '—' : record.cap.toLocaleString() }}</span>
+            <span class="num">{{ fmtInt(record.cap) }}</span>
           </template>
           <template v-else-if="column.key === 'source'">
             <a-tag v-if="record.source === 'learned'" color="purple">已学习</a-tag>
@@ -1161,7 +1162,7 @@ import type { PointsData } from '@/api/points'
 import { modelInfoApi, type ModelInfoRow } from '@/api/modelinfo'
 import ModelInfoTable from '@/components/ModelInfoTable.vue'
 import { isAdmin } from '@/stores/auth'
-import { fmtTimeShort } from '@/utils/format'
+import { fmtTimeShort, fmtQw, fmtInt } from '@/utils/format'
 
 // viewer 只读：计费自检 / 输出上限探测 / 测免费模型都是 POST 且真实消耗积分，
 // 映射编辑整个是运维配置——对 viewer 一律不给入口（服务端本就 403）
@@ -1179,16 +1180,25 @@ const rgGroups = ref<Array<any>>([])
 const rgDropped = ref<Array<{ name: string; why: string }>>([])
 const rgFile = ref('route-groups.json')
 const rgLoading = ref(false)
+const rgError = ref('')
 async function loadRouteGroups() {
   rgLoading.value = true
+  rgError.value = ''
   try {
     const { data } = await client.get('/route-groups')
     rgGroups.value = data.groups || []
     rgDropped.value = data.dropped || []
     rgFile.value = data.file || 'route-groups.json'
   } catch (e: any) {
-    // 403 / 404 都按「没有这个能力」处理，不弹错——组是可选能力
-    rgGroups.value = []
+    const status = e?.response?.status
+    // 403 / 404 才按「没有这个能力」处理，其他失败必须如实报出来：
+    // 500 / 网络错时把 groups 清成空数组，界面会说「未配置路由组」——
+    // 这是把故障断言成一个配置结论。
+    if (status === 403 || status === 404) {
+      rgGroups.value = []
+    } else {
+      rgError.value = e?.response?.data?.error || e?.message || '读取路由组失败'
+    }
   } finally { rgLoading.value = false }
 }
 // 当前通道。千问与 TRAE 的模型表都由上游下发（只读），搭子的别名映射是
@@ -1763,13 +1773,11 @@ const targetOptions = computed(() =>
 )
 
 // 千问积分保留 4 位：实测单次消耗 0.0025，按 2 位显示会变成 0
-const fmtQw = (n: number | null | undefined) =>
-  n == null ? '—' : Number(n).toLocaleString('zh-CN', { maximumFractionDigits: 4 })
 /** 额度刷新时刻（上游 active_wallet 的 valid_to）。空值显示 —，不编日期 */
 const fmtReset = (iso?: string | null) => {
   const t = Date.parse(iso || '')
   return Number.isFinite(t)
-    ? new Date(t).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+    ? fmtTimeShort(t)
     : '—'
 }
 

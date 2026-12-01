@@ -211,6 +211,7 @@ import { traeRuntimeApi } from '@/api/traeruntime'
 import type { TraeRuntimeConfig } from '@/api/traeruntime'
 import { isAdmin } from '@/stores/auth'
 import { regionParam, regionStore } from '@/stores/region'
+import { fmtNum } from '@/utils/format'
 
 const { message } = App.useApp()
 // 读取失败用持久横幅表达而不是 toast：页面停在默认配置值上，
@@ -226,8 +227,7 @@ const maxProbe = ref<any>(null)
 const usage = ref<any>(null)
 const usageLoading = ref(false)
 // TRAE credits 是 0.17 级小数，裸插值会露浮点长尾；token/请求数过千分位
-const fmtCredit = (n: number | null | undefined) =>
-  n == null ? '—' : n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+const fmtCredit = (n: number | null | undefined) => fmtNum(n)
 
 const usageColumns = [
   { title: '账号', key: 'name', dataIndex: 'name' },

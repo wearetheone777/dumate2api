@@ -90,7 +90,7 @@
             <div v-if="m.role === 'assistant' && !m.streaming" class="meta">
               <span class="chip chip-cost num" :class="{ muted: m.cost === null || m.cost === undefined }">
                 <ThunderboltOutlined />
-                <template v-if="m.cost !== null && m.cost !== undefined">{{ m.cost.toLocaleString('zh-CN', { maximumFractionDigits: 6 }) }} 积分</template>
+                <template v-if="m.cost !== null && m.cost !== undefined">{{ fmtNum(m.cost, 6) }} 积分</template>
                 <template v-else>{{ m.costNote || '未测到消耗' }}</template>
               </span>
               <span v-if="m.account" class="chip">{{ m.account }}</span>
@@ -156,7 +156,7 @@
             <span class="hint session-cost">
               本次消耗
               <!-- 与单条消息同口径（max 6 位）：合计是浮点累加，不过 format 会露长尾 -->
-              <b class="num">{{ sessionCost === null ? '—' : sessionCost.toLocaleString('zh-CN', { maximumFractionDigits: 6 }) }}</b>
+              <b class="num">{{ sessionCost === null ? '—' : fmtNum(sessionCost, 6) }}</b>
             </span>
             <button
               class="send-btn"
@@ -316,8 +316,13 @@ const wbModelsLoading = ref(false)
 async function loadWbModels() {
   if (wbModelsLoading.value) return
   wbModelsLoading.value = true
+  // 请求发出时钉住通道与区域：慢响应回来时若已经切走，旧数据不能落库——
+  // applyChannel 的「列表非空就跳过」缓存随后会直接采用这批错通道的模型。
+  const chAtStart = labChannel.value
+  const rgAtStart = regionStore.current
   try {
     const { data } = await client.get(`/chatlab/workbuddy-models?region=${regionStore.current}`)
+    if (labChannel.value !== chAtStart || regionStore.current !== rgAtStart) return
     if (labChannel.value === 'workbuddy') modelsError.value = ''
     wbModels.value = data.models || []
   } catch (e: any) {
@@ -333,7 +338,7 @@ async function loadWbModels() {
 // 单选器统一用 'cn'|'intl'，发请求时按通道映射（qoder/workbuddy 的后端都认 intl）
 import { regionStore } from '@/stores/region'
 import { watch as vueWatch } from 'vue'
-import { fmtMs } from '@/utils/format'
+import { fmtMs, fmtNum } from '@/utils/format'
 
 function regionParam(): 'cn' | 'intl' | 'global' | undefined {
   if (labChannel.value === 'traework' || labChannel.value === 'workbuddy') return regionStore.current
@@ -355,8 +360,11 @@ vueWatch(() => regionStore.current, () => {
 async function loadQdModels() {
   if (qdModelsLoading.value) return
   qdModelsLoading.value = true
+  const chAtStart = labChannel.value
+  const rgAtStart = regionStore.current
   try {
     const { data } = await qoderApi.chatlabModels(regionParam() as 'cn' | 'global' | undefined)
+    if (labChannel.value !== chAtStart || regionStore.current !== rgAtStart) return
     if (labChannel.value === 'qoder') modelsError.value = ''
     qdModels.value = data.models || []
   } catch (e: any) {
@@ -371,6 +379,8 @@ async function loadQdModels() {
 async function loadTwModels() {
   if (twModelsLoading.value) return
   twModelsLoading.value = true
+  const chAtStart = labChannel.value
+  const rgAtStart = regionStore.current
   try {
     const { data } = await traeworkApi.models({ region: regionParam() as 'cn' | 'intl' | undefined })
     // 与网关 /v1/models 的 usableIds 同口径（可见 + 对话用途）——上游全量表
@@ -394,6 +404,7 @@ async function loadTwModels() {
         })
       }
     }
+    if (labChannel.value !== chAtStart || regionStore.current !== rgAtStart) return
     if (labChannel.value === 'traework') modelsError.value = ''
     twModels.value = list
   } catch (e: any) {
@@ -408,8 +419,10 @@ async function loadTwModels() {
 async function loadQwModels() {
   if (qwModelsLoading.value) return
   qwModelsLoading.value = true
+  const chAtStart = labChannel.value
   try {
     const { data } = await qwenApi.models()
+    if (labChannel.value !== chAtStart) return
     const list = data.models || []
     // ACP 是独立会话链路（REST 建会话 + WebSocket），模型页的计费自检也走它。
     // chat 桥被账号级模型权限拦住（403 Model is not available for this user）
@@ -527,8 +540,6 @@ const modelOptions = computed(() => {
   return out
 })
 const modelCount = computed(() => modelOptions.value.length)
-
-const fmtNum = (n: number) => (n || 0).toLocaleString('zh-CN')
 
 async function loadModels() {
   modelsLoading.value = true

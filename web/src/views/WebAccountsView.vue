@@ -44,7 +44,7 @@
           <a-tag v-if="readonly" color="default">viewer 只读</a-tag>
           <!-- load() 只在挂载/切通道/操作后触发：列表本身没有手动刷新入口，
                别处改了状态（如另一台设备登录）这里看不到。补一个与任务卡同款 -->
-          <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷 新</a-button>
+          <a-button size="small" class="ghost-btn" :loading="loading" @click="refresh">刷 新</a-button>
           <a-button v-if="!readonly" :loading="checkingAll" :disabled="!enabledCount" @click="checkinAll">
             一键签到
           </a-button>
@@ -180,7 +180,7 @@
           </div>
           <div class="text-xs text-slate-500 mt-1">
             <template v-if="sched?.enabled && sched.next_run_at">
-              下次检查 {{ new Date(sched.next_run_at).toLocaleString('zh-CN') }} ·
+              下次检查 {{ fmtTime(sched.next_run_at) }} ·
               间隔 {{ sched.minutes }} 分钟（±{{ (sched.jitter_ratio * 100) }}% 抖动）
             </template>
             <template v-else>
@@ -588,6 +588,7 @@ import SessionBrowser from '@/components/SessionBrowser.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import type { WebAccount, AccountStatus, PoolData, PoolAccount } from '@/api/webaccounts'
 import { isAdmin } from '@/stores/auth'
+import { fmtNum, fmtTime } from '@/utils/format'
 
 // message 走 App.useApp() 的实例（App.vue 已包 <a-app>），静态 import 拿不到上下文
 const { message } = App.useApp()
@@ -715,13 +716,21 @@ const monthDays = computed(() => {
   return out
 })
 
-const fmt = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+const fmt = (n: number) => fmtNum(n)
 
 function checkinText(r: string) {
   return r === 'claimed' ? '已签到' : r === 'already' ? '今日已签' : r === 'failed' ? '签到失败' : '未签到'
 }
 function checkinColor(r: string) {
   return r === 'claimed' || r === 'already' ? 'green' : r === 'failed' ? 'red' : 'default'
+}
+
+// 自动刷新挂的 load() 走 quietError 去重；手动点刷新必须先清键，否则连续失败
+// 时静默（去重吞掉全部提示），用户点了没反馈。与 UsageView 的 refresh 同构。
+function refresh() {
+  clearQuietError('web-accounts')
+  clearQuietError('web-accounts-pool')
+  return load()
 }
 
 let loadSeq = 0

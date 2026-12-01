@@ -26,7 +26,7 @@
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'credits'">
-              <span class="num">{{ fmtNum(record.credits_total ?? record.cost_total) }}</span>
+              <span class="num">{{ fmtNum1(record.credits_total ?? record.cost_total) }}</span>
             </template>
             <template v-else-if="column.key === 'rate'">
               <span v-if="record.rate_median != null" class="num">
@@ -50,10 +50,11 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import LabSelect from '@/components/LabSelect.vue'
 import client from '@/api/client'
 import { channelStore } from '@/stores/channel'
+import { fmtNum } from '@/utils/format'
 
 // 对账判据全在后端（GET /billing/reconcile，纯账本聚合零上游调用）；
 // 前端只做天数切换与表格展示。qoder 行的 billed_rate 分布是核心信号——
@@ -114,12 +115,11 @@ function columnsFor(ch: ReconcileChannel) {
     : [...baseColumns, exactColumn]
 }
 
-const fmtNum = (n: number | null | undefined) =>
-  n == null ? '—' : n >= 1000 ? n.toLocaleString('zh-CN', { maximumFractionDigits: 1 }) : String(n)
+// 大数（>=1000）保留一位小数、小数原样输出：与倍率列的两位口径互补
+const fmtNum1 = (n: number | null | undefined) => fmtNum(n, 1)
 
-// 倍率中位数是除法产物，两位小数千分位（与 fmtNum 的大数口径互补）
-const fmtRate = (n: number | null | undefined) =>
-  n == null ? '—' : n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+// 倍率中位数是除法产物，两位小数千分位（与 fmtNum1 的大数口径互补）
+const fmtRate = (n: number | null | undefined) => fmtNum(n)
 
 async function load() {
   loading.value = true
@@ -135,6 +135,13 @@ async function load() {
     loading.value = false
   }
 }
+
+// 顶栏切通道后，默认账本要跟着换（与页面其余「watch 通道重拉」同口径）。
+// 只在尚无数据时由 load() 的 channels[0] 兜底——用户手动选过 tab 后不抢。
+watch(() => channelStore.current, (ch) => {
+  tab.value = ch === 'traework' ? 'traework' : 'qoder'
+  load()
+})
 
 onMounted(load)
 </script>

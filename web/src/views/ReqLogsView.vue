@@ -35,7 +35,7 @@
           size="small"
           class="ghost-btn"
           :loading="tab === 'gateway' ? loading : pointsLoading"
-          @click="load"
+          @click="refresh"
         >
           刷新
         </a-button>
@@ -533,6 +533,7 @@ import { App } from 'ant-design-vue'
 import { useTabQuery } from '@/utils/useTabQuery'
 import LabSelect from '@/components/LabSelect.vue'
 import { quietError, clearQuietError } from '@/utils/quietToast'
+import { fmtInt } from '@/utils/format'
 import { fmtTime, fmtMs, fmtQw } from '@/utils/format'
 
 const { message } = App.useApp()
@@ -674,7 +675,7 @@ const pagination = computed(() => ({
   showTotal: (t: number) => `共 ${t} 条`,
 }))
 
-const fmtNum = (n: number) => (n || 0).toLocaleString('zh-CN')
+const fmtNum = (n: number) => fmtInt(n || 0)
 // 千问不再区分扣费池：上游停发每日免费额度后只剩付费池一个来源，
 // 「每日免费 / 付费」两栏恒为 0 与全额。
 const compact = (n: number) => (n >= 10000 ? `${(n / 1000).toFixed(1)}k` : String(n ?? 0))
@@ -716,6 +717,12 @@ function onTableChange(p: { current: number }) {
 // 消费明细是独立接口，与主列表各领各的序号（共用一个会互相取消）。
 let reqlogSeq = 0
 let pointsSeq = 0
+
+function refresh() {
+  clearQuietError('reqlogs')
+  clearQuietError('reqlogs-points')
+  return load()
+}
 
 async function load() {
   const seq = ++reqlogSeq

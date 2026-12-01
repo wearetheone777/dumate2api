@@ -462,12 +462,34 @@ button:focus-visible,
   flex-direction: column;
   gap: 16px;
 }
+/* a-row 用负 margin 抵消 gutter：行比容器宽出 gutter 的一半（16px gutter
+   → 每侧 8px）。它是 .page 的直接子元素（flex 列），负 margin 让行溢出
+   .page 8px，窄屏下把整页撑出横向滚动条（实测 390px 视口 doc 427 > 380）。
+   纠正：把行收窄到自身宽度（max-width:100%），并让列可以收缩
+   （min-width:0）——列的 50% 基准因此按 .page 宽度算，不再按内容算。 */
+.page > .ant-row {
+  max-width: 100%;
+  min-width: 0;
+}
+.page > .ant-row > .ant-col {
+  min-width: 0;
+  max-width: 100%;
+}
+/* 卡片同理：卡片是 .page 的直接子级，默认 min-width:auto 时不肯收缩到
+   容器宽度以下（里面的表格内容会把它顶宽）。 */
+.page > .ant-card {
+  min-width: 0;
+}
 /* 间距由 gap 统一负责：清掉直接子元素自带的 mt/mb，
    否则「gap + margin」会叠成双倍间距，且各页面各不相同。
    只作用于直接子元素，卡片内部的间距不受影响。 */
 .page > * {
   margin-top: 0 !important;
   margin-bottom: 0 !important;
+  /* flex 项默认 min-width:auto —— 内容（表格/长文本）不肯收缩到容器宽度以下，
+     窄屏下 .page 的 scrollWidth 会大于 clientWidth，整页被撑出横向滚动条。
+     min-width:0 让子项可以缩到容器宽度，表格自己在内部横滚。 */
+  min-width: 0;
 }
 .page-head {
   display: flex;

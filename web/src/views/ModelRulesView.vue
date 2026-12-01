@@ -216,6 +216,7 @@ import { isAdmin } from '@/stores/auth'
 import { regionStore } from '@/stores/region'
 import { workbuddyApi, type WorkBuddyAccount, type WorkBuddyModelRule } from '@/api/workbuddy'
 import { type WorkBuddyModel } from '@/api/workbuddy'
+import { fmtTime } from '@/utils/format'
 
 const loading = ref(false)
 const err = ref('')
@@ -262,7 +263,7 @@ function ruleNamesOf(accId: number) {
 function timeText(v: string): string {
   if (!v) return '—'
   const d = new Date(v)
-  return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString()
+  return Number.isNaN(d.getTime()) ? String(v) : fmtTime(d.getTime())
 }
 
 const ruleCols = [

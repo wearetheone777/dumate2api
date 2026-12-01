@@ -690,6 +690,8 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
     flex-wrap: wrap;
     row-gap: 6px;
     width: 100%;
+    /* 同理：lab-left 作为顶栏的 flex 项也要允许收缩 */
+    min-width: 0;
   }
   .crumb-root,
   .crumb-sep {
@@ -703,6 +705,62 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
 @media (max-width: 640px) {
   .lab-content {
     margin: 12px;
+  }
+}
+
+/* ---------- 窄屏（手机）：通道切换器改为可横滚的一行 ----------
+   五个通道按钮一行要 466px，390px 视口下整页被撑出横向滚动条
+   （实测 doc.scrollWidth 562 > 380，所有页面都受影响）。
+   办法：切换器自身横向滚动，页面不滚。按钮保持可点、标签不折行——
+   通道名是固定词组，折行会读成两个通道。 */
+@media (max-width: 768px) {
+  .ch-switch {
+    max-width: 100%;
+    /* flex 项默认 min-width:auto —— 内容宽 466px 时它不肯缩，
+       连带把整个顶栏与页面撑出横向滚动条。必须显式 min-width:0。 */
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .ch-switch::-webkit-scrollbar {
+    display: none;
+  }
+  .ch-btn {
+    flex: none;
+  }
+  /* 右侧控件组也允许换行：主题/刷新/阅读模式/账号在 390px 放不下。
+     min-width:0 是关键——flex 项默认 min-width:auto，不写它就不肯收缩到
+     容器宽度以下，即使开了 flex-wrap 也还是按内容宽度撑出去（实测 373px）。 */
+  .lab-header > .ant-space {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    min-width: 0;
+  }
+  .lab-header > .ant-space > .ant-space-item {
+    min-width: 0;
+  }
+  /* 手机宽度：侧栏即使折叠也还占 80px，内容只剩 310px——而且那 80px 里
+     只有一个图标，值不回本。直接移出视口（保留 DOM 与焦点顺序，
+     不用 display:none，那会把菜单里的项移出无障碍树）。
+     导航改由顶栏的通道/面包屑承担，桌面端行为不变。 */
+  .lab-sider {
+    position: fixed !important;
+    left: -216px;
+    top: 0;
+    z-index: 20;
+    box-shadow: var(--lab-shadow-hover);
+  }
+  .lab-sider.ant-layout-sider-collapsed {
+    left: -80px;
+  }
+  /* 侧栏移出视口后，它仍是 .lab-shell 的 flex 项，会占掉布局宽度；
+     负 margin 把那份宽度还回去。折叠态同样处理（80px）。 */
+  .lab-shell > .ant-layout-sider {
+    margin-left: -216px;
+  }
+  .lab-shell > .ant-layout-sider.ant-layout-sider-collapsed {
+    margin-left: -80px;
   }
 }
 

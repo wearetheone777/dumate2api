@@ -92,6 +92,7 @@
               <div class="min-w-0 flex items-start gap-2">
                 <!-- 批量选择（P2-14）：勾上后页头出现批量操作条 -->
                 <a-checkbox
+                  :aria-label="`选择账号 ${a.nickname || a.uid || a.id}`"
                   :checked="selectedIds.includes(a.id)"
                   class="mt-0.5 shrink-0"
                   @change="(e: any) => toggleSelect(a.id, e.target.checked)"

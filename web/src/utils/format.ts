@@ -39,6 +39,12 @@ export function fmtTimeShort(ts: number | null | undefined): string {
   })
 }
 
+/** 纯时钟：HH:mm:ss（「更新于 02:04:36」这类只关心时刻、不关心日期的位置） */
+export function fmtClock(ts: number | null | undefined): string {
+  if (ts == null || !Number.isFinite(ts)) return '—'
+  return new Date(ts).toLocaleTimeString('zh-CN', { hour12: false })
+}
+
 /** 耗时：秒/毫秒自动切换；空值如实 '—' */
 export function fmtMs(ms: number | null | undefined): string {
   if (ms == null || !Number.isFinite(ms)) return '—'
@@ -59,6 +65,27 @@ export function compact(n: number | null | undefined): string {
 export function fmtQw(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return '—'
   return Number(n).toLocaleString('zh-CN', { maximumFractionDigits: 4 })
+}
+
+/**
+ * 一般数值的千分位格式：zh-CN、`digits` 位小数（默认 2）、空值 '—'。
+ *
+ * 为什么需要它：页面里此前散落 20 多处 `n.toLocaleString('zh-CN')`，各自带
+ * 不同的 `maximumFractionDigits`（2 / 4 / 0 / 不传），同一列数字在不同页面
+ * 显示精度不一致，读者会怀疑某处显示坏了。这里把「千分位 + 精度」收敛成单一
+ * 口径，页面只需要表达「这个数要几位小数」，不用自己拼选项对象。
+ *
+ * - `digits` 传 0 是**整数口径**（token 数、请求数这类不会带小数的量）
+ * - 需要千问积分精度的用 fmtQw，别用它传 4
+ */
+export function fmtNum(n: number | null | undefined, digits = 2): string {
+  if (n == null || !Number.isFinite(n)) return '—'
+  return Number(n).toLocaleString('zh-CN', { maximumFractionDigits: digits })
+}
+
+/** 整数口径的千分位：token 数、请求数、账号数。空值 '—'（与 0 区分，不补 0） */
+export function fmtInt(n: number | null | undefined): string {
+  return fmtNum(n, 0)
 }
 
 /** 字节 → 人眼可读（B / KB 一位 / MB 与 GB 两位）。data/ 总量会过 1GB，必须有 GB 档。

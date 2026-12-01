@@ -99,7 +99,7 @@
                 </template>
                 <template v-else-if="twTotals.remain != null">
                   按账号独立计算<template v-if="twTotals.limit">
-                    · 上限合计 <span class="num">{{ twTotals.limit.toLocaleString('zh-CN') }}</span>
+                    · 上限合计 <span class="num">{{ fmtInt(twTotals.limit) }}</span>
                   </template>
                 </template>
                 <span v-else>取不到 TRAE 额度</span>
@@ -232,14 +232,14 @@
           括号里给出真实区间；无样本时显示「—」，不按 0ms 报。
         </div>
       </template>
-      <a-empty v-else description="窗口内还没有分桶数据" />
+      <a-empty v-else :description="aggErr || '窗口内还没有分桶数据'" />
     </a-card>
 
     <!-- 今日概览：只有请求数与 token 说不清「今天跑得怎么样」，
          补上成功率、快慢与今日在用的模型 -->
     <a-card title="今日概览" :bordered="false">
       <a-spin v-if="loading && !data" size="small" />
-      <a-empty v-else-if="!data || !data.cards.today.requests" description="今天还没有请求" />
+      <a-empty v-else-if="!data || !data.cards.today.requests" :description="loadErr || '今天还没有请求'" />
       <template v-else>
         <a-descriptions :column="{ xs: 1, sm: 2, xl: 4 }" size="small" bordered>
           <a-descriptions-item label="请求数">
@@ -360,7 +360,7 @@
           积分占比不做：各通道积分口径不同且埋点无统一 credits 字段，不编数。
         </div>
       </template>
-      <a-empty v-else description="窗口内没有全价请求——前缀复用良好" />
+      <a-empty v-else :description="aggErr || '窗口内没有全价请求——前缀复用良好'" />
     </a-card>
 
     <a-alert
@@ -375,7 +375,7 @@
     <a-card title="Token 消耗趋势" :bordered="false">
       <template #extra><span class="text-xs text-slate-400">按天聚合</span></template>
       <a-spin v-if="loading && !data" size="small" />
-      <a-empty v-else-if="!data || !data.daily.length" description="还没有请求记录" />
+      <a-empty v-else-if="!data || !data.daily.length" :description="loadErr || '还没有请求记录'" />
       <div v-else ref="chartEl" style="height: 280px"></div>
     </a-card>
 
@@ -384,7 +384,7 @@
     <a-card title="模型 Top 10" :bordered="false">
       <template #extra><span class="text-xs text-slate-400">窗口内 Token 消耗</span></template>
       <a-spin v-if="loading && !data" size="small" />
-      <a-empty v-else-if="!data || !data.by_model.length" description="窗口内没有请求" />
+      <a-empty v-else-if="!data || !data.by_model.length" :description="loadErr || '窗口内没有请求'" />
       <div v-else ref="topChartEl" style="height: 300px"></div>
     </a-card>
 
@@ -393,7 +393,7 @@
       <a-col :xs="24" :md="12">
         <a-card title="按模型" :bordered="false">
           <a-spin v-if="loading && !data" size="small" />
-          <a-empty v-else-if="!data || !data.by_model.length" description="窗口内没有请求" />
+          <a-empty v-else-if="!data || !data.by_model.length" :description="loadErr || '窗口内没有请求'" />
           <a-table
             v-else
             size="small"
@@ -421,7 +421,7 @@
       <a-col :xs="24" :md="12">
         <a-card title="按密钥" :bordered="false">
           <a-spin v-if="loading && !data" size="small" />
-          <a-empty v-else-if="!data || !data.by_key.length" description="窗口内没有请求" />
+          <a-empty v-else-if="!data || !data.by_key.length" :description="loadErr || '窗口内没有请求'" />
           <a-table
             v-else
             size="small"
@@ -533,12 +533,12 @@
                 <span class="text-xs text-slate-400">按请求数计</span>
               </span>
               <span v-else-if="record.remain != null" class="font-medium num">
-                {{ record.remain.toLocaleString('zh-CN') }}
+                {{ fmtInt(record.remain) }}
               </span>
               <span v-else class="text-slate-400">—</span>
             </template>
             <template v-else-if="column.key === 'limit'">
-              <span v-if="record.limit" class="num">{{ record.limit.toLocaleString('zh-CN') }}</span>
+              <span v-if="record.limit" class="num">{{ fmtInt(record.limit) }}</span>
               <span v-else class="text-slate-400">—</span>
             </template>
             <template v-else-if="column.key === 'checkin'">
@@ -619,7 +619,7 @@
         <!-- 批次二十：命中预热缓存时必须标时间——缓存与实时混着看却不标，
              读的人无从判断数字新旧（keepalive 空闲时段与页面加载后台预热） -->
         <template v-if="data?.points_cache?.cached">
-          · 数字缓存于 <span class="num">{{ new Date(data.points_cache.cached_at ?? 0).toLocaleString('zh-CN', { hour12: false }) }}</span>（后台自动预热）
+          · 数字缓存于 <span class="num">{{ fmtTime(data.points_cache.cached_at ?? 0) }}</span>（后台自动预热）
         </template>
       </div>
       <a-spin v-if="loading && !data" size="small" />
@@ -677,7 +677,7 @@ import { CanvasRenderer } from 'echarts/renderers'
 import { SERIES, INK, TOOLTIP_BASE, axisStyle, countAxis, ensureChart, exactNum, barSeries } from '@/utils/chartTheme'
 import { quietError, clearQuietError } from '@/utils/quietToast'
 import { useAutoRefresh } from '@/stores/ui'
-import { fmtMs, compact, fmtQw } from '@/utils/format'
+import { fmtMs, compact, fmtQw, fmtInt, fmtTime, fmtTimeShort, fmtClock } from '@/utils/format'
 
 echarts.use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
 
@@ -799,6 +799,9 @@ interface AggSnapshot {
   totals?: AggTotals
 }
 const agg = ref<AggSnapshot | null>(null)
+// /usage/agg 失败时 agg 为 null，与「窗口内真的没有数据」同形——分开记账，
+// 空态文案不能把一次读取失败断言成「前缀复用良好」这种正面结论。
+const aggErr = ref('')
 
 /** 首字分位数的显示：无样本是「—」（不是 0ms） */
 function ttfbText(p?: TtfbPoint | number | null) {
@@ -916,9 +919,7 @@ const wbColumns = [
 // 额度刷新时刻（上游 active_wallet 的 valid_to = 月度额度刷新点）
 const fmtReset = (s: string) => {
   const d = new Date(s)
-  return Number.isFinite(d.getTime())
-    ? d.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
-    : s
+  return Number.isFinite(d.getTime()) ? fmtTimeShort(d.getTime()) : s
 }
 
 // 「未标注」= channel 字段上线前的历史记录。不并入任一通道——那会让
@@ -965,7 +966,7 @@ const twColumns = [
   { title: '今日签到', key: 'checkin', width: '20%' },
 ]
 
-const fmt = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+const fmt = (n: number) => fmtInt(n)
 
 const successRateText = computed(() => {
   const r = data.value?.cards.today.success_rate
@@ -1079,6 +1080,7 @@ async function load() {
     ])
     if (seq !== usageSeq) return // 旧条件的慢响应，作废
     data.value = usage.data
+    aggErr.value = aggRes ? '' : '聚合统计读取失败'
     agg.value = (aggRes as any)?.data || null
     if (isTw.value) {
       twRows.value = (credits as any)?.data?.rows || []
@@ -1088,7 +1090,7 @@ async function load() {
       wbRows.value = (credits as any)?.data?.rows || []
       wbLoaded.value = true
     }
-    lastRefresh.value = new Date().toLocaleTimeString('zh-CN')
+    lastRefresh.value = fmtClock(Date.now())
     loadErr.value = ''
     clearQuietError('usage-overview')
     await nextTick()

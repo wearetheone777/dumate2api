@@ -40,6 +40,7 @@
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'pick'">
             <a-checkbox
+              :aria-label="`选择 ${record.label || record.id}`"
               :checked="selected.has(record.id)"
               @change="(e: any) => togglePick(record.id, e.target.checked)"
             />
@@ -192,6 +193,7 @@ import { App } from 'ant-design-vue'
 const { message } = App.useApp()
 import PageHeader from '@/components/PageHeader.vue'
 import { backupApi, type BackupSectionRow, type BackupEnvelope, type BackupSectionResult } from '@/api/backup'
+import { fmtTime } from '@/utils/format'
 
 const loading = ref(false)
 const err = ref('')
@@ -216,7 +218,7 @@ const resultCols = [
 
 function timeText(v: number | string): string {
   const d = typeof v === 'number' ? new Date(v) : new Date(String(v))
-  return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString()
+  return Number.isNaN(d.getTime()) ? String(v) : fmtTime(d.getTime())
 }
 
 async function loadAll() {
