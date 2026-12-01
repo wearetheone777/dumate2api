@@ -33,7 +33,7 @@
     />
 
     <a-row :gutter="[16, 16]">
-      <a-col :span="8">
+      <a-col :xs="24" :sm="12" :md="8">
         <a-card :bordered="false" class="h-full">
           <a-statistic title="可用账号" :value="status?.accounts ?? '—'">
             <template #suffix><span class="text-sm text-slate-400">个</span></template>
@@ -43,7 +43,7 @@
           </div>
         </a-card>
       </a-col>
-      <a-col :span="8">
+      <a-col :xs="24" :sm="12" :md="8">
         <a-card :bordered="false" class="h-full">
           <a-statistic
             title="通道状态"
@@ -55,7 +55,7 @@
           </div>
         </a-card>
       </a-col>
-      <a-col :span="8">
+      <a-col :xs="24" :sm="12" :md="8">
         <a-card :bordered="false" class="h-full">
           <a-statistic
             title="最近到期"
@@ -79,8 +79,9 @@
       description="access token 到期后无法自动续期，该账号会失效。请到「账号管理」删除后重新登录（浏览器 OAuth / 客户端导入 / 手动粘贴 token）。"
     />
 
-    <a-card title="账号凭证" :bordered="false" class="mt-4">
-      <a-empty v-if="!rows.length" :description="`还没有${isIntl ? '国际' : '国内'}版账号`">
+    <a-card title="账号凭证" :bordered="false">
+      <a-alert v-if="loadErr" type="error" show-icon :message="`读取账号失败：${loadErr}`" />
+      <a-empty v-else-if="!loading && !rows.length" :description="`还没有${isIntl ? '国际' : '国内'}版账号`">
         <a-button type="primary" @click="goAccounts">去添加账号</a-button>
       </a-empty>
       <a-table
@@ -90,6 +91,7 @@
         :data-source="rows"
         :columns="columns"
         row-key="id"
+        :scroll="{ x: 900 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
@@ -130,7 +132,12 @@
             <span class="font-mono text-xs">…{{ record.refreshTail || '—' }}</span>
           </template>
           <template v-else-if="column.key === 'err'">
-            <span v-if="record.lastError" :class="errFresh(record) ? 'text-xs text-red-600' : 'text-xs text-slate-500'">
+            <!-- 与 TRAE/Qoder 同款：上游错误体是整段 JSON，不截断会把表格撑宽
+                 （实测 1024px 视口下整页被顶出 137px 横向滚动） -->
+            <span v-if="record.lastError"
+              class="err-clip"
+              :class="errFresh(record) ? 'text-xs text-red-600' : 'text-xs text-slate-500'"
+              :title="`${errTime(record.lastErrorAt)}${record.lastError}`">
               <span class="text-slate-500">{{ errTime(record.lastErrorAt) }}</span>{{ record.lastError }}
             </span>
             <span v-else class="text-slate-400">—</span>
@@ -160,6 +167,7 @@ import { fmtTime } from '@/utils/format'
 const dateText = fmtTime
 const router = useRouter()
 const status = ref<WorkBuddyStatus | null>(null)
+const loadErr = ref('')
 const loading = ref(false)
 const isIntl = computed(() => regionStore.current === 'intl')
 
@@ -225,7 +233,9 @@ async function load() {
     const r = regionStore.current as 'cn' | 'intl'
     const { data } = await workbuddyApi.status(r)
     status.value = data
+    loadErr.value = ''
   } catch (e: any) {
+    loadErr.value = e?.response?.data?.error || e?.message || '读取失败'
     status.value = {
       ready: false, error: e?.message || '读取失败', accounts: 0,
       mode: 'multi', modeNote: '', rows: [],
@@ -240,3 +250,16 @@ onMounted(() => { if (isWorkBuddy()) load() })
 watch(() => channelStore.current, () => { if (isWorkBuddy()) load() })
 watch(() => regionStore.current, () => { if (isWorkBuddy()) load() })
 </script>
+
+<style scoped>
+/* 与 TRAE/Qoder 的 err-clip 同款：错误串单行截断，全文走 title 悬浮看。
+   不截断的话整段 JSON 会把表格列撑到几百 px，整页跟着横向溢出。 */
+.err-clip {
+  display: block;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: help;
+}
+</style>

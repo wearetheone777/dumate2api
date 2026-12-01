@@ -6,7 +6,7 @@
       </template>
     </PageHeader>
 
-    <a-alert type="warning" show-icon class="mb-3">
+    <a-alert type="warning" show-icon>
       <template #message>只读进程内缓冲 + 每日归档</template>
       <template #description>
         内存环按行首特征分 chat / task / sys 三频道（[chat] 等显式标签直接命中；
@@ -19,8 +19,8 @@
 
     <a-card :bordered="false">
       <div class="flex flex-wrap items-center gap-2 mb-3">
-        <a-select v-model:value="channel" size="small" style="width: 130px" :options="channelOptions" />
-        <a-select v-model:value="level" size="small" style="width: 110px" :options="levelOptions" />
+        <LabSelect label="日志频道" v-model:value="channel" size="small" style="width: 130px" :options="channelOptions" />
+        <LabSelect label="日志级别" v-model:value="level" size="small" style="width: 110px" :options="levelOptions" />
         <a-input v-model:value="keyword" size="small" allow-clear placeholder="关键字" style="width: 200px" />
         <!-- 小尺寸 a-switch 不渲染 checked-children 文字（CLAUDE.md 纪律），
              跟随/暂停两个态外观一样，必须把状态写在外部标签上 -->
@@ -35,7 +35,7 @@
           共 {{ visibleRows.length }} 行<template v-if="channel === ''">（chat {{ byChannel.chat || 0 }} / task {{ byChannel.task || 0 }} / sys {{ byChannel.sys || 0 }}）</template>/ 每频道容量 {{ capacity }}
         </span>
         <span class="flex-1" />
-        <a-select v-model:value="exportDays" size="small" style="width: 110px" :options="exportDayOptions" />
+        <LabSelect label="导出天数" v-model:value="exportDays" size="small" style="width: 110px" :options="exportDayOptions" />
         <a-button size="small" @click="doExport">导出 ZIP</a-button>
       </div>
 
@@ -51,6 +51,7 @@
         }"
         row-key="seq"
         :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }"
+        :sticky="{ offsetHeader: 58 }"
         :scroll="{ y: 520 }"
       >
         <template #bodyCell="{ column, record }">

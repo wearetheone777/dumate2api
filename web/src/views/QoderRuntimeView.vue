@@ -7,7 +7,7 @@
       </template>
     </PageHeader>
 
-    <a-alert type="info" show-icon class="mb-3">
+    <a-alert type="info" show-icon>
       <template #message>全部参数热生效，改阈值不用重启网关</template>
       <template #description>
         <div>
@@ -24,7 +24,7 @@
     <a-alert v-if="err" type="warning" show-icon class="mb-3" :message="err" />
 
     <!-- ========= 自动签到 ========= -->
-    <a-card :bordered="false" title="自动签到（P0-1）" class="mb-4">
+    <a-card :bordered="false" title="自动签到（P0-1）">
       <template #extra>
         <a-space>
           <a-button size="small" class="ghost-btn" :loading="autoBusy" @click="runAuto">立即跑一轮</a-button>
@@ -42,21 +42,21 @@
             <div>启用每日自动签到</div>
             <div class="text-xs text-slate-400">打开时立即跑一轮（点开关就想看到结果）；关闭会取消排程并中断进行中一轮</div>
           </div>
-          <a-switch :checked="auto.enabled" :disabled="!isAdmin" @change="(v: boolean) => toggleAuto(v)" />
+          <a-switch aria-label="启用每日自动签到" :checked="auto.enabled" :disabled="!isAdmin" @change="(v: boolean) => toggleAuto(v)" />
         </div>
 
         <div class="grid gap-3" style="grid-template-columns: repeat(auto-fit, minmax(190px, 1fr))">
           <label class="field-line">
             <span class="text-xs text-slate-400">时点（时）</span>
-            <a-input-number v-model:value="auto.hour" :min="0" :max="23" :disabled="!isAdmin" style="width: 120px" />
+            <a-input-number aria-label="自动签到时点（时）" v-model:value="auto.hour" :min="0" :max="23" :disabled="!isAdmin" style="width: 120px" />
           </label>
           <label class="field-line">
             <span class="text-xs text-slate-400">时点（分）</span>
-            <a-input-number v-model:value="auto.minute" :min="0" :max="59" :disabled="!isAdmin" style="width: 120px" />
+            <a-input-number aria-label="自动签到时点（分）" v-model:value="auto.minute" :min="0" :max="59" :disabled="!isAdmin" style="width: 120px" />
           </label>
           <label class="field-line">
             <span class="text-xs text-slate-400">随机后延上限（分钟）</span>
-            <a-input-number v-model:value="auto.jitter_minutes" :min="0" :max="120" :disabled="!isAdmin" style="width: 120px" />
+            <a-input-number aria-label="随机后延上限（分钟）" v-model:value="auto.jitter_minutes" :min="0" :max="120" :disabled="!isAdmin" style="width: 120px" />
           </label>
         </div>
         <div class="text-xs text-slate-400">
@@ -69,7 +69,7 @@
             <div>把国际版账号也纳入</div>
             <div class="text-xs text-slate-400">campaigns 端点只在国内版有活动；打开后国际号会多打一次只读 GET（查空按「今日无可领」记，不重试）</div>
           </div>
-          <a-switch :checked="auto.include_intl" :disabled="!isAdmin" @change="(v: boolean) => toggleAuto(undefined, v)" />
+          <a-switch aria-label="把国际版账号也纳入" :checked="auto.include_intl" :disabled="!isAdmin" @change="(v: boolean) => toggleAuto(undefined, v)" />
         </div>
 
         <div v-if="isAdmin" class="flex items-center gap-2">
@@ -127,7 +127,7 @@
     </a-card>
 
     <!-- ========= 凭证健康（P2-1，只读本地状态，不打上游） ========= -->
-    <a-card :bordered="false" title="Qoder 凭证健康" class="mb-4">
+    <a-card :bordered="false" title="Qoder 凭证健康">
       <div class="text-xs text-slate-400 mb-3">
         只读展示 <code>/qoder/status</code> 的本地凭证信息：<b>null 显示「未知」，不显示 0</b>。
         续期状态由后台轮转探针写；没记录就标「未观测」，不猜成正常。
@@ -172,11 +172,11 @@
           </template>
         </template>
       </a-table>
-      <div v-if="!credentialRows.length" class="text-xs text-slate-400 mt-2">当前区域没有 Qoder 账号。</div>
+      <div v-if="!credentialRows.length && !err" class="text-xs text-slate-400 mt-2">当前区域没有 Qoder 账号。</div>
     </a-card>
 
     <!-- ========= 计时器 ========= -->
-    <a-card :bordered="false" title="超时与体积（P0-3）" class="mb-4">
+    <a-card :bordered="false" title="超时与体积（P0-3）">
       <div class="text-xs text-slate-400 mb-3">
         这三组计时器此前在模块加载时读一次 env 就定死，调阈值要重启网关。
         <b>0 = 关闭</b>该项计时器。读空闲必须大于首字节超时，否则两个计时器会抢跑。
@@ -187,6 +187,7 @@
             <div class="text-xs text-slate-400">{{ f.label }}</div>
             <div class="flex items-center gap-2 mt-1">
               <a-input-number
+                :aria-label="f.label"
                 v-model:value="(rt.timeouts as any)[f.key]"
                 :min="f.min" :max="f.max" :step="f.step"
                 :disabled="!isAdmin" style="width: 100%"
@@ -203,7 +204,7 @@
     </a-card>
 
     <!-- ========= 排队 ========= -->
-    <a-card :bordered="false" title="排队与限流" class="mb-4">
+    <a-card :bordered="false" title="排队与限流">
       <div class="space-y-3 max-w-3xl">
         <div class="flex items-center justify-between">
           <div>
@@ -213,7 +214,7 @@
               关掉回到纯快速轮询（拿到限流就 429 交还客户端）
             </div>
           </div>
-          <a-switch v-model:checked="rt.queue.pollEnabled" :disabled="!isAdmin" />
+          <a-switch aria-label="启用官方排队轮询协议" v-model:checked="rt.queue.pollEnabled" :disabled="!isAdmin" />
         </div>
         <a-row :gutter="[16, 12]">
           <a-col v-for="f in queueFields" :key="f.key" :xs="24" :sm="12" :md="8">
@@ -221,6 +222,7 @@
               <div class="text-xs text-slate-400">{{ f.label }}</div>
               <div class="flex items-center gap-2 mt-1">
                 <a-input-number
+                  :aria-label="f.label"
                   v-model:value="(rt.queue as any)[f.key]"
                   :min="f.min" :max="f.max" :step="f.step"
                   :disabled="!isAdmin" style="width: 100%"
@@ -235,13 +237,14 @@
     </a-card>
 
     <!-- ========= 冷却与额度 ========= -->
-    <a-card :bordered="false" title="冷却与 FEFO" class="mb-4">
+    <a-card :bordered="false" title="冷却与 FEFO">
       <a-row :gutter="[16, 12]">
         <a-col v-for="f in limitFields" :key="f.key" :xs="24" :sm="12" :md="8">
           <div class="cfg-cell">
             <div class="text-xs text-slate-400">{{ f.label }}</div>
             <div class="flex items-center gap-2 mt-1">
               <a-input-number
+                :aria-label="f.label"
                 v-model:value="(rt.limits as any)[f.key]"
                 :min="f.min" :max="f.max" :step="f.step"
                 :disabled="!isAdmin" style="width: 100%"
@@ -258,13 +261,14 @@
     </a-card>
 
     <!-- ========= 播报即收尾 ========= -->
-    <a-card :bordered="false" title="「播报即收尾」修复" class="mb-4">
+    <a-card :bordered="false" title="「播报即收尾」修复">
       <a-row :gutter="[16, 12]">
         <a-col v-for="f in repairFields" :key="f.key" :xs="24" :sm="12" :md="8">
           <div class="cfg-cell">
             <div class="text-xs text-slate-400">{{ f.label }}</div>
             <div class="flex items-center gap-2 mt-1">
               <a-input-number
+                :aria-label="f.label"
                 v-model:value="(rt.repair as any)[f.key]"
                 :min="f.min" :max="f.max" :step="f.step"
                 :disabled="!isAdmin" style="width: 100%"
@@ -278,7 +282,7 @@
     </a-card>
 
     <!-- ========= 并发与选号 ========= -->
-    <a-card :bordered="false" title="单号并发与选号策略（P1-6 / P1-7）" class="mb-4">
+    <a-card :bordered="false" title="单号并发与选号策略（P1-6 / P1-7）">
       <div class="text-xs text-slate-400 mb-3">
         <b>默认全关（0）</b>——调研建议 Qoder 默认并发 1，但那是「先埋点观察 10605 排队率
         再定阈值」的结论。升级时静默把吞吐砍四分之三不是该做的事，所以要不要收紧是显式决定。
@@ -289,7 +293,7 @@
           <div class="cfg-cell">
             <div class="text-xs text-slate-400">单号在途上限</div>
             <div class="flex items-center gap-2 mt-1">
-              <a-input-number v-model:value="rt.concurrency.inflightMax" :min="0" :max="64" :disabled="!isAdmin" style="width: 100%" />
+              <a-input-number aria-label="单号在途上限" v-model:value="rt.concurrency.inflightMax" :min="0" :max="64" :disabled="!isAdmin" style="width: 100%" />
               <span class="text-xs text-slate-400 shrink-0">个</span>
             </div>
             <div class="text-xs text-slate-400 mt-1">0 = 用池默认 4；1 = 单号串行（超出本地排队）</div>
@@ -299,7 +303,7 @@
           <div class="cfg-cell">
             <div class="text-xs text-slate-400">单号最小请求间隔</div>
             <div class="flex items-center gap-2 mt-1">
-              <a-input-number v-model:value="rt.concurrency.minIntervalMs" :min="0" :max="600000" :step="100" :disabled="!isAdmin" style="width: 100%" />
+              <a-input-number aria-label="单号最小请求间隔（毫秒）" v-model:value="rt.concurrency.minIntervalMs" :min="0" :max="600000" :step="100" :disabled="!isAdmin" style="width: 100%" />
               <span class="text-xs text-slate-400 shrink-0">ms</span>
             </div>
             <div class="text-xs text-slate-400 mt-1">0 = 关。约束发射节奏，不是请求时长</div>
@@ -308,7 +312,8 @@
         <a-col :xs="24" :sm="12" :md="8">
           <div class="cfg-cell">
             <div class="text-xs text-slate-400">选号策略</div>
-            <a-select
+            <LabSelect
+              label="选号策略"
               v-model:value="rt.concurrency.pickStrategy"
               :disabled="!isAdmin" style="width: 100%; margin-top: 4px"
               :options="strategyOptions"
@@ -329,6 +334,7 @@
             <div class="text-xs text-slate-400">积分保底</div>
             <div class="flex items-center gap-2 mt-1">
               <a-input-number
+                aria-label="积分保底（分）"
                 v-model:value="rt.concurrency.creditFloor"
                 :min="0" :max="1000000" :step="1" :disabled="!isAdmin"
                 style="width: 100%"
@@ -348,7 +354,7 @@
     </a-card>
 
     <!-- ========= 出站身份句守卫（P0-1） ========= -->
-    <a-card :bordered="false" title="出站身份句守卫（P0-1）" class="mb-4">
+    <a-card :bordered="false" title="出站身份句守卫（P0-1）">
       <div class="flex items-start justify-between gap-4">
         <div class="text-xs text-slate-400">
           <p class="mb-1">
@@ -362,12 +368,12 @@
             <b>默认关闭</b>，与 env <code>DUMATE_QODER_IDENTITY_GUARD=1</code> 等价。
           </p>
         </div>
-        <a-switch v-model:checked="rt.identityGuard.enabled" :disabled="!isAdmin" />
+        <a-switch aria-label="启用身份守卫" v-model:checked="rt.identityGuard.enabled" :disabled="!isAdmin" />
       </div>
     </a-card>
 
     <!-- ========= 模型锁池（P2-19） ========= -->
-    <a-card :bordered="false" title="模型锁池（P2-19）" class="mb-4">
+    <a-card :bordered="false" title="模型锁池（P2-19）">
       <template #extra>
         <a-space>
           <span class="text-xs text-slate-500">
@@ -444,6 +450,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { App } from 'ant-design-vue'
+import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { qoderApi } from '@/api/qoder'
 import type { QoderAccount, QoderAutoCheckin, QoderRuntime, QoderRuntimeConfig, QoderModelLocks } from '@/api/qoder'
@@ -552,14 +559,20 @@ function msText(ms: number) {
   const m = Math.ceil((ms % 3600000) / 60000)
   return `${h} 小时${m ? ` ${m} 分` : ''}`
 }
+// 区域串行守卫：切区域会立刻再发一轮请求，旧区域的慢响应晚到时不能覆盖新视图。
+// 与 WorkBuddyAccounts 的 seq 模式同构——两处请求都用同一个计数器。
+let regionSeq = 0
 async function loadLocks() {
+  const seq = ++regionSeq
   locksLoading.value = true
   try {
     const { data } = await qoderApi.modelLocks(regionParam() as 'cn' | 'intl' | undefined)
+    if (seq !== regionSeq) return
     modelLocks.value = data
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '读取模型锁池失败')
-  } finally { locksLoading.value = false }
+    if (seq !== regionSeq) return
+    err.value = e?.response?.data?.error || '读取模型锁池失败'
+  } finally { if (seq === regionSeq) locksLoading.value = false }
 }
 
 function fmtQ(v: number | null | undefined) {
@@ -640,10 +653,13 @@ async function loadAuto() {
 }
 
 async function loadCredentials() {
+  const seq = ++regionSeq
   try {
     const { data } = await qoderApi.status(regionParam() as 'cn' | 'intl' | undefined)
+    if (seq !== regionSeq) return
     credentialRows.value = data.rows || []
   } catch (e: any) {
+    if (seq !== regionSeq) return
     err.value = e?.response?.data?.error || '读取凭证健康状态失败'
   }
 }

@@ -24,19 +24,19 @@
       </template>
     </a-alert>
 
-    <a-row :gutter="12" class="mb-3">
+    <a-row :gutter="12">
       <!-- 生图（搭子，异步任务提交 + 轮询） -->
       <a-col :xs="24" :lg="12" class="mb-3">
         <a-card :bordered="false" title="生图 · 百度搭子" class="h-full">
           <div class="flex flex-col gap-2">
-            <a-textarea v-model:value="imageForm.prompt" :rows="3" placeholder="提示词，如：一只戴耳机看控制台的橘猫，扁平插画"
+            <a-textarea aria-label="生图提示词" v-model:value="imageForm.prompt" :rows="3" placeholder="提示词，如：一只戴耳机看控制台的橘猫，扁平插画"
               :disabled="imageBusy" />
             <div class="flex flex-wrap items-center gap-2">
-              <a-select v-model:value="imageForm.model" size="small" style="width: 170px"
+              <LabSelect label="生图模型" v-model:value="imageForm.model" size="small" style="width: 170px"
                 :options="imageModelOptions" :disabled="imageBusy" />
-              <a-select v-model:value="imageForm.size" size="small" style="width: 130px"
+              <LabSelect label="生图尺寸" v-model:value="imageForm.size" size="small" style="width: 130px"
                 :options="sizeOptions" :disabled="imageBusy" />
-              <a-input-number v-model:value="imageForm.n" size="small" :min="1" :max="4" style="width: 90px"
+              <a-input-number aria-label="生图数量" v-model:value="imageForm.n" size="small" :min="1" :max="4" style="width: 90px"
                 :disabled="imageBusy" />
               <a-button size="small" type="primary" :loading="imageBusy" :disabled="!imageForm.prompt.trim()"
                 @click="runImage">生成</a-button>
@@ -63,9 +63,9 @@
             <a-textarea v-model:value="ttsForm.text" :rows="3" placeholder="要转成语音的文本"
               :disabled="ttsBusy" />
             <div class="flex flex-wrap items-center gap-2">
-              <a-select v-model:value="ttsForm.voice" size="small" style="width: 150px"
+              <LabSelect label="音色" v-model:value="ttsForm.voice" size="small" style="width: 150px"
                 :options="voiceOptions" :disabled="ttsBusy" />
-              <a-select v-model:value="ttsForm.format" size="small" style="width: 100px"
+              <LabSelect label="音频格式" v-model:value="ttsForm.format" size="small" style="width: 100px"
                 :options="formatOptions" :disabled="ttsBusy" />
               <a-button size="small" type="primary" :loading="ttsBusy" :disabled="!ttsForm.text.trim()"
                 @click="runTts">合成</a-button>
@@ -78,7 +78,7 @@
       </a-col>
     </a-row>
 
-    <a-row :gutter="12" class="mb-3">
+    <a-row :gutter="12">
       <!-- 联网搜索（千问） -->
       <a-col :xs="24" :lg="12" class="mb-3">
         <a-card :bordered="false" title="联网搜索 · 千问办公" class="h-full">
@@ -105,7 +105,7 @@
             <div class="flex items-center gap-2">
               <a-input v-model:value="imgSearchForm.query" placeholder="图搜关键词" @press-enter="runImageSearch"
                 :disabled="imgSearchBusy" />
-              <a-input-number v-model:value="imgSearchForm.count" size="small" :min="1" :max="10" style="width: 90px"
+              <a-input-number aria-label="图搜结果数" v-model:value="imgSearchForm.count" size="small" :min="1" :max="10" style="width: 90px"
                 :disabled="imgSearchBusy" />
               <a-button size="small" type="primary" :loading="imgSearchBusy"
                 :disabled="!imgSearchForm.query.trim()" @click="runImageSearch">搜索</a-button>
@@ -129,13 +129,13 @@
     </a-row>
 
     <!-- 视频生成：分钟级任务，单独占一整行 -->
-    <a-card :bordered="false" class="mb-3">
+    <a-card :bordered="false">
       <template #title>视频生成 · 百度搭子（分钟级任务）</template>
       <div class="flex flex-col gap-2">
         <a-textarea v-model:value="videoForm.prompt" :rows="2" placeholder="视频描述，如：一台服务器机柜里长出一棵发光的树，赛博朋克风格"
           :disabled="videoBusy" />
         <div class="flex flex-wrap items-center gap-2">
-          <a-select v-model:value="videoForm.model" size="small" style="width: 170px"
+          <LabSelect label="视频模型" v-model:value="videoForm.model" size="small" style="width: 170px"
             :options="videoModelOptions" :disabled="videoBusy" />
           <a-button size="small" type="primary" :loading="videoBusy" :disabled="!videoForm.prompt.trim()"
             @click="runVideo">{{ videoBusy ? '生成中（分钟级）…' : '提交生成' }}</a-button>
@@ -154,16 +154,22 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { mediaApi } from '@/api/media'
 import type { MediaMeta, MediaSearchItem, MediaImageSearchItem } from '@/api/media'
+import { fmtMs } from '@/utils/format'
 
 const loadingMeta = ref(false)
 const metaError = ref('')
 const meta = ref<MediaMeta | null>(null)
 
 const imageForm = reactive({ prompt: '', model: '', size: '1024x1024', n: 1 })
+// 长任务（生图/TTS/视频）用同一个控制器：切走页面时一律 abort，
+// 否则分钟级视频任务结束还会写已卸载组件的 ref，并白占一条连接
+let taskCtl: AbortController | null = null
+onBeforeUnmount(() => { taskCtl?.abort(); taskCtl = null })
+
 const imageBusy = ref(false)
 const imageError = ref('')
 const imageUrls = ref<string[]>([])
@@ -221,11 +227,11 @@ const sizeOptions = [
   { value: '4K', label: '4K' },
 ]
 
-// 计时器：开始时记 t0，结束调 stop() 拿「x.x s」——不做成秒表组件，
-// 各任务卡的耗时展示一处小函数够用
+// 计时器：开始时记 t0，结束调 stop() 拿耗时——显示统一走 fmtMs
+// （≥1s 两位小数秒，否则毫秒），不做成秒表组件。
 function stopwatch() {
   const t0 = Date.now()
-  return () => `${((Date.now() - t0) / 1000).toFixed(1)}s`
+  return () => fmtMs(Date.now() - t0)
 }
 
 async function loadMeta() {
@@ -248,6 +254,8 @@ async function loadMeta() {
 }
 
 async function runImage() {
+  const ctl = new AbortController()
+  taskCtl = ctl
   imageBusy.value = true
   imageError.value = ''
   imageUrls.value = []
@@ -260,7 +268,7 @@ async function runImage() {
       model: imageForm.model || undefined,
       size: imageForm.size,
       n: imageForm.n,
-    })
+    }, ctl.signal)
     if (!r.ok) {
       imageError.value = r.error || '生成失败'
       return
@@ -276,6 +284,8 @@ async function runImage() {
 }
 
 async function runTts() {
+  const ctl = new AbortController()
+  taskCtl = ctl
   ttsBusy.value = true
   ttsError.value = ''
   ttsDataUri.value = ''
@@ -285,7 +295,7 @@ async function runTts() {
       text: ttsForm.text.trim(),
       voice: ttsForm.voice || undefined,
       format: ttsForm.format || undefined,
-    })
+    }, ctl.signal)
     if (!r.ok) {
       ttsError.value = r.error || '合成失败'
       return
@@ -300,6 +310,8 @@ async function runTts() {
 }
 
 async function runVideo() {
+  const ctl = new AbortController()
+  taskCtl = ctl
   videoBusy.value = true
   videoError.value = ''
   videoUrls.value = []
@@ -307,7 +319,7 @@ async function runVideo() {
   const stop = stopwatch()
   videoElapsed.value = '…'
   try {
-    const r = await mediaApi.video({ prompt: videoForm.prompt.trim(), model: videoForm.model || undefined })
+    const r = await mediaApi.video({ prompt: videoForm.prompt.trim(), model: videoForm.model || undefined }, ctl.signal)
     if (!r.ok) {
       videoError.value = r.error || '生成失败'
       return
@@ -366,7 +378,9 @@ async function runImageSearch() {
 }
 
 function errMsg(e: unknown): string {
-  const ax = e as { response?: { data?: { error?: string } }; message?: string }
+  const ax = e as { name?: string; response?: { data?: { error?: string } }; message?: string }
+  // 离开页面主动取消不算失败（axios 的取消错误名是 CanceledError）
+  if (ax?.name === 'AbortError' || ax?.name === 'CanceledError') return ''
   return ax?.response?.data?.error || ax?.message || '请求失败'
 }
 

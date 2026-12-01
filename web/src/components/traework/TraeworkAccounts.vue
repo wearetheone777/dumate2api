@@ -92,6 +92,7 @@
               <div class="min-w-0 flex items-start gap-2">
                 <!-- 批量选择（P2-14）：勾上后页头出现批量操作条 -->
                 <a-checkbox
+                  :aria-label="`选择账号 ${a.nickname || a.uid || a.id}`"
                   :checked="selectedIds.includes(a.id)"
                   class="mt-0.5 shrink-0"
                   @change="(e: any) => toggleSelect(a.id, e.target.checked)"
@@ -548,7 +549,9 @@ const dateText = fmtTime
 const errAt = (a: TraeworkAccount) => a.lastErrorAt ?? null
 const errFresh = (a: TraeworkAccount) => lastErrorFresh(a)
 
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   loadExpiring() // 独立数据源（临期快照），不阻塞账号列表
   try {
@@ -559,10 +562,11 @@ async function load() {
       })),
       traeworkApi.credits(r).catch(() => ({ data: { count: 0, rows: [] } })),
     ])
+    if (seq !== loadSeq) return
     status.value = s.data as TraeworkStatus
     credits.value = c.data
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

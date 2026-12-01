@@ -7,7 +7,7 @@
       </template>
     </PageHeader>
 
-    <a-alert type="info" show-icon class="mb-3">
+    <a-alert type="info" show-icon>
       <template #message>导出默认脱敏 · 预览零写盘 · 导入按策略合并</template>
       <template #description>
         <div>
@@ -25,7 +25,7 @@
     <a-alert v-if="err" type="warning" show-icon class="mb-3" :message="err" />
 
     <!-- ========= 分区表 ========= -->
-    <a-card :bordered="false" title="分区" class="mb-4">
+    <a-card :bordered="false" title="分区">
       <template #extra>
         <a-button size="small" class="ghost-btn" @click="toggleAll">{{ allSelected ? '全不选' : '全选' }}</a-button>
       </template>
@@ -40,6 +40,7 @@
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'pick'">
             <a-checkbox
+              :aria-label="`选择 ${record.label || record.id}`"
               :checked="selected.has(record.id)"
               @change="(e: any) => togglePick(record.id, e.target.checked)"
             />
@@ -64,7 +65,7 @@
     </a-card>
 
     <!-- ========= 导入 ========= -->
-    <a-card :bordered="false" title="导入（还原 / 迁移）" class="mb-4">
+    <a-card :bordered="false" title="导入（还原 / 迁移）">
       <div class="space-y-3" style="max-width: 760px">
         <label class="field-line">
           <span class="text-xs text-slate-400">备份文件（dumate2api-backup 信封 JSON）</span>
@@ -192,6 +193,7 @@ import { App } from 'ant-design-vue'
 const { message } = App.useApp()
 import PageHeader from '@/components/PageHeader.vue'
 import { backupApi, type BackupSectionRow, type BackupEnvelope, type BackupSectionResult } from '@/api/backup'
+import { fmtTime } from '@/utils/format'
 
 const loading = ref(false)
 const err = ref('')
@@ -216,7 +218,7 @@ const resultCols = [
 
 function timeText(v: number | string): string {
   const d = typeof v === 'number' ? new Date(v) : new Date(String(v))
-  return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString()
+  return Number.isNaN(d.getTime()) ? String(v) : fmtTime(d.getTime())
 }
 
 async function loadAll() {

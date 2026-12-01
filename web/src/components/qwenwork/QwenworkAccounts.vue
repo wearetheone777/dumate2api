@@ -40,7 +40,7 @@
       :message="err"
     />
 
-    <a-card :bordered="false" class="mt-4">
+    <a-card :bordered="false">
       <div class="flex items-center justify-between mb-3">
         <div>
           <span class="section-title">账号列表</span>
@@ -328,18 +328,22 @@ function tokenExpired(a: QwAccount) {
   return !!a.tokenExpiresAt && Date.now() >= a.tokenExpiresAt
 }
 
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   loadExpiring() // 独立数据源（临期快照），不阻塞账号列表；响应后角标与排序自动更新
   try {
     const { data } = await qwenworkApi.accounts()
+    if (seq !== loadSeq) return
     rows.value = data.accounts || []
     err.value = data.count ? '' : (data.error || '没有千问账号')
   } catch (e: any) {
+    if (seq !== loadSeq) return
     rows.value = []
     err.value = e?.response?.data?.error || e?.message || '读取千问账号失败'
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

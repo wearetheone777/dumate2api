@@ -3,8 +3,9 @@
     <PageHeader title="账号管理" :sub="subText">
       <template #actions>
         <!-- 分组筛选（M2.4）：选中组后一键签到只作用于该组，卡片列表同步收窄 -->
-        <a-select
+        <LabSelect
           v-if="groupOptions.length"
+          label="分组筛选"
           v-model:value="groupFilter"
           size="small"
           style="width: 132px"
@@ -14,7 +15,8 @@
         />
         <!-- 排序作用于**全量**再切页（P2-9）：先切页再排序会让每页各自成序，
              翻页时账号顺序乱跳。选项里的升/降序也按「全量口径」命名 -->
-        <a-select
+        <LabSelect
+          label="排序方式"
           v-model:value="sortMode"
           size="small"
           style="width: 128px"
@@ -118,7 +120,12 @@
                     v-if="a.group"
                     color="geekblue"
                     class="ml-1 cursor-pointer"
+                    role="button"
+                    tabindex="0"
+                    :title="`查看分组「${a.group}」`"
                     @click="openGroup(a)"
+                    @keydown.enter.prevent="openGroup(a)"
+                    @keydown.space.prevent="openGroup(a)"
                   >{{ a.group }}</a-tag>
                   <!-- 改名：后端 PATCH 支持 nickname，此前一直没有入口 -->
                   <a-button type="text" size="small" class="ml-1" style="padding: 0 4px" aria-label="改名" title="改名" @click="openRename(a)">
@@ -133,6 +140,7 @@
                 </div>
               </div>
               <a-switch
+                :aria-label="`启用账号 ${a.nickname || a.uid || a.id}`"
                 size="small"
                 :checked="a.enabled"
                 :disabled="readonly"
@@ -302,7 +310,8 @@
             :class="packSoon(p) ? 'text-orange-700' : ''">
             <span>
               {{ p.name }}
-              <a-tag v-if="packSoon(p)" color="orange" class="ml-1" size="small">还剩 {{ packDaysLeft(p) }} 天</a-tag>
+              <a-tag v-if="p.renewable" color="blue" class="ml-1" size="small">按月刷新</a-tag>
+              <a-tag v-if="packSoon(p)" color="orange" class="ml-1" size="small">{{ remainText(p.expireAt) }}</a-tag>
             </span>
             <span class="num">
               {{ fmtCredit(p.remainPrecise ?? p.remain) }}
@@ -376,7 +385,7 @@
          三块都是**运行期配置**：保存即生效，网关下一次判定/选号就按新值走。
          纪律：开关一律配外部文字标签（小尺寸 a-switch 不渲染 checked-children，
          两个外观相同的开关并排会看起来只有一个——CLAUDE.md 已记） -->
-    <a-card title="自动化与护栏" :bordered="false" class="mt-4">
+    <a-card title="自动化与护栏" :bordered="false">
       <template #extra>
         <span class="text-xs text-slate-400">保存即生效，无需重启</span>
       </template>
@@ -397,19 +406,19 @@
               <span class="text-xs" :class="autock.enabled ? 'text-green-700' : 'text-slate-400'">
                 {{ autock.enabled ? '已开启' : '已关闭' }}
               </span>
-              <a-switch size="small" :checked="autock.enabled" :loading="autockSaving"
+              <a-switch size="small" aria-label="启用每日自动签到" :checked="autock.enabled" :loading="autockSaving"
                 @change="(v: boolean) => saveAutock({ enabled: v })" />
             </label>
           </div>
           <div class="mt-2 flex items-center gap-2 flex-wrap text-xs">
             <span class="text-slate-500">每日</span>
-            <a-input-number size="small" :min="0" :max="23" :value="autock.hour" style="width: 68px"
+            <a-input-number size="small" aria-label="自动签到时点（时）" :min="0" :max="23" :value="autock.hour" style="width: 68px"
               :disabled="autockSaving" @change="(v: any) => v != null && saveAutock({ hour: Number(v) })" />
             <span class="text-slate-500">:</span>
-            <a-input-number size="small" :min="0" :max="59" :value="autock.minute" style="width: 68px"
+            <a-input-number size="small" aria-label="自动签到时点（分）" :min="0" :max="59" :value="autock.minute" style="width: 68px"
               :disabled="autockSaving" @change="(v: any) => v != null && saveAutock({ minute: Number(v) })" />
             <span class="text-slate-500">+ 随机后延</span>
-            <a-input-number size="small" :min="0" :max="120" :value="autock.jitter_minutes" style="width: 72px"
+            <a-input-number size="small" aria-label="随机后延（分钟）" :min="0" :max="120" :value="autock.jitter_minutes" style="width: 72px"
               :disabled="autockSaving" @change="(v: any) => v != null && saveAutock({ jitter_minutes: Number(v) })" />
             <span class="text-slate-500">分钟</span>
             <a-button size="small" :loading="autockRunning" @click="runAutock">立即跑一轮</a-button>
@@ -457,13 +466,13 @@
               <span class="text-xs" :class="guard.enabled ? 'text-green-700' : 'text-slate-400'">
                 {{ guard.enabled ? '已开启' : '已关闭' }}
               </span>
-              <a-switch size="small" :checked="guard.enabled" :loading="guardSaving"
+              <a-switch size="small" aria-label="启用选号护栏" :checked="guard.enabled" :loading="guardSaving"
                 @change="(v: boolean) => saveGuard({ enabled: v })" />
             </label>
           </div>
           <div class="mt-2 flex items-center gap-2 text-xs">
             <span class="text-slate-500">阈值</span>
-            <a-input-number size="small" :min="0.01" :step="0.5" :value="guard.threshold" style="width: 96px"
+            <a-input-number size="small" aria-label="选号阈值（积分）" :min="0.01" :step="0.5" :value="guard.threshold" style="width: 96px"
               :disabled="guardSaving" @change="(v: any) => v != null && saveGuard({ threshold: Number(v) })" />
             <span class="text-slate-500">积分（低于它即跳过）</span>
           </div>
@@ -474,7 +483,7 @@
                否则「改了没反应」会被当成 bug。 -->
           <div class="mt-2 flex items-center gap-2 text-xs">
             <span class="text-slate-500">保底线</span>
-            <a-input-number size="small" :min="0" :step="10" :value="guard.creditFloor ?? 0" style="width: 96px"
+            <a-input-number size="small" aria-label="池层保留积分下限" :min="0" :step="10" :value="guard.creditFloor ?? 0" style="width: 96px"
               :disabled="guardSaving" @change="(v: any) => v != null && saveGuard({ creditFloor: Number(v) })" />
             <span class="text-slate-500">积分（0 = 关闭）</span>
             <span
@@ -500,24 +509,24 @@
           <div class="mt-2 grid grid-cols-2 gap-2 text-xs">
             <label class="flex items-center gap-1">
               <span class="text-slate-500 w-20">触发账号数</span>
-              <a-input-number size="small" :min="1" :max="50" :value="restr.waveMin"
+              <a-input-number size="small" aria-label="触发账号数" :min="1" :max="50" :value="restr.waveMin"
                 :disabled="restrSaving" @change="(v: any) => v != null && saveRestr({ waveMin: Number(v) })" />
             </label>
             <label class="flex items-center gap-1">
               <span class="text-slate-500 w-20">判定窗口</span>
-              <a-input-number size="small" :min="0" :max="86400" :value="restr.waveWindowSec"
+              <a-input-number size="small" aria-label="判定窗口（秒）" :min="0" :max="86400" :value="restr.waveWindowSec"
                 :disabled="restrSaving" @change="(v: any) => v != null && saveRestr({ waveWindowSec: Number(v) })" />
               <span class="text-slate-400">秒</span>
             </label>
             <label class="flex items-center gap-1">
               <span class="text-slate-500 w-20">暂停时长</span>
-              <a-input-number size="small" :min="0" :max="86400" :value="restr.holdSeconds"
+              <a-input-number size="small" aria-label="暂停时长（秒）" :min="0" :max="86400" :value="restr.holdSeconds"
                 :disabled="restrSaving" @change="(v: any) => v != null && saveRestr({ holdSeconds: Number(v) })" />
               <span class="text-slate-400">秒</span>
             </label>
             <label class="flex items-center gap-1">
               <span class="text-slate-500 w-20">受限换号数</span>
-              <a-input-number size="small" :min="0" :max="20" :value="restr.restrictedRotateMax"
+              <a-input-number size="small" aria-label="受限换号数" :min="0" :max="20" :value="restr.restrictedRotateMax"
                 :disabled="restrSaving" @change="(v: any) => v != null && saveRestr({ restrictedRotateMax: Number(v) })" />
             </label>
           </div>
@@ -545,13 +554,13 @@
               <span class="text-xs" :class="bref.enabled ? 'text-green-700' : 'text-slate-400'">
                 {{ bref.enabled ? '已开启' : '已关闭' }}
               </span>
-              <a-switch size="small" :checked="bref.enabled" :loading="brefSaving"
+              <a-switch size="small" aria-label="启用余额巡检" :checked="bref.enabled" :loading="brefSaving"
                 @change="(v: boolean) => saveBref({ enabled: v })" />
             </label>
           </div>
           <div class="mt-2 flex items-center gap-2 flex-wrap text-xs">
             <span class="text-slate-500">每</span>
-            <a-input-number size="small" :min="0" :max="1440" :value="bref.minutes" style="width: 84px"
+            <a-input-number size="small" aria-label="余额巡检间隔（分钟）" :min="0" :max="1440" :value="bref.minutes" style="width: 84px"
               :disabled="brefSaving" @change="(v: any) => v != null && saveBref({ minutes: Number(v) })" />
             <span class="text-slate-500">分钟</span>
             <a-button size="small" :loading="brefRunning" @click="runBref">立即巡检一轮</a-button>
@@ -716,7 +725,7 @@
     </a-card>
 
     <!-- 签到结果 -->
-    <a-alert v-if="checkinMsg" :type="checkinMsgType" show-icon class="mt-4" message="签到结果">
+    <a-alert v-if="checkinMsg" :type="checkinMsgType" show-icon message="签到结果">
       <template #description>
         <ul class="pl-4 mb-0 text-xs">
           <li v-for="(l, i) in checkinDetail" :key="i">{{ l }}</li>
@@ -730,6 +739,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { App } from 'ant-design-vue'
 import { EditOutlined } from '@ant-design/icons-vue'
+import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import TrashButton from '@/components/TrashButton.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
@@ -747,7 +757,8 @@ import {
   DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS, clampPage, pageCount, pageSlice, sameSig, sortRows,
 } from '@/utils/paging'
 import type { RowSort } from '@/utils/paging'
-import { fmtTime } from '@/utils/format'
+import { fmtTime, fmtNum } from '@/utils/format'
+import { remainText } from '@/utils/remain'
 
 // 时间戳格式化统一走 utils/format（原 dateText 与它同口径，24 小时制）
 const dateText = fmtTime
@@ -849,8 +860,7 @@ function creditOf(id: number): WorkBuddyCreditRow | undefined {
 
 // 套餐余额两位小数千分位：上游余额是浮点（"1569.42"），累加会露
 // 1569.4200000000001 长尾——与下方 soonPackText 的口径一致
-const fmtCredit = (n: number | null | undefined) =>
-  n == null ? '—' : n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+const fmtCredit = (n: number | null | undefined) => fmtNum(n)
 
 function checkinColor(a: WorkBuddyAccount) {
   const c = creditOf(a.id)
@@ -872,11 +882,10 @@ function tokenExpired(a: WorkBuddyAccount) {
 
 // ---- 套餐包临期（与积分明细页同口径：7 天窗口，已用完的包不算）----
 const packSoon = (p: NonNullable<WorkBuddyCreditRow['packages']>[number]) => {
+  if (p.renewable) return false // 月度刷新池：到期是刷新点不是作废点（与仪表盘同判据）
   const now = Date.now()
   return !!(p.expireAt && p.expireAt > now && p.expireAt <= now + 7 * 86400000 && p.remain > 0)
 }
-const packDaysLeft = (p: NonNullable<WorkBuddyCreditRow['packages']>[number]) =>
-  p.expireAt ? Math.max(0, Math.ceil((p.expireAt - Date.now()) / 86400000)) : 0
 
 function soonPackText(a: WorkBuddyAccount): string {
   const c = creditOf(a.id)
@@ -886,7 +895,7 @@ function soonPackText(a: WorkBuddyAccount): string {
   const sum = soon.reduce((s, p) => s + (p.remainPrecise != null ? p.remainPrecise : p.remain), 0)
   // 精确余额是浮点（上游 "1569.42"），直接插值会渲染成 1569.4200000000001——
   // 截图里就是这么露出来的。留两位小数并按千分位分组。
-  const text = sum.toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
+  const text = fmtNum(sum)
   return `${soon.length} 个包 7 天内到期（${text}）`
 }
 

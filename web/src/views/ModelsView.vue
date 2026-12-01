@@ -158,8 +158,8 @@
               <div class="qw-pool-value num">
                 <!-- 浮点累加可能出 5392.629999999999（PointsView 同款问题）：
                      非整数时按 2 位小数 -->
-                {{ twTotals.remain == null ? '—' : (Number.isInteger(twTotals.remain) ? twTotals.remain.toLocaleString('zh-CN') : twTotals.remain.toFixed(2)) }}
-                <span v-if="twTotals.limit" class="qw-pool-cap">/ {{ twTotals.limit.toLocaleString('zh-CN') }}</span>
+                {{ fmtInt(twTotals.remain) }}
+                <span v-if="twTotals.limit" class="qw-pool-cap">/ {{ fmtInt(twTotals.limit) }}</span>
               </div>
               <div class="qw-pool-sub">
                 按账号独立计算，不共享
@@ -200,7 +200,7 @@
         </a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
       </template>
-      <a-empty v-if="!qwModels.length" :description="qwError || '未取到模型列表'" />
+      <a-empty v-if="!qwModels.length" :description="qwError || (loading ? '正在读取模型列表…' : '未取到模型列表')" />
       <template v-else>
         <!-- 顶部三张并排：账号、套餐、token 状态。
              不放主表里是因为这些是「通道」级别的元信息，不随模型变 -->
@@ -422,7 +422,7 @@
          与搭子的积分是两套账。放在模型页是因为「这个模型要花什么」
          和「还剩多少」是同一个问题的两面。 -->
     <a-card v-if="isQw" title="千问办公积分" :bordered="false">
-      <a-empty v-if="!qw?.ok" :description="qw?.error || '取不到千问积分'" />
+      <a-empty v-if="!qw?.ok" :description="qw?.error || (loading ? '正在读取千问积分…' : '取不到千问积分')" />
       <template v-else>
         <a-row :gutter="[16, 16]">
           <a-col v-for="w in qw.wallets" :key="w.id" :xs="24" :sm="12" :lg="6">
@@ -676,13 +676,13 @@
             <span v-else class="text-slate-400">—</span>
           </template>
           <template v-else-if="column.key === 'ctx'">
-            <span class="num">{{ record.contextWindow ? record.contextWindow.toLocaleString('zh-CN') : '—' }}</span>
+            <span class="num">{{ fmtInt(record.contextWindow) }}</span>
             <span v-if="record.contextWindowDefault" class="text-xs text-slate-400">
-              （默认 {{ record.contextWindowDefault.toLocaleString('zh-CN') }}）
+              （默认 {{ fmtInt(record.contextWindowDefault) }}）
             </span>
           </template>
           <template v-else-if="column.key === 'maxTokens'">
-            <span class="num">{{ record.maxTokens ? record.maxTokens.toLocaleString('zh-CN') : '—' }}</span>
+            <span class="num">{{ fmtInt(record.maxTokens) }}</span>
           </template>
           <template v-else-if="column.key === 'reasoning'">
             <span v-if="record.reasoning && record.reasoning.efforts.length" class="text-xs">
@@ -833,12 +833,13 @@
     <!-- 路由组（P1-7）：一个对外模型名 → 多条通道按可用性择优。
          为什么只读：组的写入是「改路由表」，写错的后果是请求静默走错通道（响应仍 200）。
          先让「此刻会走谁 / 跳过了谁 / 为什么」可见，编辑后面再做 -->
-    <a-card title="路由组" :bordered="false" class="mt-4">
+    <a-card title="路由组" :bordered="false">
       <template #extra>
         <span class="text-xs text-slate-400 mr-2">{{ rgFile }}</span>
         <a-button size="small" class="ghost-btn" :loading="rgLoading" @click="loadRouteGroups">刷新</a-button>
       </template>
-      <a-empty v-if="!rgGroups.length" description="未配置路由组（data/route-groups.json）" />
+      <a-alert v-if="rgError" type="error" show-icon :message="rgError" class="mb-2" />
+      <a-empty v-else-if="!rgLoading && !rgGroups.length" description="未配置路由组（data/route-groups.json）" />
       <div v-else class="space-y-3">
         <div v-for="g in rgGroups" :key="g.name">
           <div class="flex items-center gap-2">
@@ -866,7 +867,7 @@
     <!-- 搭子的积分：与 TRAE 的额度卡同构，回答「这些模型花的是哪份额度」。
          与千问的三池、TRAE 的 credits 是三套账，数字不能相加 -->
     <a-card title="搭子积分" :bordered="false">
-      <a-empty v-if="!dumatePoints" description="取不到搭子积分" />
+      <a-empty v-if="!dumatePoints" :description="loading ? '正在读取搭子积分…' : '取不到搭子积分'" />
       <template v-else>
         <!-- 数据来源与账号：网页凭证链路下这是**单个账号**的额度，与仪表盘
              「积分余额」卡（多账号合计）口径不同，必须说清否则会被当成合计 -->
@@ -957,7 +958,11 @@
             <a-input v-model:value="record.name" size="small" placeholder="客户端模型名" />
           </template>
           <template v-else-if="column.key === 'target'">
-            <a-select
+            <!-- 每行一个同名选择器，靠行内容区分：屏幕阅读器要能听出
+                 是哪个客户端模型名映射到哪个上游目标（AntD Select 不透传
+                 aria-label 到内部 input，故用 label 包裹） -->
+            <LabSelect
+              :label="`上游目标 · ${record.name || '未命名'}`"
               v-model:value="record.target"
               size="small"
               style="width: 100%"
@@ -1010,7 +1015,7 @@
       </a-col>
     </a-row>
 
-    <a-card title="云端网关模型（本地回落链路）" :bordered="false" class="mt-4">
+    <a-card title="云端网关模型（本地回落链路）" :bordered="false">
       <div class="text-xs text-slate-500 mb-3">
         本地链路（9080/9082）挂掉回落到云端网关时用的模型名空间。2026-11-06 真机实测定案：
         云端只认下面 6 个路由名（社区对外别名与本地后端真名一律 404）。
@@ -1061,7 +1066,7 @@
     <!-- 上游 max_tokens 上限自学习观测：上游模型表不带 maxOutputTokens，
          撞 400 时网关学习 N 并落盘（7 天 TTL），之后自动 clamp。这张卡让
          「网关帮我兜了什么」第一次可见。 -->
-    <a-card title="上游 max_tokens 上限（自学习）" :bordered="false" class="mt-4">
+    <a-card title="上游 max_tokens 上限（自学习）" :bordered="false">
       <template #extra>
         <a-button size="small" :loading="capsLoading" @click="loadCaps">刷新</a-button>
       </template>
@@ -1078,7 +1083,7 @@
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'cap'">
-            <span class="num">{{ record.cap == null ? '—' : record.cap.toLocaleString() }}</span>
+            <span class="num">{{ fmtInt(record.cap) }}</span>
           </template>
           <template v-else-if="column.key === 'source'">
             <a-tag v-if="record.source === 'learned'" color="purple">已学习</a-tag>
@@ -1137,6 +1142,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { App } from 'ant-design-vue'
 
@@ -1156,7 +1162,7 @@ import type { PointsData } from '@/api/points'
 import { modelInfoApi, type ModelInfoRow } from '@/api/modelinfo'
 import ModelInfoTable from '@/components/ModelInfoTable.vue'
 import { isAdmin } from '@/stores/auth'
-import { fmtTimeShort } from '@/utils/format'
+import { fmtTimeShort, fmtQw, fmtInt } from '@/utils/format'
 
 // viewer 只读：计费自检 / 输出上限探测 / 测免费模型都是 POST 且真实消耗积分，
 // 映射编辑整个是运维配置——对 viewer 一律不给入口（服务端本就 403）
@@ -1174,16 +1180,25 @@ const rgGroups = ref<Array<any>>([])
 const rgDropped = ref<Array<{ name: string; why: string }>>([])
 const rgFile = ref('route-groups.json')
 const rgLoading = ref(false)
+const rgError = ref('')
 async function loadRouteGroups() {
   rgLoading.value = true
+  rgError.value = ''
   try {
     const { data } = await client.get('/route-groups')
     rgGroups.value = data.groups || []
     rgDropped.value = data.dropped || []
     rgFile.value = data.file || 'route-groups.json'
   } catch (e: any) {
-    // 403 / 404 都按「没有这个能力」处理，不弹错——组是可选能力
-    rgGroups.value = []
+    const status = e?.response?.status
+    // 403 / 404 才按「没有这个能力」处理，其他失败必须如实报出来：
+    // 500 / 网络错时把 groups 清成空数组，界面会说「未配置路由组」——
+    // 这是把故障断言成一个配置结论。
+    if (status === 403 || status === 404) {
+      rgGroups.value = []
+    } else {
+      rgError.value = e?.response?.data?.error || e?.message || '读取路由组失败'
+    }
   } finally { rgLoading.value = false }
 }
 // 当前通道。千问与 TRAE 的模型表都由上游下发（只读），搭子的别名映射是
@@ -1740,11 +1755,11 @@ async function loadCaps() {
 }
 
 const columns = [
-  { title: '客户端模型名', key: 'name', width: '28%' },
-  { title: '映射到', key: 'target', width: '24%' },
-  { title: '类型', key: 'native', width: '16%' },
-  { title: '探测结果', key: 'probe', width: '16%' },
-  { title: '操作', key: 'action', width: '10%' },
+  { title: '客户端模型名', key: 'name', width: '29%' },
+  { title: '映射到', key: 'target', width: '26%' },
+  { title: '类型', key: 'native', width: '17%' },
+  { title: '探测结果', key: 'probe', width: '17%' },
+  { title: '操作', key: 'action', width: '11%' },
 ]
 const gatewayColumns = [
   { title: '模型 ID', key: 'id', dataIndex: 'id' },
@@ -1758,13 +1773,11 @@ const targetOptions = computed(() =>
 )
 
 // 千问积分保留 4 位：实测单次消耗 0.0025，按 2 位显示会变成 0
-const fmtQw = (n: number | null | undefined) =>
-  n == null ? '—' : Number(n).toLocaleString('zh-CN', { maximumFractionDigits: 4 })
 /** 额度刷新时刻（上游 active_wallet 的 valid_to）。空值显示 —，不编日期 */
 const fmtReset = (iso?: string | null) => {
   const t = Date.parse(iso || '')
   return Number.isFinite(t)
-    ? new Date(t).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+    ? fmtTimeShort(t)
     : '—'
 }
 
@@ -1864,6 +1877,9 @@ async function loadTwModels(force = false) {
 }
 
 async function load() {
+  // 与 loadTw/loadQd/loadWb 共用序号：快速切通道时，旧通道的搭子/千问
+  // 响应不能再写进新通道的表里（原来这两个分支漏了判废）
+  const seq = ++modelsSeq
   loading.value = true
   try {
     // TRAE 通道：模型表、额度、近 7 天使用——与千问同构但接口不同
@@ -1895,6 +1911,7 @@ async function load() {
           .catch(() => ({ data: { rows: [] } })),
         modelInfoApi.list({ channel: 'qwenwork' }).catch(() => ({ data: { rows: [] } })),
       ])
+      if (seq !== modelsSeq) return
       qwModels.value = models.data.models || []
       qwError.value = models.data.error || ''
       qw.value = credits.data as QwCredits
@@ -1914,6 +1931,7 @@ async function load() {
       client.get('/points/points').catch(() => ({ data: null })),
       client.get('/usage/overview?days=1&channel=dumate').catch(() => ({ data: null })),
     ])
+    if (seq !== modelsSeq) return
     const data = mapRes.data
     dumateInfoRows.value = info.data.rows || []
     dumateSys.value = sys.data
@@ -1934,7 +1952,7 @@ async function load() {
       upstream_native: e.upstream_native,
     }))
   } finally {
-    loading.value = false
+    if (seq === modelsSeq) loading.value = false
   }
 }
 
@@ -2107,7 +2125,7 @@ watch(() => regionStore.current, async () => {
 /* 逐模型能力覆盖层（A1） */
 .qw-override-row {
   padding: 8px 10px;
-  border: 1px solid var(--lab-border, #1e293b);
+  border: 1px solid var(--lab-border);
   border-radius: 6px;
   margin-bottom: 6px;
 }
@@ -2126,6 +2144,6 @@ watch(() => regionStore.current, async () => {
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: var(--lab-text-muted, #94a3b8);
+  color: var(--lab-text-mute);
 }
 </style>

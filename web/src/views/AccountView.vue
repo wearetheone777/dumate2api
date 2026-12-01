@@ -41,7 +41,7 @@
         </template>
       </a-alert>
 
-      <div class="mt-3 flex gap-2">
+      <div class="flex gap-2">
         <a-button type="primary" size="small" @click="qwImportOpen = true">导入登录态</a-button>
         <a-popconfirm title="对第一个账号换指纹？不换号、不换 token。" @confirm="rotateQwFingerprint(qwAccounts[0]?.id)">
           <a-button size="small" :disabled="!qwAccounts.length">换指纹（首个账号）</a-button>
@@ -74,7 +74,7 @@
       />
 
       <template v-if="qw?.ok">
-        <a-row :gutter="[16, 16]" class="mt-4">
+        <a-row :gutter="[16, 16]">
           <a-col :span="8" :xs="24" :sm="8">
             <a-card :bordered="false" class="h-full">
               <a-statistic title="登录账号" :value="qw.account?.name || '—'" />
@@ -108,7 +108,7 @@
           </a-col>
         </a-row>
 
-        <a-row :gutter="[16, 16]" class="mt-4">
+        <a-row :gutter="[16, 16]">
           <a-col :span="12" :xs="24" :sm="12">
             <a-card title="账号信息" :bordered="false" class="h-full">
               <a-descriptions :column="1" size="small" bordered>
@@ -191,7 +191,7 @@
           </a-col>
         </a-row>
 
-        <a-card v-if="qw.account?.entitlements" title="套餐额度" :bordered="false" class="mt-4">
+        <a-card v-if="qw.account?.entitlements" title="套餐额度" :bordered="false">
           <div class="text-xs text-slate-500 mb-3">
             千问办公按「页面数 / 月请求数 / 流量」限额，与积分是两套计量
           </div>
@@ -207,7 +207,7 @@
                 <div class="qw-pool-label">月请求数</div>
                 <div class="qw-pool-value num">
                   {{ qw.account.entitlements.monthRequests != null
-                    ? qw.account.entitlements.monthRequests.toLocaleString('zh-CN') : '—' }}
+                    ? fmtInt(qw.account.entitlements.monthRequests) : '—' }}
                 </div>
               </div>
             </a-col>
@@ -272,7 +272,7 @@
         </a-col>
       </a-row>
 
-      <a-row :gutter="[16, 16]" class="mt-4">
+      <a-row :gutter="[16, 16]">
         <a-col :span="12" :xs="24" :sm="12">
           <a-card title="登录态" :bordered="false">
             <a-empty v-if="!data?.login.ok" :description="data?.login.reason || '读取失败'" />
@@ -351,7 +351,7 @@
         </a-col>
       </a-row>
 
-      <a-card title="安装完整性" :bordered="false" class="mt-4">
+      <a-card title="安装完整性" :bordered="false">
         <a-table
           size="small"
           :pagination="false"
@@ -383,7 +383,7 @@
         </div>
       </a-card>
 
-      <a-card title="上游" :bordered="false" class="mt-4">
+      <a-card title="上游" :bordered="false">
         <a-descriptions :column="2" size="small" bordered>
           <a-descriptions-item label="发现端口">
             {{ data?.upstream.port ?? '未发现' }}
@@ -413,7 +413,7 @@ import WorkBuddyLoginState from '@/components/workbuddy/WorkBuddyLoginState.vue'
 import { qwenworkApi } from '@/api/qwenwork'
 import type { QwLogin } from '@/api/qwenwork'
 import type { AccountData } from '@/api/account'
-import { fmtTime } from '@/utils/format'
+import { fmtTime, fmtInt } from '@/utils/format'
 
 // 时间戳格式化统一走 utils/format（24 小时制；原 dateText 是 12 小时制，统一口径）
 const dateText = fmtTime
@@ -500,24 +500,29 @@ const tokenStateColor = computed(() => {
   return 'var(--lab-ok)'
 })
 
+let loadSeq = 0
 async function load() {
+  // 切通道时旧请求晚到会覆盖新通道的登录态（千问/搭子结构不同，串了就是假数据）
+  const seq = ++loadSeq
   // TRAE 的数据由子组件自己拉（它是自持凭证，字段与千问不同），
   // 这里只负责千问与搭子两条
   if (isTw.value) return
   if (isQw.value) {
     try {
       const { data: d } = await qwenworkApi.login()
-      qw.value = d
+      if (seq === loadSeq) qw.value = d
     } catch (e: any) {
-      qw.value = { ok: false, error: e?.message || '读取失败' } as QwLogin
+      if (seq === loadSeq) qw.value = { ok: false, error: e?.message || '读取失败' } as QwLogin
     }
     return
   }
   try {
     const { data: d } = await client.get('/account')
+    if (seq !== loadSeq) return
     data.value = d
     accErr.value = ''
   } catch (e: any) {
+    if (seq !== loadSeq) return
     // 千问分支有 catch，搭子分支原来裸奔：失败 = unhandled rejection +
     // 整页渲染成「未知 / 未登录」的假空态
     accErr.value = e?.response?.data?.error || e?.message || '读取登录态失败'

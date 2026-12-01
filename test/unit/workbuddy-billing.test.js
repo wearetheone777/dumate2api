@@ -117,6 +117,51 @@ test('parsePackages：真机夹具——整数 floor + 精确余额 + 到期时�
   assert.equal(r.packages[0].size, 9);
 });
 
+// 2026-11-30 真机：月度刷新池 vs 到期作废包。奖励包两个维度逐字相等；
+// 体验版池子不动（CapacityRemain==CapacitySize）、只有周期维度在降。
+const RENEWABLE_PACKAGE = {
+  PackageName: 'CodeBuddy个人体验版',
+  CycleStartTime: '2026-11-01 00:00:00',
+  CycleEndTime: '2026-11-30 23:59:59',
+  CapacityRemain: 500,
+  CapacityUsed: 0,
+  CapacitySize: 500,
+  CycleCapacityRemain: 292,
+  CycleCapacitySize: 500,
+  CycleCapacityUsed: 208,
+  CycleCapacityRemainPrecise: '292.45000037',
+  ExpiredTime: '',
+  Status: 0,
+};
+
+test('parsePackages：月度刷新池标记 renewable（到期是刷新点不是作废点）', () => {
+  const r = billing.parsePackages([RENEWABLE_PACKAGE]);
+  assert.equal(r.packages[0].renewable, true);
+  // 余额口径不变：仍取周期剩余（本月可用额度是真实可花的）
+  assert.equal(r.packages[0].remain, 292);
+  assert.equal(r.packages[0].remainPrecise, 292.45000037);
+  assert.equal(r.packages[0].expireAt, billing.parseBeijingTime('2026-11-30 23:59:59'));
+});
+
+test('parsePackages：奖励包两维度相等 → 非 renewable（到期即作废）', () => {
+  const r = billing.parsePackages([REAL_PACKAGE]);
+  assert.equal(r.packages[0].renewable, false);
+});
+
+test('parsePackages：旧形状缺一个维度时不猜——保持非 renewable 原语义', () => {
+  // 只有 CapacityRemain（旧 API 形状）：无从比较，按原语义当到期作废包
+  const r = billing.parsePackages([{ PackageName: '旧包', CapacityRemain: 12, CapacitySize: 20 }]);
+  assert.equal(r.packages[0].renewable, false);
+  // 只有 Cycle 三件套：同理
+  const r2 = billing.parsePackages([{ PackageName: '周期包', CycleCapacityRemain: 3, CycleCapacitySize: 5 }]);
+  assert.equal(r2.packages[0].renewable, false);
+});
+
+test('parsePackages：全 0 的包两维度都算「无数据」，不误标 renewable', () => {
+  const r = billing.parsePackages([{ PackageName: '空包', CapacityRemain: 0, CapacitySize: 0, CycleCapacityRemain: 0, CycleCapacitySize: 0 }]);
+  assert.equal(r.packages[0].renewable, false);
+});
+
 test('parsePackages：旧形状（无 Cycle/Precise 字段）如实降级，不编数', () => {
   const r = billing.parsePackages([{ PackageName: '旧包', CapacityRemain: 12, CapacitySize: 20 }]);
   assert.equal(r.total, 12);

@@ -453,7 +453,7 @@ const fmtCtx = (n) => {
  * **自己拉而不是读快照**：快照由网关进程写入，管理端进程看不到。
  * 取不到时回落静态表（rate 给 null，如实标「无此数据」，不估算）。
  */
-async function qoderRows({ region = '' } = {}) {
+async function qoderRows({ region = '', now = Date.now() } = {}) {
   const constants = require('./qoder/constants');
   const budget = require('./budget');
   // 区域视图（2026-11-03 页面区分）：指定区域时**跳过快照直接拉**——
@@ -487,7 +487,7 @@ async function qoderRows({ region = '' } = {}) {
   // 引用，就地 push 会污染缓存让下次快照式读取变长。
   if (fromUpstream && list) {
     const have = new Set(list.map((m) => m.key));
-    const extra = require('./qoder/catalog').supplementRows().filter((s) => !have.has(s.key));
+    const extra = require('./qoder/catalog').supplementRows({ now }).filter((s) => !have.has(s.key));
     if (extra.length) list = list.concat(extra);
   }
   const items = fromUpstream && list

@@ -10,6 +10,7 @@ import { ref, computed, h } from 'vue'
 import { App } from 'ant-design-vue'
 import { CHANNELS } from '@/stores/channel'
 import { ccswitchApi, type CcPreview, type CcApplyResult, type CcOpenResult } from '@/api/ccswitch'
+import { fmtInt } from '@/utils/format'
 
 // 走 App.useApp() 取上下文实例：静态 import 的 message/Modal 拿不到 ConfigProvider
 // 的 token 与主题，浮层会退回默认亮色样式（与整站深色/浅色控制台不一致）
@@ -41,9 +42,9 @@ const configText = computed(() => {
 const srcLabel = (s: string) =>
   s === 'upstream' ? '上游' : s === 'measured' ? '实测' : s === 'config' ? '配置' : '—'
 
-/** 千分位——256000 这种数字不加分隔符会读成 2560 或 2560000 */
-const fmt = (n: number | null | undefined) =>
-  n == null ? '—' : n.toLocaleString('zh-CN')
+/** 千分位——256000 这种数字不加分隔符会读成 2560 或 2560000。
+    统一走 fmtInt（口径与全站一致），空值出 '—' */
+const fmt = fmtInt
 
 async function load() {
   loading.value = true
@@ -324,6 +325,7 @@ defineExpose({ openDialog })
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'pick'">
                 <a-checkbox
+                  :aria-label="`选择 ${record.name || record.prefixed || record.id}`"
                   :checked="picked.length ? picked.includes(record.id) : record.picked"
                   @change="(e: any) => toggle(record.id, e.target.checked)"
                 />

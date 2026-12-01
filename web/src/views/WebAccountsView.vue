@@ -44,7 +44,7 @@
           <a-tag v-if="readonly" color="default">viewer 只读</a-tag>
           <!-- load() 只在挂载/切通道/操作后触发：列表本身没有手动刷新入口，
                别处改了状态（如另一台设备登录）这里看不到。补一个与任务卡同款 -->
-          <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷 新</a-button>
+          <a-button size="small" class="ghost-btn" :loading="loading" @click="refresh">刷 新</a-button>
           <a-button v-if="!readonly" :loading="checkingAll" :disabled="!enabledCount" @click="checkinAll">
             一键签到
           </a-button>
@@ -71,6 +71,7 @@
                 </div>
               </div>
               <a-switch
+                :aria-label="`启用 ${a.name}`"
                 size="small"
                 :checked="a.enabled"
                 :disabled="readonly"
@@ -140,7 +141,7 @@
          放在操作台上会让「同一件事」在三个页面各有一个视图。
          跑完的即时反馈由上面的 lastRun 提示条给，历史去积分明细查。 -->
 
-    <a-card title="任务与抽奖" :bordered="false" class="mt-4">
+    <a-card title="任务与抽奖" :bordered="false">
       <div class="flex items-center justify-between mb-3">
         <span class="text-xs text-slate-500">
           可自动完成：发提示词给模型（QUERY_INPUT）、体验技能（USE_SKILL）。
@@ -179,7 +180,7 @@
           </div>
           <div class="text-xs text-slate-500 mt-1">
             <template v-if="sched?.enabled && sched.next_run_at">
-              下次检查 {{ new Date(sched.next_run_at).toLocaleString('zh-CN') }} ·
+              下次检查 {{ fmtTime(sched.next_run_at) }} ·
               间隔 {{ sched.minutes }} 分钟（±{{ (sched.jitter_ratio * 100) }}% 抖动）
             </template>
             <template v-else>
@@ -188,7 +189,8 @@
           </div>
         </div>
         <a-space>
-          <a-select
+          <LabSelect
+            label="签到时刻（分）"
             v-model:value="schedMinutes"
             size="small"
             style="width: 110px"
@@ -196,6 +198,7 @@
             :disabled="readonly"
           />
           <a-switch
+            aria-label="启用自动签到排程"
             :checked="sched?.enabled"
             :loading="schedSaving"
             :disabled="readonly"
@@ -255,7 +258,7 @@
       </a-table>
     </a-card>
 
-    <a-card title="模型网关" :bordered="false" class="mt-4">
+    <a-card title="模型网关" :bordered="false">
       <a-alert
         :type="pool?.gateway_online ? 'success' : 'warning'"
         show-icon
@@ -568,6 +571,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import TrashButton from '@/components/TrashButton.vue'
 import ExpiringTag from '@/components/ExpiringTag.vue'
@@ -584,6 +588,7 @@ import SessionBrowser from '@/components/SessionBrowser.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import type { WebAccount, AccountStatus, PoolData, PoolAccount } from '@/api/webaccounts'
 import { isAdmin } from '@/stores/auth'
+import { fmtNum, fmtTime } from '@/utils/format'
 
 // message 走 App.useApp() 的实例（App.vue 已包 <a-app>），静态 import 拿不到上下文
 const { message } = App.useApp()
@@ -711,7 +716,7 @@ const monthDays = computed(() => {
   return out
 })
 
-const fmt = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+const fmt = (n: number) => fmtNum(n)
 
 function checkinText(r: string) {
   return r === 'claimed' ? '已签到' : r === 'already' ? '今日已签' : r === 'failed' ? '签到失败' : '未签到'
@@ -720,27 +725,40 @@ function checkinColor(r: string) {
   return r === 'claimed' || r === 'already' ? 'green' : r === 'failed' ? 'red' : 'default'
 }
 
+// 自动刷新挂的 load() 走 quietError 去重；手动点刷新必须先清键，否则连续失败
+// 时静默（去重吞掉全部提示），用户点了没反馈。与 UsageView 的 refresh 同构。
+function refresh() {
+  clearQuietError('web-accounts')
+  clearQuietError('web-accounts-pool')
+  return load()
+}
+
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loadExpiring() // 独立数据源（临期快照），不阻塞账号列表
   loading.value = true
   try {
     const { data } = await client.get('/web-accounts')
+    if (seq !== loadSeq) return
     accounts.value = data.accounts
     loginUrl.value = data.login_url
     clearQuietError('web-accounts')
     loadError.value = ''
   } catch (e: any) {
+    if (seq !== loadSeq) return
     loadError.value = e?.response?.data?.error || '读取账号列表失败——点「刷新」重试'
     quietError(message.error, 'web-accounts', loadError.value)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
+  if (seq !== loadSeq) return
   // 池状态单独取：它依赖网关进程，网关没起时其余信息仍要能显示
   try {
     const { data: p } = await client.get('/web-accounts/pool')
-    pool.value = p
+    if (seq === loadSeq) pool.value = p
   } catch (e) { /* 忽略 */ }
-  await loadTasks()
+  if (seq === loadSeq) await loadTasks()
 }
 
 async function loadTasks() {

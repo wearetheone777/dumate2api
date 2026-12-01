@@ -73,6 +73,7 @@
             <template v-if="column.key === 'pick'">
               <a-checkbox
                 v-if="record.deletable"
+                :aria-label="`选择 ${record.name}`"
                 :checked="selected.includes(record.name)"
                 @change="(e: any) => togglePick(record.name, e.target.checked)"
               />

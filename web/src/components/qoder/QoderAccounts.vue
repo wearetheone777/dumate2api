@@ -31,7 +31,7 @@
 
     <a-alert v-if="err" type="warning" show-icon class="mt-4" :message="err" />
 
-    <a-card :bordered="false" class="mt-4">
+    <a-card :bordered="false">
       <div class="flex items-center justify-between mb-3">
         <div>
           <span class="section-title">账号列表</span>
@@ -77,7 +77,7 @@
                   <span v-else>—</span>
                   <span v-if="a.tokenRefresh?.error" class="ml-1">{{ a.tokenRefresh.error }}</span>
                   <span v-else-if="a.expiresAt" class="ml-1">
-                    到期 {{ new Date(a.expiresAt).toLocaleString('zh-CN') }}
+                    到期 {{ fmtTime(a.expiresAt) }}
                   </span>
                 </div>
                 <!-- 脱敏手机号：认号用（多个账号昵称可能相近）。
@@ -314,7 +314,7 @@ import { qoderApi } from '@/api/qoder'
 import type { QoderAccount, QoderCreditRow, QoderGrant } from '@/api/qoder'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
 import { remainText, remainColor } from '@/utils/remain'
-import { fmtTimeShort, fmtQw } from '@/utils/format'
+import { fmtTimeShort, fmtQw, fmtNum, fmtTime } from '@/utils/format'
 
 // message 走 App.useApp() 的实例，App.vue 已包 <a-app>（静态 import 会拿不到上下文主题）
 const { message } = App.useApp()
@@ -350,7 +350,7 @@ function expiringOf(id: number): { urgent: boolean; dateText: string; daysLeft: 
   const d = new Date(c.expiringNearest)
   const p = (n: number) => String(n).padStart(2, '0')
   const daysLeft = Math.max(1, Math.ceil((c.expiringNearest - Date.now()) / 86400000))
-  const amt = Number(c.expiringAmount).toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+  const amt = fmtNum(Number(c.expiringAmount))
   return {
     urgent: daysLeft <= 3,
     dateText: `${p(d.getMonth() + 1)}-${p(d.getDate())}`,
@@ -515,7 +515,9 @@ async function cancelLogin() {
 }
 
 // ---- 账号操作 ----
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   try {
     // 区域视图（2026-11-03）：账号列表/额度/批次都按当前区域出——
@@ -528,6 +530,7 @@ async function load() {
       qoderApi.grants(365, r).catch(() => ({ data: { rows: [] as QoderGrant[] } })),
       qoderApi.proEligibility().catch(() => ({ data: { rows: [], note: '' } })),
     ])
+    if (seq !== loadSeq) return
     rows.value = s.data.rows || []
     credits.value = (c.data.rows || []) as QoderCreditRow[]
     grants.value = (g.data.rows || []) as QoderGrant[]
@@ -538,13 +541,14 @@ async function load() {
     proEligibility.value = next
     err.value = s.data.error || ''
   } catch (e: any) {
+    if (seq !== loadSeq) return
     rows.value = []
     credits.value = []
     grants.value = []
     proEligibility.value = {}
     err.value = e?.response?.data?.error || e?.message || '读取 Qoder 账号失败'
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

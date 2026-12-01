@@ -7,7 +7,11 @@
       </template>
     </PageHeader>
 
-    <a-alert type="info" show-icon class="mb-3">
+    <a-alert v-if="loadErr" type="error" show-icon closable @close="loadErr = ''"
+      :message="`读取运行配置失败：${loadErr}`"
+      description="页面当前显示的是内置默认值，不是已保存的配置。排查后点右上角「刷新」重试。" />
+
+    <a-alert type="info" show-icon>
       <template #message>全部开关默认关闭</template>
       <template #description>
         配置落 <code>{{ file || 'data/traework-runtime.json' }}</code>，网关按 mtime 热读，无需重启。
@@ -16,7 +20,7 @@
       </template>
     </a-alert>
 
-    <a-card :bordered="false" title="账号健康（侧栏角标同源）" class="mb-4">
+    <a-card :bordered="false" title="账号健康（侧栏角标同源）">
       <a-row :gutter="[12, 12]">
         <a-col v-for="c in healthCards" :key="c.label" :xs="12" :sm="8" :md="6">
           <div class="health-cell">
@@ -28,26 +32,26 @@
       <div class="text-xs text-slate-400 mt-2">额度未知单独计一列：查不到不等于 0，也不计入「耗尽」。</div>
     </a-card>
 
-    <a-card :bordered="false" title="自动降级" class="mb-4">
+    <a-card :bordered="false" title="自动降级">
       <div class="space-y-3 max-w-3xl">
         <div class="flex items-center justify-between">
           <div><div>启用备用模型 / 区域</div><div class="text-xs text-slate-400">第一尝试吐出任何内容后不再降级</div></div>
-          <a-switch v-model:checked="form.degrade.enabled" :disabled="!isAdmin" />
+          <a-switch aria-label="启用自动降级" v-model:checked="form.degrade.enabled" :disabled="!isAdmin" />
         </div>
         <div class="grid gap-2" style="grid-template-columns: 1fr 180px">
           <a-input v-model:value="form.degrade.fallbackModel" :disabled="!isAdmin" addon-before="备用模型" placeholder="如 deepseek-v4.1-flash（裸名）" />
-          <a-select v-model:value="form.degrade.fallbackRegion" :disabled="!isAdmin" :options="regionOptions" />
+          <LabSelect label="降级目标区域" v-model:value="form.degrade.fallbackRegion" :disabled="!isAdmin" :options="regionOptions" />
         </div>
         <div class="flex flex-wrap gap-4">
           <a-checkbox v-model:checked="form.degrade.onQuota" :disabled="!isAdmin">额度耗尽时降级</a-checkbox>
           <a-checkbox v-model:checked="form.degrade.onUpgrade" :disabled="!isAdmin">订阅升级时降级</a-checkbox>
           <span class="text-xs text-slate-400">额度预警线</span>
-          <a-input-number v-model:value="warnBelow" :min="0" :disabled="!isAdmin" style="width: 130px" />
+          <a-input-number aria-label="降级告警阈值（积分）" v-model:value="warnBelow" :min="0" :disabled="!isAdmin" style="width: 130px" />
         </div>
       </div>
     </a-card>
 
-    <a-card :bordered="false" title="1M Max 模式" class="mb-4">
+    <a-card :bordered="false" title="1M Max 模式">
       <template #extra>
         <a-space>
           <a-button size="small" :loading="detecting" @click="detect">检测支持的模型</a-button>
@@ -58,28 +62,28 @@
       </template>
       <div class="flex items-center justify-between mb-2">
         <div><div>全局开启</div><div class="text-xs text-slate-400">descriptor 显式声明 max_mode 才生效；不改环境变量、不重启</div></div>
-        <a-switch v-model:checked="form.maxMode.enabled" :disabled="!isAdmin" />
+        <a-switch aria-label="启用 1M Max 模式" v-model:checked="form.maxMode.enabled" :disabled="!isAdmin" />
       </div>
-      <a-select v-model:value="form.maxMode.models" mode="tags" :disabled="!isAdmin" style="width: 100%" placeholder="模型白名单，留空 = 全部" :token-separators="[',', ' ']" />
+      <LabSelect label="Max 档模型白名单" v-model:value="form.maxMode.models" mode="tags" :disabled="!isAdmin" style="width: 100%" placeholder="模型白名单，留空 = 全部" :token-separators="[',', ' ']" />
       <div v-if="maxProbe" class="text-xs mt-2" :class="maxProbe.ok ? 'text-slate-400' : 'text-orange-500'">
         {{ maxProbe.ok ? `上游表 ${maxProbe.total} 个，声明 max_mode ${maxProbe.models.length} 个` : (maxProbe.error || '模型表不可用') }}
         <span v-if="maxProbe.ok && maxProbe.models.length">：{{ maxProbe.models.map((m: any) => m.id).join('、') }}</span>
       </div>
     </a-card>
 
-    <a-card :bordered="false" title="选号与护栏" class="mb-4">
+    <a-card :bordered="false" title="选号与护栏">
       <div class="space-y-3 max-w-3xl">
         <div class="flex items-center justify-between">
           <div><div>积分优先轮询</div><div class="text-xs text-slate-400">默认轮转 + FEFO；切到 credits-desc 后按已落盘余额降序，未知值沉底</div></div>
-          <a-select v-model:value="form.pickStrategy" :disabled="!isAdmin" style="width: 180px" :options="strategyOptions" />
+          <LabSelect label="选号策略" v-model:value="form.pickStrategy" :disabled="!isAdmin" style="width: 180px" :options="strategyOptions" />
         </div>
         <div class="flex items-center justify-between">
           <div><div>保留积分护栏</div><div class="text-xs text-slate-400">余额低于阈值的账号不接新请求；余额未知不跳过</div></div>
-          <a-switch v-model:checked="form.accountGuard.enabled" :disabled="!isAdmin" />
+          <a-switch aria-label="启用账号护栏" v-model:checked="form.accountGuard.enabled" :disabled="!isAdmin" />
         </div>
         <div class="flex items-center gap-2">
           <span class="text-xs text-slate-400">保留积分阈值</span>
-          <a-input-number v-model:value="reserveCredits" :min="0" :disabled="!isAdmin" style="width: 140px" />
+          <a-input-number aria-label="预留积分" v-model:value="reserveCredits" :min="0" :disabled="!isAdmin" style="width: 140px" />
         </div>
 
         <a-divider style="margin: 10px 0" />
@@ -90,15 +94,15 @@
         <div class="grid gap-2" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr))">
           <label class="field-line">
             <span class="text-xs text-slate-400">每账号每日 token</span>
-            <a-input-number v-model:value="dailyTokens" :min="0" :step="100000" :disabled="!isAdmin" style="width: 150px" />
+            <a-input-number aria-label="每日 Token 上限" v-model:value="dailyTokens" :min="0" :step="100000" :disabled="!isAdmin" style="width: 150px" />
           </label>
           <label class="field-line">
             <span class="text-xs text-slate-400">每账号每日积分</span>
-            <a-input-number v-model:value="dailyCredits" :min="0" :step="100" :disabled="!isAdmin" style="width: 150px" />
+            <a-input-number aria-label="每日积分上限" v-model:value="dailyCredits" :min="0" :step="100" :disabled="!isAdmin" style="width: 150px" />
           </label>
           <label class="field-line">
             <span class="text-xs text-slate-400">每账号每模型每日 token</span>
-            <a-input-number v-model:value="modelTokens" :min="0" :step="100000" :disabled="!isAdmin" style="width: 150px" />
+            <a-input-number aria-label="单模型 Token 上限" v-model:value="modelTokens" :min="0" :step="100000" :disabled="!isAdmin" style="width: 150px" />
           </label>
         </div>
 
@@ -135,7 +139,7 @@
       </div>
     </a-card>
 
-    <a-card :bordered="false" title="默认思考档（客户端没给档位时才套）" class="mb-4">
+    <a-card :bordered="false" title="默认思考档（客户端没给档位时才套）">
       <div class="text-xs text-slate-400 mb-3">
         模式写法：精确模型名（<code>glm-5.2</code>）／前缀通配（<code>gemini*</code>）／兜底 <code>*</code>；
         优先级 精确 &gt; 最长前缀 &gt; <code>*</code>。<br />
@@ -146,7 +150,7 @@
       <div v-if="reasoningRows.length" class="space-y-2 max-w-3xl">
         <div v-for="(row, i) in reasoningRows" :key="i" class="flex items-center gap-2">
           <a-input v-model:value="row.pattern" :disabled="!isAdmin" placeholder="模型名或模式，如 glm-5.2 / gemini*" />
-          <a-select v-model:value="row.tier" :disabled="!isAdmin" :options="tierOptions" style="width: 150px" />
+          <LabSelect label="思考档" v-model:value="row.tier" :disabled="!isAdmin" :options="tierOptions" style="width: 150px" />
           <a-button size="small" danger :disabled="!isAdmin" @click="removeReasoningRow(i)">删除</a-button>
         </div>
       </div>
@@ -161,7 +165,7 @@
       />
     </a-card>
 
-    <a-card :bordered="false" title="跨区容灾（默认关）" class="mb-4">
+    <a-card :bordered="false" title="跨区容灾（默认关）">
       <div class="flex items-center justify-between max-w-3xl">
         <div>
           <div>本区一个可用账号都没有时，改派对方区</div>
@@ -172,7 +176,8 @@
         </div>
         <a-space>
           <a-switch v-model:checked="form.crossRegionFailover.enabled" :disabled="!isAdmin" />
-          <a-select
+          <LabSelect
+            label="容灾目标区域"
             v-model:value="form.crossRegionFailover.to"
             :disabled="!isAdmin || !form.crossRegionFailover.enabled"
             :options="[{ label: '自动（对方区）', value: '' }, { label: '国内 cn', value: 'cn' }, { label: '国际 intl', value: 'intl' }]"
@@ -198,15 +203,20 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { App } from 'ant-design-vue'
+import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { traeRuntimeApi } from '@/api/traeruntime'
 import type { TraeRuntimeConfig } from '@/api/traeruntime'
 import { isAdmin } from '@/stores/auth'
-import { regionParam } from '@/stores/region'
+import { regionParam, regionStore } from '@/stores/region'
+import { fmtNum } from '@/utils/format'
 
 const { message } = App.useApp()
+// 读取失败用持久横幅表达而不是 toast：页面停在默认配置值上，
+// 光靠一闪即逝的 toast 用户分不清「配置正常」和「读取失败」
+const loadErr = ref('')
 const loading = ref(false)
 const saving = ref(false)
 const detecting = ref(false)
@@ -217,8 +227,7 @@ const maxProbe = ref<any>(null)
 const usage = ref<any>(null)
 const usageLoading = ref(false)
 // TRAE credits 是 0.17 级小数，裸插值会露浮点长尾；token/请求数过千分位
-const fmtCredit = (n: number | null | undefined) =>
-  n == null ? '—' : n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+const fmtCredit = (n: number | null | undefined) => fmtNum(n)
 
 const usageColumns = [
   { title: '账号', key: 'name', dataIndex: 'name' },
@@ -298,9 +307,10 @@ async function load() {
     const { data } = await traeRuntimeApi.get()
     file.value = data.file
     accounts.value = data.accounts || {}
+    loadErr.value = ''
     copyForm(data.config)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '读取运行配置失败')
+    loadErr.value = e?.response?.data?.error || '读取运行配置失败'
   } finally {
     loading.value = false
   }
@@ -381,6 +391,10 @@ async function applyMax() {
     applying.value = false
   }
 }
+
+// 探测结果是按区域的：切区域后必须清掉，否则会把上一区的模型表
+// 显示成当前区的结果（探测本身是显式动作，不在这里自动重跑）
+watch(() => regionStore.current, () => { maxProbe.value = null })
 
 onMounted(load)
 </script>

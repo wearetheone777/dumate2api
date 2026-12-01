@@ -21,7 +21,7 @@
       <!-- 行可点击：全局视野的下一步动作就是「去那条通道看明细」——
            点击 = 顶栏切通道 + 打开积分明细（积分明细五条通道都有） -->
       <div v-for="r in rows" :key="r.id" class="cb-row" role="button" tabindex="0"
-        @click="goChannel(r)" @keydown.enter="goChannel(r)">
+        @click="goChannel(r)" @keydown.enter.prevent="goChannel(r)" @keydown.space.prevent="goChannel(r)">
         <div class="cb-cell">
           <div class="cb-name">{{ r.label }}</div>
           <div class="text-xs text-slate-500">
@@ -77,6 +77,7 @@ import { useRouter } from 'vue-router'
 import { RightOutlined } from '@ant-design/icons-vue'
 import { channelBalanceApi, type ChannelBalanceRow } from '@/api/channelbalance'
 import { channelStore } from '@/stores/channel'
+import { fmtNum, fmtClock } from '@/utils/format'
 
 const router = useRouter()
 const rows = ref<ChannelBalanceRow[]>([])
@@ -93,13 +94,9 @@ function goChannel(r: ChannelBalanceRow) {
   router.push('/points')
 }
 
-const atText = computed(() =>
-  at.value ? new Date(at.value).toLocaleTimeString('zh-CN') : '—',
-)
+const atText = computed(() => (at.value ? fmtClock(at.value) : '—'))
 
-function fmt(n: number): string {
-  return Number(n).toLocaleString('zh-CN', { maximumFractionDigits: 2 })
-}
+const fmt = (n: number): string => fmtNum(n)
 
 /** 失败明细拼成 tooltip（不隐藏失败账号——「有几个挂了」是这张卡的核心信息） */
 function errorDetail(r: ChannelBalanceRow): string {

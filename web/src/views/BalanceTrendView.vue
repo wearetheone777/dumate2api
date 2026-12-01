@@ -19,7 +19,7 @@
       description="读取余额流水失败；可点右上角「刷新」重试。"
     />
 
-    <a-alert type="info" show-icon class="mb-3">
+    <a-alert type="info" show-icon>
       <template #message>怎么看这张图</template>
       <template #description>
         数据来自签到 / 保活 / 手动刷新时真实查到的余额（变动即留痕，无变动不记）。
@@ -30,24 +30,24 @@
       </template>
     </a-alert>
 
-    <a-card :bordered="false" class="mb-3">
+    <a-card :bordered="false">
       <div class="flex flex-wrap items-center gap-2">
-        <a-select v-model:value="windowHours" size="small" style="width: 130px" :options="windowOptions" />
-        <a-select v-model:value="selected" size="small" mode="multiple" allow-clear
+        <LabSelect label="观察窗口" v-model:value="windowHours" size="small" style="width: 130px" :options="windowOptions" />
+        <LabSelect label="账号筛选" v-model:value="selected" size="small" mode="multiple" allow-clear
           placeholder="全部账号" :max-tag-count="3" style="min-width: 260px" :options="accountOptions" />
         <!-- 临期快捷筛选：命中才显示（无临期时常驻一个点不出的按钮是噪音）。
              与手动多选叠加生效，四个视图（曲线/速率/变动表/账号数）一致 -->
         <a-tag v-if="expiringHit" :color="onlyExpiring ? 'orange' : 'default'" class="cursor-pointer select-none"
           :title="`只看 ${EXPIRING_DAYS} 天内到期的账号（来自临期快照${expiringFresh ? '' : '；快照已陈旧，账号集合可能过时'}）`"
           role="button" tabindex="0"
-          @click="onlyExpiring = !onlyExpiring" @keydown.enter.prevent="onlyExpiring = !onlyExpiring">
+          @click="onlyExpiring = !onlyExpiring" @keydown.enter.prevent="onlyExpiring = !onlyExpiring" @keydown.space.prevent="onlyExpiring = !onlyExpiring">
           临期 ≤{{ EXPIRING_DAYS }} 天 · {{ expiringHit }} 账号
         </a-tag>
         <span class="text-xs text-slate-400">{{ rangeHint }}</span>
       </div>
     </a-card>
 
-    <a-card :bordered="false" class="mb-3">
+    <a-card :bordered="false">
       <template #title>余额曲线</template>
       <a-spin v-if="loading && !loaded" size="small" />
       <a-empty v-else-if="loadErr" description="读取失败，见上方横幅" />
@@ -60,28 +60,28 @@
       <div v-show="hasData" ref="chartEl" style="height: 420px" />
     </a-card>
 
-    <a-row :gutter="12" class="mb-3">
+    <a-row :gutter="12">
       <!-- 无观测显示 ——— 不显示 0.00：0 会被读成「有观测且没动」，
            而这里是「窗口内一条观测都没有」（null ≠ 0 的同一纪律） -->
-      <a-col :span="6">
+      <a-col :xs="12" :sm="12" :md="6">
         <a-card :bordered="false" size="small">
           <a-statistic v-if="rateStat.samples" title="窗口消耗（下界）" :value="rateStat.consumed" :precision="smartPrecision(rateStat.consumed)" />
           <a-statistic v-else title="窗口消耗（下界）" :value="0" :formatter="() => '—'" />
         </a-card>
       </a-col>
-      <a-col :span="6">
+      <a-col :xs="12" :sm="12" :md="6">
         <a-card :bordered="false" size="small">
           <a-statistic v-if="rateStat.samples" title="窗口获取" :value="rateStat.gained" :precision="smartPrecision(rateStat.gained)" />
           <a-statistic v-else title="窗口获取" :value="0" :formatter="() => '—'" />
         </a-card>
       </a-col>
-      <a-col :span="6">
+      <a-col :xs="12" :sm="12" :md="6">
         <a-card :bordered="false" size="small">
           <a-statistic v-if="rateStat.samples" title="净变动" :value="rateStat.net" :precision="smartPrecision(rateStat.net)" />
           <a-statistic v-else title="净变动" :value="0" :formatter="() => '—'" />
         </a-card>
       </a-col>
-      <a-col :span="6">
+      <a-col :xs="12" :sm="12" :md="6">
         <a-card :bordered="false" size="small">
           <a-statistic v-if="rateStat.samples" title="每小时消耗（下界）" :value="rateStat.perHour" :precision="smartPrecision(rateStat.perHour)" />
           <a-statistic v-else title="每小时消耗（下界）" :value="0" :formatter="() => '—'" />
@@ -127,11 +127,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { App } from 'ant-design-vue'
+import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { balanceApi } from '@/api/points'
 import type { BalanceEvent } from '@/api/points'
 import client from '@/api/client'
-import { SERIES, INK, TOOLTIP_BASE, axisStyle, compactNum, exactNum } from '@/utils/chartTheme'
+import { SERIES, INK, TOOLTIP_BASE, axisStyle, compactNum, exactNum, ensureChart } from '@/utils/chartTheme'
 import { useAutoRefresh } from '@/stores/ui'
 import { smartPrecision } from '@/utils/statPrecision'
 import { quietError, clearQuietError } from '@/utils/quietToast'
@@ -424,10 +425,13 @@ let chartInst: echarts.ECharts | null = null
 
 function renderChart() {
   if (!chartEl.value) return
-  if (!chartInst) chartInst = echarts.init(chartEl.value)
+  // 统一走 ensureChart：将来容器一旦改成 v-if 重建，裸 init 的实例会指向已销毁
+  // 的 DOM（切通道后 canvas 永久空白），判据是 inst.getDom() !== el。
+  const fresh = !chartInst || chartInst.getDom() !== chartEl.value
+  chartInst = ensureChart(chartInst, chartEl.value)
   // 容器尺寸对不上就先 resize：首次渲染可能在 v-show 翻转前后发生，
   // init 拿到的尺寸/DPR 与当前不一致时会整幅画不出来（实测踩中）
-  else if (chartInst.getWidth() !== chartEl.value.clientWidth) chartInst.resize()
+  if (!fresh && chartInst.getWidth() !== chartEl.value.clientWidth) chartInst.resize()
   if (!hasData.value) { chartInst.clear(); return }
 
   const now = Date.now()

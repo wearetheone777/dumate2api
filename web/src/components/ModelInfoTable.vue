@@ -53,7 +53,7 @@
         </a-button>
         <!-- 排序：只要有倍率数据就给下拉。早先写死「TRAE / Qoder 才有」，
              结果搭子拿到 22 个实测倍率后反而没法排序（2026-11-15 用户反馈） -->
-        <a-select v-if="hasRate" v-model:value="sort" size="small" style="width: 130px" :options="sortOptions" />
+        <LabSelect v-if="hasRate" label="模型排序方式" v-model:value="sort" size="small" style="width: 130px" :options="sortOptions" />
       </a-space>
     </div>
 
@@ -272,6 +272,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import client from '@/api/client'
 import { compactNum } from '@/utils/chartTheme'
 import type { ModelFieldSource, ModelInfoRow } from '@/api/modelinfo'
+import { relTime } from '@/utils/lastError'
+import LabSelect from '@/components/LabSelect.vue'
 
 const props = defineProps<{
   /** 要看哪条通道。缺省跟随当前通道 */
@@ -294,11 +296,10 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'clear-cache'): void }>()
 
 /** 缓存年龄说人话：「12 分钟前」比时间戳有用 */
+// ageMs 是「距现在多少毫秒」，relTime 要的是时间戳——换算后再交给共享口径，
+// 免得这里一份、lastError.ts 一份，跨天/长时间文案各说各话。
 function ageText(ms: number) {
-  const m = Math.max(0, Math.round((ms || 0) / 60000))
-  if (m < 1) return '刚刚'
-  if (m < 60) return `${m} 分钟前`
-  return `${Math.round(m / 60)} 小时前`
+  return relTime(Date.now() - Math.max(0, ms || 0)) || '刚刚'
 }
 
 const rows = ref<ModelInfoRow[]>([])

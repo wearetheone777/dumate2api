@@ -14,26 +14,28 @@
       <template #actions>
         <!-- 通道跟随顶栏的全局切换，不另设选择器 -->
         <a-tag :color="isDirect ? 'cyan' : 'blue'" class="mr-1">{{ chLabel }}</a-tag>
-        <a-select
+        <LabSelect
           v-if="tab === 'gateway'"
+          label="状态筛选"
           v-model:value="filterStatus"
           size="small"
           style="width: 100px"
           :options="statusOptions"
         />
-        <a-select
+        <LabSelect
           v-else
+          label="账号筛选"
           v-model:value="filterAccount"
           size="small"
           style="width: 130px"
           :options="accountFilterOptions"
         />
-        <a-select v-model:value="days" size="small" style="width: 110px" :options="dayOptions" />
+        <LabSelect label="时间范围" v-model:value="days" size="small" style="width: 110px" :options="dayOptions" />
         <a-button
           size="small"
           class="ghost-btn"
           :loading="tab === 'gateway' ? loading : pointsLoading"
-          @click="load"
+          @click="refresh"
         >
           刷新
         </a-button>
@@ -210,8 +212,12 @@
           :key="a.id"
           class="cursor-pointer select-none"
           :color="a.ok ? (filterAccount === a.id ? 'geekblue' : 'blue') : 'red'"
+          :role="a.ok ? 'button' : undefined"
+          :tabindex="a.ok ? 0 : undefined"
           :title="a.ok ? (filterAccount === a.id ? '点击取消过滤' : '点击只看该账号') : undefined"
           @click="a.ok && togglePointsAccount(a.id)"
+          @keydown.enter.prevent="a.ok && togglePointsAccount(a.id)"
+          @keydown.space.prevent="a.ok && togglePointsAccount(a.id)"
         >
           {{ a.name }}
           <template v-if="a.ok">：{{ fmtNum(a.consumed_points ?? 0) }} 积分 / {{ a.total_count ?? 0 }} 笔</template>
@@ -524,7 +530,10 @@ import { regionParam, regionStore } from '@/stores/region'
 import type { ReqLogRow, ReqLogsData, PointsRecord, PointsRecordsData } from '@/api/reqlogs'
 import { useAutoRefresh } from '@/stores/ui'
 import { App } from 'ant-design-vue'
+import { useTabQuery } from '@/utils/useTabQuery'
+import LabSelect from '@/components/LabSelect.vue'
 import { quietError, clearQuietError } from '@/utils/quietToast'
+import { fmtInt } from '@/utils/format'
 import { fmtTime, fmtMs, fmtQw } from '@/utils/format'
 
 const { message } = App.useApp()
@@ -539,7 +548,9 @@ const filterStatus = ref('all')
 const page = ref(1)
 const pageSize = 50
 
-const tab = ref<'gateway' | 'points'>('gateway')
+// 内层 tab 也进 URL（参数 sub）：原来只是本地 ref，刷新回到「网关请求」、
+// 无法深链。键名与外层的 tab 不同，两个 tab 组才不会互相覆盖。
+const tab = useTabQuery(['gateway', 'points'], 'sub')
 const points = ref<PointsRecordsData | null>(null)
 const pointsLoading = ref(false)
 const pointsError = ref('')
@@ -607,20 +618,20 @@ const dayOptions = [
 ]
 
 const columns = [
-  { title: '时间', key: 'ts', width: '13%' },
+  { title: '时间', key: 'ts', width: '12%', sorter: (a: any, b: any) => new Date(a.ts).getTime() - new Date(b.ts).getTime(), defaultSortOrder: 'descend' },
   { title: '路径', key: 'path', width: '14%' },
-  { title: '通道', key: 'channel', width: '7%' },
-  { title: '模型', key: 'model', width: '12%' },
+  { title: '通道', key: 'channel', width: '6%' },
+  { title: '模型', key: 'model', width: '11%' },
   // 这条请求实际用了哪个上游账号。搭子/千问是当前登录的那个，
   // TRAE 是多账号池里轮询选中的那个——由 provider 上报，不是猜的
-  { title: '账号', key: 'account', width: '11%' },
+  { title: '账号', key: 'account', width: '10%' },
   // 状态列带「流式」标记（从路径列挪来），宽度给足
-  { title: '状态', key: 'status', width: '11%' },
-  { title: '耗时', key: 'ms', width: '9%' },
-  { title: 'Token（总/入/出）', key: 'tokens', width: '11%' },
-  { title: '扣费', key: 'points', width: '8%' },
-  { title: '调用方', key: 'client', width: '8%' },
-  { title: 'IP', key: 'ip', width: '6%' },
+  { title: '状态', key: 'status', width: '10%' },
+  { title: '耗时', key: 'ms', width: '8%', sorter: (a: any, b: any) => (a.ms || 0) - (b.ms || 0) },
+  { title: 'Token（总/入/出）', key: 'tokens', width: '10%', sorter: (a: any, b: any) => (a.total_tokens || 0) - (b.total_tokens || 0) },
+  { title: '扣费', key: 'points', width: '7%' },
+  { title: '调用方', key: 'client', width: '7%' },
+  { title: 'IP', key: 'ip', width: '5%' },
 ]
 
 // 上游消费明细的列。上游只给「时间 + 金额 + 包 ID」，
@@ -664,7 +675,7 @@ const pagination = computed(() => ({
   showTotal: (t: number) => `共 ${t} 条`,
 }))
 
-const fmtNum = (n: number) => (n || 0).toLocaleString('zh-CN')
+const fmtNum = (n: number) => fmtInt(n || 0)
 // 千问不再区分扣费池：上游停发每日免费额度后只剩付费池一个来源，
 // 「每日免费 / 付费」两栏恒为 0 与全额。
 const compact = (n: number) => (n >= 10000 ? `${(n / 1000).toFixed(1)}k` : String(n ?? 0))
@@ -706,6 +717,12 @@ function onTableChange(p: { current: number }) {
 // 消费明细是独立接口，与主列表各领各的序号（共用一个会互相取消）。
 let reqlogSeq = 0
 let pointsSeq = 0
+
+function refresh() {
+  clearQuietError('reqlogs')
+  clearQuietError('reqlogs-points')
+  return load()
+}
 
 async function load() {
   const seq = ++reqlogSeq

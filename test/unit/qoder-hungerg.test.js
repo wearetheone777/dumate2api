@@ -151,7 +151,7 @@ test('qoderRows：动态表不含时追加补充行（带活动备注与来源�
   try {
     auth.preferred = () => ({ id: 1, region: 'global' });
     auth.findUsable = () => [{ id: 1, region: 'global', preferred: true }];
-    const rows = await modelInfo.qoderRows({ region: 'global' });
+    const rows = await modelInfo.qoderRows({ region: 'global', now: IN_WINDOW() });
     const dyn = rows.filter((r) => r.catalogSource !== 'supplement');
     assert.equal(dyn.length, 1, '动态行不重复');
     assert.equal(dyn[0].id, 'gfmodel');
@@ -165,7 +165,7 @@ test('qoderRows：动态表不含时追加补充行（带活动备注与来源�
 
     auth.preferred = () => ({ id: 2, region: 'cn' });
     auth.findUsable = () => [{ id: 2, region: 'cn', preferred: true }];
-    const cnRows = await modelInfo.qoderRows({ region: 'cn' });
+    const cnRows = await modelInfo.qoderRows({ region: 'cn', now: IN_WINDOW() });
     const cnSup = cnRows.find((r) => r.catalogSource === 'supplement');
     assert.ok(cnSup, '国内区视图同样追加（2026-11-29 用户真机观察双区可用）');
     assert.equal(cnSup.id, 'hmodel');

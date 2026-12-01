@@ -33,7 +33,7 @@
     <!-- 配置示例（P2-8，hub #704）：三协议各一段可直接复制的 cURL。
          本项目是三协议网关，示例比 hub 的 OpenAI-only 还该全——
          漏一段就会有人拿 OpenAI 的地址去配 Claude Code（路径不同，必 404）。 -->
-    <a-card :bordered="false" class="mt-4">
+    <a-card :bordered="false">
       <a-collapse ghost>
         <a-collapse-panel key="examples" header="配置示例（OpenAI / Responses / Anthropic / Google）">
           <div class="text-xs text-slate-500 mb-2">
@@ -87,13 +87,14 @@
         :columns="columns"
         row-key="id"
         :sticky="{ offsetHeader: 58 }"
+        :scroll="{ x: 900 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
             <div>{{ record.name }}</div>
             <div class="text-xs text-slate-400 font-mono">
               {{ record.prefix }}…
-              <a v-if="record.plain" class="ml-1" @click="openView(record)">查看</a>
+              <a-button v-if="record.plain" type="link" size="small" class="ml-1" @click="openView(record)">查看</a-button>
               <a-tooltip v-else-if="isAdmin" title="明文未存：此 key 创建于明文记录启用前，无法回填，需要查看请重建">
                 <span class="ml-1 text-slate-500 cursor-default">明文未存</span>
               </a-tooltip>
@@ -171,6 +172,7 @@
               <a-button v-if="isAdmin" type="link" size="small" @click="openEdit(record)">编辑</a-button>
               <a-switch
                 v-if="isAdmin"
+                :aria-label="`启用 ${record.name}`"
                 size="small"
                 :checked="record.enabled"
                 @change="(v: boolean) => toggle(record, v)"
@@ -272,9 +274,9 @@
         </a-form-item>
         <a-form-item label="每日配额" extra="0 = 不限。超限后该 key 的请求一律 429（客户端自动退避），本地零点重置。适合把 key 发给别人时设上限。">
           <a-space>
-            <a-input-number v-model:value="form.quotaRequests" :min="0" :max="10000000" :precision="0" :step="100" style="width: 130px" />
+            <a-input-number aria-label="请求数配额" v-model:value="form.quotaRequests" :min="0" :max="10000000" :precision="0" :step="100" style="width: 130px" />
             <span class="text-xs text-slate-400">次 / 日</span>
-            <a-input-number v-model:value="form.quotaTokens" :min="0" :max="1e12" :precision="0" :step="10000" style="width: 150px" />
+            <a-input-number aria-label="Token 配额" v-model:value="form.quotaTokens" :min="0" :max="1e12" :precision="0" :step="10000" style="width: 150px" />
             <span class="text-xs text-slate-400">tokens / 日</span>
           </a-space>
         </a-form-item>

@@ -46,7 +46,7 @@
       />
       <template v-else>
         <a-row :gutter="[16, 16]">
-          <a-col :span="8">
+          <a-col :xs="24" :sm="12" :md="8">
             <a-card :bordered="false" class="h-full">
               <!-- 浮点累加会把 5392.629999999999 原样画出来（实测截图露过）：
                    与 WorkBuddy 卡同款，非整数时按 2 位小数显示 -->
@@ -58,13 +58,13 @@
               <div class="text-xs text-slate-500 mt-2">
                 <template v-if="isIntlRegion()">国际版订阅制按请求数计，无积分口径</template>
                 <template v-else-if="twTotals.limit">
-                  上限合计 <span class="num">{{ twTotals.limit.toLocaleString('zh-CN') }}</span>
+                  上限合计 <span class="num">{{ fmtInt(twTotals.limit) }}</span>
                 </template>
                 <span v-else>上游未给出额度上限</span>
               </div>
             </a-card>
           </a-col>
-          <a-col :span="8">
+          <a-col :xs="24" :sm="12" :md="8">
             <a-card :bordered="false" class="h-full">
               <a-statistic
                 :title="isIntlRegion() ? '今日已签到（国际版无签到接口）' : '今日已签到'"
@@ -75,7 +75,7 @@
               </div>
             </a-card>
           </a-col>
-          <a-col :span="8">
+          <a-col :xs="24" :sm="12" :md="8">
             <a-card :bordered="false" class="h-full">
               <a-statistic title="启用账号" :value="`${twRows.length}`" />
               <div class="text-xs text-slate-500 mt-2">
@@ -85,7 +85,7 @@
           </a-col>
         </a-row>
 
-        <a-card title="按账号额度" :bordered="false" class="mt-4">
+        <a-card title="按账号额度" :bordered="false">
           <a-table
             size="small"
             :pagination="false"
@@ -109,27 +109,27 @@
                   <span class="text-xs text-slate-400">按请求数计</span>
                 </span>
                 <span v-else-if="record.remain != null" class="font-medium num">
-                  {{ record.remain.toLocaleString('zh-CN') }}
+                  {{ fmtInt(record.remain) }}
                 </span>
                 <span v-else class="text-slate-400">—</span>
               </template>
               <template v-else-if="column.key === 'limit'">
-                <span v-if="record.limit" class="num">{{ record.limit.toLocaleString('zh-CN') }}</span>
+                <span v-if="record.limit" class="num">{{ fmtInt(record.limit) }}</span>
                 <span v-else class="text-slate-400">—</span>
               </template>
               <template v-else-if="column.key === 'consumed'">
                 <span v-if="record.consumed != null" class="num">
-                  {{ record.consumed.toLocaleString('zh-CN') }}
+                  {{ fmtInt(record.consumed) }}
                 </span>
                 <span v-else class="text-slate-400">—</span>
               </template>
               <template v-else-if="column.key === 'checkinCredits'">
                 <span v-if="record.checkinCredits != null" class="num">
-                  {{ record.checkinCredits.toLocaleString('zh-CN') }}
+                  {{ fmtInt(record.checkinCredits) }}
                 </span>
                 <span v-else class="text-slate-400">—</span>
                 <div v-if="record.checkinExtra" class="text-xs text-slate-400 num">
-                  +{{ record.checkinExtra.toLocaleString('zh-CN') }} 额外
+                  +{{ fmtInt(record.checkinExtra) }} 额外
                 </div>
               </template>
               <template v-else-if="column.key === 'checkin'">
@@ -158,7 +158,7 @@
         </a-card>
 
         <!-- 逐笔消耗：按账号的 consumed 游标做差（不是累计值） -->
-        <a-card title="积分消耗明细" :bordered="false" class="mt-4">
+        <a-card title="积分消耗明细" :bordered="false">
           <template #extra>
             <span class="text-xs text-slate-400">
               最近 {{ twRecords.length }} 条 · 合计 {{ fmtTw(twWindow.cost) }}
@@ -167,7 +167,7 @@
               </template>
             </span>
           </template>
-          <a-empty v-if="!twRecords.length" description="还没有经网关的积分记录" />
+          <a-empty v-if="!twRecords.length" :description="twRecordErr || '还没有经网关的积分记录'" />
           <a-table
             v-else
             size="small"
@@ -221,7 +221,7 @@
               </template>
               <template v-else-if="column.key === 'remain'">
                 <span v-if="record.remain != null" class="text-xs text-slate-400 num">
-                  {{ record.remain.toLocaleString('zh-CN') }}
+                  {{ fmtInt(record.remain) }}
                 </span>
                 <span v-else class="text-xs text-slate-400">—</span>
               </template>
@@ -267,7 +267,7 @@
               </div>
             </a-card>
           </a-col>
-          <a-col :span="6">
+          <a-col :xs="12" :sm="12" :md="6">
             <a-card :bordered="false" class="h-full">
               <a-statistic
                 title="今日消耗"
@@ -285,7 +285,7 @@
              「今日全部消耗（含客户端内对话）」需要「每日上限 − 余额」，
              而上游已不再发放每日额度（2026-11-01 起 daily 恒 0），推不出来——
              与其编一个数，不如如实说明缺什么。 -->
-        <a-alert type="info" show-icon class="mt-4">
+        <a-alert type="info" show-icon>
           <template #message>消耗口径</template>
           <template #description>
             <div>
@@ -309,13 +309,13 @@
       </template>
 
       <!-- 逐笔消耗：来自积分归因（按 req_id 与请求日志配对） -->
-      <a-card title="逐笔消耗" :bordered="false" class="mt-4">
+      <a-card title="逐笔消耗" :bordered="false">
         <template #extra>
           <span class="text-xs text-slate-400">
             最近 {{ qwRecords.length }} 条 · 合计 {{ fmtQw(qwWindow.total) }}
           </span>
         </template>
-        <a-empty v-if="!qwRecords.length" description="还没有经网关的积分记录" />
+        <a-empty v-if="!qwRecords.length" :description="qwRecordErr || '还没有经网关的积分记录'" />
         <a-table
           v-else
           size="small"
@@ -364,7 +364,7 @@
         <!-- 真实消耗放最上面：这三个数字是上游 quota/usage 直接给的累积值，
              含客户端直连对话，是「这个账号到底花了多少」的唯一真值。 -->
         <a-row :gutter="[16, 16]">
-          <a-col :span="6">
+          <a-col :xs="12" :sm="12" :md="6">
             <a-card :bordered="false" class="h-full">
               <a-statistic
                 title="已消耗（签到积分）"
@@ -376,7 +376,7 @@
               </div>
             </a-card>
           </a-col>
-          <a-col :span="6">
+          <a-col :xs="12" :sm="12" :md="6">
             <a-card :bordered="false" class="h-full">
               <a-statistic
                 title="已消耗（订阅额度）"
@@ -388,7 +388,7 @@
               </div>
             </a-card>
           </a-col>
-          <a-col :span="6">
+          <a-col :xs="12" :sm="12" :md="6">
             <a-card :bordered="false" class="h-full">
               <a-statistic
                 title="剩余可用合计"
@@ -400,7 +400,7 @@
               </div>
             </a-card>
           </a-col>
-          <a-col :span="6">
+          <a-col :xs="12" :sm="12" :md="6">
             <a-card :bordered="false" class="h-full">
               <a-statistic
                 title="今日已签到"
@@ -417,7 +417,7 @@
         </a-row>
 
         <!-- 两份额度分开报：相加会得出一个既不是订阅也不是签到的数字 -->
-        <a-alert type="info" show-icon class="mt-4">
+        <a-alert type="info" show-icon>
           <template #message>两份额度，<b>不要相加</b></template>
           <template #description>
             <div>
@@ -444,7 +444,7 @@
           </template>
         </a-alert>
 
-        <a-card title="按账号真实消耗" :bordered="false" class="mt-4">
+        <a-card title="按账号真实消耗" :bordered="false">
           <template #extra>
             <span class="text-xs text-slate-400">
               上游 quota/usage 直接给的累积值，不是本网关估算
@@ -533,7 +533,7 @@
         <!-- 用量分析（P2-17）：reqlog ⨝ credits 账本。与上面的「积分消耗明细」
              分工：那个是**账**（每笔扣了多少），这个是**量**（请求/token/速率/
              按账号归因/积分密度）。两个口径都来自「经本网关的请求」。 -->
-        <a-card title="用量分析" :bordered="false" class="mt-4">
+        <a-card title="用量分析" :bordered="false">
           <template #extra>
             <span class="text-xs text-slate-400">近 {{ qdUsageDays }} 天 · 经本网关的请求</span>
           </template>
@@ -558,8 +558,8 @@
               </div>
               <div>
                 <div class="block-label">平均耗时</div>
-                <div class="num text-lg">{{ qdUsage.totals.avgMs != null ? (qdUsage.totals.avgMs / 1000).toFixed(1) + 's' : '—' }}</div>
-                <div v-if="qdUsage.totals.avgFirstTokenMs != null" class="text-xs text-slate-400">首字 {{ (qdUsage.totals.avgFirstTokenMs / 1000).toFixed(1) }}s</div>
+                <div class="num text-lg">{{ fmtMs(qdUsage.totals.avgMs) }}</div>
+                <div v-if="qdUsage.totals.avgFirstTokenMs != null" class="text-xs text-slate-400">首字 {{ fmtMs(qdUsage.totals.avgFirstTokenMs) }}</div>
               </div>
               <div>
                 <div class="block-label">吐字速率</div>
@@ -645,7 +645,7 @@
         <!-- 逐笔消耗：上游 usage.credits 直给，不做游标差。
              两个口径必须并列——只给逐笔合计会让人以为「总共才花了这么点」，
              而它的账本起点晚于通道接入时间，之前的消耗没有逐笔记录。 -->
-        <a-card title="积分消耗明细" :bordered="false" class="mt-4">
+        <a-card title="积分消耗明细" :bordered="false">
           <template #extra>
             <span class="text-xs text-slate-400">
               <template v-if="qdRecords.length">
@@ -679,7 +679,7 @@
             </template>
           </a-alert>
 
-          <a-empty v-if="!qdRecords.length" description="账本还没有记录（本功能上线前的请求无法追溯）" />
+          <a-empty v-if="!qdRecords.length" :description="qdRecordErr || '账本还没有记录（本功能上线前的请求无法追溯）'" />
           <a-table
             v-else
             size="small"
@@ -687,6 +687,7 @@
             :columns="qdRecordColumns"
             row-key="req_id"
             :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }"
+            :sticky="{ offsetHeader: 58 }"
           >
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'ts'">
@@ -723,7 +724,7 @@
       <!-- 账号健康速览（2026-11-08 融合批）：积分页的定位是「看数字」，
            所以这里放最需要一眼看到的两个只读信号——成长状态与模型繁忙度。
            配置项（开关/阈值/巡检间隔）留在账号页，不重复。 -->
-      <a-row :gutter="[16, 16]" class="mb-4">
+      <a-row :gutter="[16, 16]">
         <a-col :xs="24" :lg="12">
           <a-card :bordered="false" class="h-full">
             <template #title>
@@ -796,7 +797,7 @@
               </div>
               <div v-else class="text-green-700">没有明显拥挤的模型</div>
               <div class="text-slate-400 mt-1">
-                共 {{ wbBusy.models.length }} 个模型 · 探测于 {{ new Date(wbBusy.at).toLocaleTimeString('zh-CN', { hour12: false }) }}
+                共 {{ wbBusy.models.length }} 个模型 · 探测于 {{ fmtClock(wbBusy.at) }}
                 <template v-if="!wbBusy.guardEnabled">· 仅提示，不参与选号</template>
               </div>
             </div>
@@ -807,7 +808,7 @@
       <!-- 6004 模型额度窗口（批次十）：后端 /windows + /windows/run 一直在，
            界面此前没有任何入口——「网关有的功能管理端没显示」。窗口 = 上游
            6004 model_cap 报的重置墙钟，探针到点发最小请求钉住窗口起点。 -->
-      <a-card :bordered="false" class="mb-4">
+      <a-card :bordered="false">
         <template #title>
           <span class="section-title">模型额度窗口</span>
           <a-button size="small" class="ml-2" :loading="wbWindowsLoading" @click="loadWbWindows">刷新</a-button>
@@ -844,12 +845,12 @@
           >
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'resetAt'">
-                <span class="num">{{ new Date(record.resetAt).toLocaleString('zh-CN', { hour12: false }) }}</span>
+                <span class="num">{{ fmtTime(record.resetAt) }}</span>
                 <a-tag v-if="record.due" color="orange" class="ml-1">已到点</a-tag>
                 <span v-else class="text-slate-400 ml-1 num">{{ Math.ceil(record.in_ms / 60000) }} 分钟后</span>
               </template>
               <template v-else-if="column.key === 'detail'">
-                <span class="text-slate-400" :title="record.detail">{{ record.detail || '—' }}</span>
+                <span class="wb-win-detail" :title="record.detail">{{ record.detail || '—' }}</span>
               </template>
             </template>
           </a-table>
@@ -863,7 +864,7 @@
       <!-- 官方逐请求用量账本（P1-6）：R2 两本账的官方那本——含官方客户端直连的
            消耗（reqlog 看不到的一半）。与下面的套餐包台账并列，不是相加关系。
            credit 缺失/0 = 「这条记录没带」= 不知道，不是免费。 -->
-      <a-card :bordered="false" class="mb-4">
+      <a-card :bordered="false">
         <template #title>
           <span class="section-title">官方账本（逐请求）</span>
           <a-button size="small" class="ml-2" :loading="wbUsageOfficialLoading" @click="loadWbUsageOfficial">
@@ -1010,7 +1011,7 @@
         </a-row>
 
         <!-- 口径说明：套餐包结构、FEFO 快照覆盖范围——账本里没有会被读成没有 -->
-        <a-alert type="info" show-icon class="mt-4">
+        <a-alert type="info" show-icon>
           <template #message>套餐包台账，不是逐笔消耗</template>
           <template #description>
             <div>
@@ -1031,7 +1032,7 @@
           </template>
         </a-alert>
 
-        <a-card title="按账号套餐包" :bordered="false" class="mt-4">
+        <a-card title="按账号套餐包" :bordered="false">
           <a-table
             size="small"
             :pagination="false"
@@ -1047,8 +1048,9 @@
                   :class="packSoon(p) ? 'text-orange-700' : ''">
                   <span>
                     {{ p.name }}
+                    <a-tag v-if="p.renewable" color="blue" class="ml-1" size="small">按月刷新</a-tag>
                     <a-tag v-if="packSoon(p)" color="orange" class="ml-1" size="small">
-                      还剩 {{ packDaysLeft(p) }} 天
+                      {{ remainText(p.expireAt) }}
                     </a-tag>
                   </span>
                   <span class="num">
@@ -1108,10 +1110,10 @@
     <template v-else>
     <!-- 多账号总览：账号管理里添加的每份网页凭证都能独立查积分。
          点行即切换下方明细，避免「看汇总」和「看明细」要操作两次。 -->
-    <a-card title="多账号总览" :bordered="false" class="mb-4">
+    <a-card title="多账号总览" :bordered="false">
       <template v-if="allPoints && allPoints.accounts.length">
         <a-row :gutter="[16, 16]" class="mb-3">
-          <a-col :span="8">
+          <a-col :xs="24" :sm="12" :md="8">
             <a-card :bordered="false" class="h-full">
               <a-statistic
                 title="账号总余额"
@@ -1123,13 +1125,13 @@
               </div>
             </a-card>
           </a-col>
-          <a-col :span="8">
+          <a-col :xs="24" :sm="12" :md="8">
             <a-card :bordered="false" class="h-full">
               <a-statistic title="账号总量" :value="allPoints.totals.total" :precision="smartPrecision(allPoints.totals.total)" />
               <div class="text-xs text-slate-500 mt-2">由上游额度包累计</div>
             </a-card>
           </a-col>
-          <a-col :span="8">
+          <a-col :xs="24" :sm="12" :md="8">
             <a-card :bordered="false" class="h-full">
               <a-statistic title="账号已用" :value="allPoints.totals.used" :precision="smartPrecision(allPoints.totals.used)" />
               <div class="text-xs text-slate-500 mt-2">由上游额度包累计</div>
@@ -1172,13 +1174,13 @@
           </template>
         </a-table>
       </template>
-      <a-empty v-else description="还没有添加账号。到「账号管理」里添加后，这里会显示每个账号的积分。" />
+      <a-empty v-else :description="allPointsErr || '还没有添加账号。到「账号管理」里添加后，这里会显示每个账号的积分。'" />
     </a-card>
 
     <!-- 账号切换：下面所有区块都跟随这里选中的账号。
          原先只有一个小 radio 组，切了之后下方变化不明显，容易被读成「没切换成功」，
          所以改成大号分段控件 + 顶部大标题，并把选中行在总览表里同步高亮。 -->
-    <a-card :bordered="false" class="mb-4">
+    <a-card :bordered="false">
       <template #title>
         <span class="text-base font-medium">查看账号</span>
       </template>
@@ -1226,7 +1228,7 @@
       </div>
     </div>
 
-    <div v-if="!accountOptions.length" class="text-xs text-slate-500 mb-2">
+    <div v-if="!accountOptions.length" class="text-xs text-slate-500">
       还没有添加网页账号。到「账号管理」里添加后，可与本地后端账号一起切换查看。
     </div>
 
@@ -1236,7 +1238,7 @@
     <div :key="selectedId" class="detail-block">
 
     <a-row :gutter="[16, 16]">
-      <a-col :span="6">
+      <a-col :xs="12" :sm="12" :md="6">
         <a-card :bordered="false">
           <a-spin v-if="loading && !current" size="small" />
           <template v-else>
@@ -1247,7 +1249,7 @@
           </template>
         </a-card>
       </a-col>
-      <a-col :span="6">
+      <a-col :xs="12" :sm="12" :md="6">
         <a-card :bordered="false">
           <a-spin v-if="loading && !current" size="small" />
           <template v-else>
@@ -1256,7 +1258,7 @@
           </template>
         </a-card>
       </a-col>
-      <a-col :span="6">
+      <a-col :xs="12" :sm="12" :md="6">
         <a-card :bordered="false">
           <a-spin v-if="loading && !current" size="small" />
           <template v-else>
@@ -1270,7 +1272,7 @@
           </template>
         </a-card>
       </a-col>
-      <a-col :span="6">
+      <a-col :xs="12" :sm="12" :md="6">
         <a-card :bordered="false">
           <a-spin v-if="loading && !current" size="small" />
           <template v-else>
@@ -1331,7 +1333,7 @@
 
     <a-card title="每日发放与消耗" :bordered="false" class="mt-4">
       <a-spin v-if="loading && !current" size="small" />
-      <a-empty v-else-if="!current || !current.daily_grant?.length" description="没有发放记录" />
+      <a-empty v-else-if="!current || !current.daily_grant?.length" :description="currentError || '没有发放记录'" />
       <!-- 发放与消耗同为「积分」量纲，所以能共图共用一张 Y 轴；
            先前手写的柱状图只画了发放，消耗藏在 title 里要悬停才看得到，
            而「发了多少、用了多少」恰恰是这张图要回答的。 -->
@@ -1347,6 +1349,7 @@
         :columns="pkgColumns"
         row-key="rowKey"
         :pagination="{ pageSize: 15, size: 'small', showSizeChanger: false }"
+        :sticky="{ offsetHeader: 58 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'source'">
@@ -1382,12 +1385,12 @@
          「查一笔积分的来历」要在两页之间来回跳。
          账号管理页保留的是**操作台**（增删账号、跑任务、开轮询），
          记录是结果，不该堆在操作台上。 -->
-    <a-card title="操作流水" :bordered="false" class="mt-4">
+    <a-card title="操作流水" :bordered="false">
       <template #extra>
         <a-space>
-          <a-select v-model:value="opType" size="small" style="width: 110px" :options="opTypeOptions" />
-          <a-select v-model:value="opAccount" size="small" style="width: 140px" :options="opAccountOptions" />
-          <a-select v-model:value="opDays" size="small" style="width: 100px" :options="opDayOptions" />
+          <LabSelect label="操作类型" v-model:value="opType" size="small" style="width: 110px" :options="opTypeOptions" />
+          <LabSelect label="操作账号" v-model:value="opAccount" size="small" style="width: 140px" :options="opAccountOptions" />
+          <LabSelect label="操作天数" v-model:value="opDays" size="small" style="width: 100px" :options="opDayOptions" />
           <a-button size="small" class="ghost-btn" :loading="opLoading" @click="loadOps">刷新</a-button>
         </a-space>
       </template>
@@ -1428,6 +1431,7 @@
         :columns="opColumns"
         row-key="rowKey"
         :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }"
+        :sticky="{ offsetHeader: 58 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'ts'">
@@ -1527,7 +1531,8 @@ import type { WorkBuddyCreditRow, WorkBuddyBusy, WorkBuddyGrowth, WorkBuddyUsage
 import type { PointsData, PointsPackage, AllPointsData, AccountPoints } from '@/api/points'
 import type { RecordsData } from '@/api/records'
 import { SERIES, INK, TOOLTIP_BASE, axisStyle, compactNum, ensureChart, exactNum, barSeries } from '@/utils/chartTheme'
-import { fmtMs, fmtQw } from '@/utils/format'
+import { fmtMs, fmtQw, fmtNum, fmtInt, fmtTime, fmtClock } from '@/utils/format'
+import { remainText } from '@/utils/remain'
 
 echarts.use([BarChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer])
 
@@ -1546,6 +1551,8 @@ interface PointsView2 {
 
 const data = ref<PointsData | null>(null)
 const allPoints = ref<AllPointsData | null>(null)
+// /web-accounts/points-all 失败时 allPoints 保持 null，与「还没配网页账号」同形
+const allPointsErr = ref('')
 const loading = ref(false)
 const error = ref('')
 const selectedId = ref<string>('local')
@@ -1586,7 +1593,7 @@ const twWindow = ref({ cost: 0, requests: 0, exact: 0 })
 const fmtTw = (n: number | null) => (n == null ? '—' : Number(n).toFixed(2))
 
 // 缓存计数整数显示（token 数）；null/undefined 显示 0 占位由模板的缺省分支兜
-const fmtTwCache = (n: number | null | undefined) => (n == null ? '0' : Number(n).toLocaleString('zh-CN'))
+const fmtTwCache = (n: number | null | undefined) => (n == null ? '0' : fmtInt(n))
 
 // 合计只对**取到值**的账号求和：把 null 当 0 会让「一个账号取不到」
 // 表现成「总额度变少了」，而真相是没测到。区域视图下整页只有当前区域的账号
@@ -1627,8 +1634,11 @@ async function loadTw() {
     twStatus.value = s.data as TraeworkStatus
     twRows.value = c.data.rows || []
     // 逐笔明细单独拉：额度表与明细是两个端点，一个失败不该拖垮另一个
+    let recErr = ''
     const rec = await traeworkApi.creditRecords(200, r)
-      .catch(() => ({ data: { rows: [], window: { cost: 0, requests: 0, exact: 0 } } }))
+      .catch((e: any) => { recErr = e?.response?.data?.error || e?.message || '逐笔明细读取失败'; return { data: { rows: [], window: { cost: 0, requests: 0, exact: 0 } } } })
+    if (seq !== ptsSeq) return // 第二个 await 后同样要判，否则旧区域明细覆盖新区域
+    twRecordErr.value = recErr
     twRecords.value = rec.data.rows || []
     twWindow.value = rec.data.window || { cost: 0, requests: 0, exact: 0 }
   } finally {
@@ -1644,6 +1654,9 @@ const qdError = ref('')
     加载窗口里的「还没有」会被读成「确认没有」 */
 const qdLoaded = ref(false)
 const qdRecords = ref<QoderCreditRecord[]>([])
+const twRecordErr = ref('')
+const qdRecordErr = ref('')
+const qwRecordErr = ref('')
 const qdWindow = ref({ cost: 0, requests: 0, exact: 0 })
 /** 账本起点。本功能上线前的请求没有逐笔记录，必须标出来 */
 const qdSince = ref<number | null>(null)
@@ -1692,14 +1705,20 @@ const qdDensityPer1M = computed(() => {
 })
 const qdUsagePeriodBounded = computed(() => qdUsage.value?.period?.bounded)
 
+// 区域相关的子卡各自有 loading，切区域后旧响应不能再写新卡。
+// 每张卡用独立序号（同一张卡可能被多次手动刷新，互不干扰）
+const subCardSeq: Record<string, number> = {}
+const nextSubSeq = (key: string) => (subCardSeq[key] = (subCardSeq[key] || 0) + 1)
+
 async function loadQdUsage() {
+  const seq = nextSubSeq('qdUsage')
   qdUsageLoading.value = true
   try {
     const reg = regionParam() as 'cn' | 'intl' | undefined
     const r = await qoderApi.usage(qdUsageDays, reg)
-    qdUsage.value = r.data
+    if (seq === subCardSeq.qdUsage) qdUsage.value = r.data
   } catch (e) { /* 用量读不到不挡本页其它卡 */ }
-  finally { qdUsageLoading.value = false }
+  finally { if (seq === subCardSeq.qdUsage) qdUsageLoading.value = false }
 }
 
 // 占用百分比：上游 percentage 是 0~1 的小数；拿不到时显示 —，不编 0
@@ -1733,11 +1752,14 @@ const qdTotals = computed(() => {
   return { addOn, user, left, checked, pending }
 })
 
+// 数值列排序：积分表里「谁花得多/谁剩得少」是高频问题，原来只能肉眼看
+const numSorter = (key: string) => (a: any, b: any) => (a[key] ?? 0) - (b[key] ?? 0)
+
 const qdColumns = [
   { title: '账号', key: 'name', width: '18%' },
-  { title: '已消耗（上游真值）', key: 'used', width: '26%' },
-  { title: '剩余（签到）', key: 'addOn', width: '12%' },
-  { title: '剩余（订阅）', key: 'user', width: '12%' },
+  { title: '已消耗（上游真值）', key: 'used', width: '26%', sorter: numSorter('used') },
+  { title: '剩余（签到）', key: 'addOn', width: '12%', sorter: numSorter('addOn') },
+  { title: '剩余（订阅）', key: 'user', width: '12%', sorter: numSorter('user') },
   { title: '今日签到', key: 'checkin', width: '12%' },
   { title: '状态', key: 'err' },
 ]
@@ -1764,9 +1786,12 @@ async function loadQd() {
           note: '',
         },
       })),
-      qoderApi.creditRecords(200, r).catch(() => ({
-        data: { rows: [] as QoderCreditRecord[], window: { cost: 0, requests: 0, exact: 0 }, since: null, recorded: 0 },
-      })),
+      qoderApi.creditRecords(200, r).catch((e: any) => {
+        qdRecordErr.value = e?.response?.data?.error || e?.message || '逐笔明细读取失败'
+        return {
+          data: { rows: [] as QoderCreditRecord[], window: { cost: 0, requests: 0, exact: 0 }, since: null, recorded: 0 },
+        }
+      }),
     ])
     if (seq !== ptsSeq) return // 旧通道的慢响应，作废
     qdRows.value = c.data.rows || []
@@ -1786,7 +1811,8 @@ async function loadQd() {
   } catch (e: any) {
     qdRows.value = []
     qdRecords.value = []
-    qdError.value = e?.response?.data?.error || e?.message || '读取 Qoder 积分失败'
+    qdRecordErr.value = e?.response?.data?.error || e?.message || '读取 Qoder 积分失败'
+    qdError.value = qdRecordErr.value
     qdLoaded.value = true
   } finally {
     loading.value = false
@@ -1814,6 +1840,7 @@ function wbRowExpiring(r: WorkBuddyCreditRow): number {
   const now = Date.now()
   let sum = 0
   for (const p of r.packages || []) {
+    if (p.renewable) continue // 月度刷新池：到期是刷新点不是作废点
     if (p.expireAt && p.expireAt > now && p.expireAt <= now + 7 * 86400000 && p.remain > 0) {
       sum += p.remainPrecise != null ? p.remainPrecise : p.remain
     }
@@ -1824,11 +1851,10 @@ function wbRowExpiring(r: WorkBuddyCreditRow): number {
 
 /** 单个包是否临期（7 天窗口，与 FEFO 选号展示同口径） */
 function packSoon(p: WorkBuddyCreditRow['packages'][number]): boolean {
+  if (p.renewable) return false // 月度刷新池，到期不构成损失（与仪表盘同判据）
   const now = Date.now()
   return !!(p.expireAt && p.expireAt > now && p.expireAt <= now + 7 * 86400000 && p.remain > 0)
 }
-const packDaysLeft = (p: WorkBuddyCreditRow['packages'][number]) =>
-  p.expireAt ? Math.max(0, Math.ceil((p.expireAt - Date.now()) / 86400000)) : 0
 
 // 全部账号的临期合计。取不到余额的账号无法判断临期，不计入——不编 0
 const wbExpiring = computed(() => {
@@ -1865,7 +1891,7 @@ const wbTotals = computed(() => {
 
 const wbColumns = [
   { title: '账号', key: 'name', width: '22%' },
-  { title: '套餐剩余', key: 'remain', width: '16%' },
+  { title: '套餐剩余', key: 'remain', width: '16%', sorter: numSorter('remain') },
   { title: '今日签到', key: 'checkin', width: '13%' },
   { title: '7 天内到期', key: 'expiring', width: '15%' },
   { title: '状态', key: 'err' },
@@ -1877,11 +1903,13 @@ async function loadWb(uids?: number[]) {
   try {
     const r = regionParam() as 'cn' | 'intl' | undefined
     const { data } = await workbuddyApi.credits(r, uids)
+    // 序号守卫必须在**所有写库分支之前**：原来只写在点名补刷分支，
+    // 快速切通道/区域时，旧区域的全量响应会把新区域的行整表覆盖（串账）
+    if (seq !== ptsSeq) return
     if (uids && uids.length) {
       // 点名补刷（P0-3）：只替换被点名的行，其余行保留当前显示值——接口只
       // 返回被刷新的账号，整表覆盖会让「没点名的行」凭空消失。
       const byId = new Map((data.rows || []).map((x) => [x.id, x]))
-      if (seq !== ptsSeq) return // 旧通道的慢响应，作废
       wbRows.value = wbRows.value.map((row) => byId.get(row.id) || row)
       const missed = uids.filter((id) => !byId.has(id))
       if (missed.length) wbMissingHint.value = `${missed.length} 个账号未返回结果（可能已停用或被删除）`
@@ -1894,12 +1922,13 @@ async function loadWb(uids?: number[]) {
     wbError.value = ''
     wbLoaded.value = true
   } catch (e: any) {
+    if (seq !== ptsSeq) return
     if (!uids || !uids.length) wbRows.value = []
     wbFefo.value = uids && uids.length ? wbFefo.value : null
     wbError.value = e?.response?.data?.error || e?.message || '读取 WorkBuddy 额度失败'
     wbLoaded.value = true
   } finally {
-    loading.value = false
+    if (seq === ptsSeq) loading.value = false
   }
 }
 
@@ -1930,7 +1959,8 @@ const wbWindowColumns = [
   { title: '模型', dataIndex: 'model' },
   { title: '尝试次数', dataIndex: 'attempts', width: 90 },
   { title: '重置时刻', key: 'resetAt', width: 230 },
-  { title: '登记详情', key: 'detail' },
+  // 上游 6004 的 detail 是一整段 JSON，不设宽会撑宽整表；全文走 title tooltip
+  { title: '登记详情', key: 'detail', width: 220 },
 ]
 // 官方逐请求用量账本（P1-6）：与网关侧账本并列的官方那本（含客户端直连消耗）
 const wbUsageOfficial = ref<WorkBuddyUsageOfficial | null>(null)
@@ -1938,12 +1968,15 @@ const wbUsageOfficialLoading = ref(false)
 const wbUsageOfficialHours = ref(72)
 
 async function loadWbUsageOfficial() {
+  const seq = nextSubSeq('wbUsageOfficial')
   wbUsageOfficialLoading.value = true
   try {
     const r = regionParam() as 'cn' | 'intl' | undefined
     const { data } = await workbuddyApi.usageOfficial({ hours: wbUsageOfficialHours.value, region: r })
+    if (seq !== subCardSeq.wbUsageOfficial) return
     wbUsageOfficial.value = data
   } catch (e: any) {
+    if (seq !== subCardSeq.wbUsageOfficial) return
     wbUsageOfficial.value = {
       ok: false,
       window_hours: wbUsageOfficialHours.value,
@@ -1953,56 +1986,65 @@ async function loadWbUsageOfficial() {
       errors: [{ id: 0, name: '', error: e?.response?.data?.error || e?.message || '拉取失败' }],
     }
   } finally {
-    wbUsageOfficialLoading.value = false
+    if (seq === subCardSeq.wbUsageOfficial) wbUsageOfficialLoading.value = false
   }
 }
 
 async function loadWbGrowth() {
+  const seq = nextSubSeq('WbGrowth')
   wbGrowthLoading.value = true
   try {
     const r = regionParam() as 'cn' | 'intl' | undefined
     const { data } = await workbuddyApi.growth({ region: r })
+    if (seq !== subCardSeq.WbGrowth) return
     wbGrowth.value = data
   } catch (e: any) {
+    if (seq !== subCardSeq.WbGrowth) return
     wbGrowth.value = {
       ok: false, region: 'cn', streak: null, heatmap: null, tasks: null,
       energy: null, buddyQuota: null, errors: {},
       error: e?.response?.data?.error || e?.message || '查询失败', note: '', at: Date.now(),
     }
   } finally {
-    wbGrowthLoading.value = false
+    if (seq === subCardSeq.WbGrowth) wbGrowthLoading.value = false
   }
 }
 
 async function loadWbBusy() {
+  const seq = nextSubSeq('WbBusy')
   wbBusyLoading.value = true
   try {
     const r = regionParam() as 'cn' | 'intl' | undefined
     const { data } = await workbuddyApi.busy({ region: r })
+    if (seq !== subCardSeq.WbBusy) return
     wbBusy.value = data
   } catch (e: any) {
+    if (seq !== subCardSeq.WbBusy) return
     wbBusy.value = {
       ok: false, region: 'cn', models: [], levels: {}, crowded: [],
       unsupported: false, guardEnabled: false,
       error: e?.response?.data?.error || e?.message || '探测失败', note: '', at: Date.now(),
     }
   } finally {
-    wbBusyLoading.value = false
+    if (seq === subCardSeq.WbBusy) wbBusyLoading.value = false
   }
 }
 
 async function loadWbWindows() {
+  const seq = nextSubSeq('WbWindows')
   wbWindowsLoading.value = true
   try {
     const { data } = await workbuddyApi.windows()
+    if (seq !== subCardSeq.WbWindows) return
     wbWindows.value = data
   } catch (e: any) {
+    if (seq !== subCardSeq.WbWindows) return
     wbWindows.value = {
       ok: false, enabled: false, next_due_in_ms: null, windows: [],
       error: e?.response?.data?.error || e?.message || '读取失败',
     }
   } finally {
-    wbWindowsLoading.value = false
+    if (seq === subCardSeq.WbWindows) wbWindowsLoading.value = false
   }
 }
 
@@ -2048,11 +2090,11 @@ const qwWindow = ref({ total: 0, requests: 0 })
 // 千问逐笔消耗的列。不再有「扣费池 / 免费 / 付费」三列：上游已停发
 // 每日免费额度，新记录恒为 free=0、pool=paid，那三列只会显示一排零。
 const qwRecordColumns = [
-  { title: '时间', key: 'ts', width: '20%' },
-  { title: '模型', key: 'model', width: '16%' },
-  { title: '消耗', key: 'total', width: '16%' },
-  { title: '请求后余额', key: 'balance', width: '22%' },
-  { title: '账号', key: 'account', width: '14%' },
+  { title: '时间', key: 'ts', width: '23%' },
+  { title: '模型', key: 'model', width: '18%' },
+  { title: '消耗', key: 'total', width: '18%' },
+  { title: '请求后余额', key: 'balance', width: '25%' },
+  { title: '账号', key: 'account', width: '16%' },
 ]
 
 // ---- 操作流水（签到 / 任务 / 抽奖 / 自动发放）----
@@ -2162,7 +2204,10 @@ async function loadQw() {
   try {
     const [credits, records] = await Promise.all([
       qwenworkApi.credits().catch((e: any) => ({ data: { ok: false, error: e?.message || '取不到千问积分' } })),
-      qwenworkApi.creditRecords(200).catch(() => ({ data: { rows: [], window: { total: 0, requests: 0 } } })),
+      qwenworkApi.creditRecords(200).catch((e: any) => {
+        qwRecordErr.value = e?.response?.data?.error || e?.message || '逐笔明细读取失败'
+        return { data: { rows: [], window: { total: 0, requests: 0 } } }
+      }),
     ])
     if (seq !== ptsSeq) return // 旧通道的慢响应，作废
     qwCredits.value = credits.data as QwCredits
@@ -2246,9 +2291,9 @@ function rowClass(record: AccountPoints) {
 // 多账号表的列
 const acctColumns = [
   { title: '账号', key: 'name' },
-  { title: '余额', key: 'left', width: '18%' },
-  { title: '总量', key: 'total', width: '16%' },
-  { title: '已用', key: 'used', width: '16%' },
+  { title: '余额', key: 'left', width: '18%', sorter: numSorter('left') },
+  { title: '总量', key: 'total', width: '16%', sorter: numSorter('total') },
+  { title: '已用', key: 'used', width: '16%', sorter: numSorter('used') },
   { title: '状态', key: 'state', width: '12%' },
 ]
 
@@ -2261,7 +2306,7 @@ const sourceColumns = [
   { title: '最近发放', key: 'last', width: '16%' },
 ]
 const pkgColumns = [
-  { title: '来源', key: 'source', width: '22%' },
+  { title: '来源', key: 'source', width: '20%' },
   { title: '发放时间', key: 'granted', width: '18%' },
   { title: '到期时间', key: 'expire', width: '18%' },
   { title: '总额', key: 'total', width: '12%' },
@@ -2279,18 +2324,17 @@ const pkgRows = computed(() =>
     .sort((a, b) => (b.granted_at || 0) - (a.granted_at || 0))
     .map((p, i) => ({ ...p, rowKey: `${p.source}-${p.granted_at}-${i}` })))
 
-const fmt = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+const fmt = (n: number) => fmtNum(n)
 /** 额度刷新时刻（上游 active_wallet 的 valid_to）。空值显示 —，不编日期 */
 const fmtReset = (iso?: string | null) => {
   const t = Date.parse(iso || '')
-  return Number.isFinite(t) ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : '—'
+  return Number.isFinite(t) ? fmtTime(t) : '—'
 }
 const dateText = (ts: number | null) =>
   ts ? new Date(ts).toLocaleDateString('zh-CN') : '—'
 // 发放/到期时间精确到秒：同一天会发多笔（实测一天 61 笔），只到日期的话
 // 逐笔记录里几十行显示完全一样，分不出先后顺序
-const dateTimeText = (ts: number | null) =>
-  ts ? new Date(ts).toLocaleString('zh-CN', { hour12: false }) : '—'
+const dateTimeText = (ts: number | null) => fmtTime(ts)
 
 // 每日发放与消耗。两个序列同量纲（积分），共用一个 Y 轴与图例。
 function renderGrantChart() {
@@ -2357,12 +2401,20 @@ async function load(force = false) {
       const { data: ap } = await client.get('/web-accounts/points-all' + (force ? '?refresh=1' : ''))
       if (seq !== ptsSeq) return // 旧通道的慢响应，作废
       allPoints.value = ap
-    } catch (e) { /* 账号管理没配也不影响下面的明细 */ }
+      allPointsErr.value = ''
+    } catch (e: any) {
+      if (seq !== ptsSeq) return
+      // 取不到网页账号时下面的主链路明细照样能看，但「还没有添加账号」这句
+      // 会把一次读取失败断言成配置结论——记下错误给空态用。
+      allPointsErr.value = e?.response?.data?.error || e?.message || '账号列表读取失败'
+    }
 
     try {
       const { data: d } = await client.get('/points/points' + (force ? '?refresh=1' : ''))
+      if (seq !== ptsSeq) return // 第二个 await 后同样要判：旧通道会让明细串到新通道
       data.value = d
     } catch (e: any) {
+      if (seq !== ptsSeq) return
       // 本地后端起不来时不能把整页判死：网页账号的明细照样要看得到
       error.value = e?.response?.data?.error || e?.message || '未知错误'
     }
@@ -2514,6 +2566,18 @@ onBeforeUnmount(() => {
   border-left: 3px solid var(--lab-primary);
   border-radius: 10px;
   padding: 14px 18px;
+}
+
+/* 6004 登记详情是整段 JSON：单行省略，全文走 title tooltip。
+   Tailwind arbitrary 类在本项目未生效（实测 computed maxWidth=none），
+   用 scoped CSS 钉住宽度——列宽 220px，留 10px 内边距 */
+.wb-win-detail {
+  display: block;
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--lab-text-mute);
 }
 
 /* 切换账号时整块淡入：数据换了要有个视觉确认 */

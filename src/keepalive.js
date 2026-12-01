@@ -463,6 +463,10 @@ function builtinAdapters() {
         // 取不到如实 null（不是 0）——0 会被读成「用完了」。
         let expireNearest = null;
         for (const p of (q.packages || [])) {
+          // 月度刷新池（renewable）的「到期」是刷新点不是作废点；已用完的包
+          // 到期也不构成损失——两者都算进 FEFO 只会把流量钉在省不下任何
+          // 东西的账号上（与 /credits 的 FEFO 快照同一判据）
+          if (p && (p.renewable || !(p.remain > 0))) continue;
           const at = Number(p && p.expireAt);
           if (Number.isFinite(at) && at > 0 && (expireNearest == null || at < expireNearest)) expireNearest = at;
         }

@@ -2,16 +2,21 @@
  * 积分/批次的剩余时间文案。
  *
  * 之前恒显示 ceil 后的整天数——最后一天会一直挂着「还剩 1 天」，
- * 看不出几小时后作废。规则：>1 天显示「N 天」，≤1 天显示「N 小时」，
- * <1 小时显示「N 分钟」。
+ * 看不出几小时后作废。规则：≥1 天显示「N 天 M 小时」（整小时为 0 时
+ * 省掉小时——临期积分差半天就白扔，「还剩 2 天」读不出是 2 天 1 小时
+ * 还是 2 天 23 小时），<1 天显示「N 小时」，<1 小时显示「N 分钟」。
  */
 export function remainText(expiresAt: number | null | undefined): string {
   if (!expiresAt) return '—'
   const ms = expiresAt - Date.now()
   if (ms <= 0) return '已过期'
-  const h = ms / 3600000
-  if (h >= 24) return `还剩 ${Math.floor(h / 24)} 天`
-  if (h >= 1) return `还剩 ${Math.floor(h)} 小时`
+  const totalH = Math.floor(ms / 3600000)
+  if (totalH >= 24) {
+    const d = Math.floor(totalH / 24)
+    const h = totalH % 24
+    return h > 0 ? `还剩 ${d} 天 ${h} 小时` : `还剩 ${d} 天`
+  }
+  if (totalH >= 1) return `还剩 ${totalH} 小时`
   return `还剩 ${Math.max(1, Math.round(ms / 60000))} 分钟`
 }
 

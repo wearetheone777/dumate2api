@@ -10,17 +10,19 @@
           <template #icon><ReloadOutlined /></template>
           刷新模型
         </a-button>
-        <a-button size="small" class="ghost-btn" :disabled="!messages.length" @click="clearChat">
-          <template #icon><DeleteOutlined /></template>
-          清空对话
-        </a-button>
+        <a-popconfirm title="清空当前对话？" description="历史消息和本次计费基准都会重置，无法撤销。" ok-text="清空" cancel-text="取消" @confirm="clearChat">
+          <a-button size="small" class="ghost-btn" :disabled="!messages.length">
+            <template #icon><DeleteOutlined /></template>
+            清空对话
+          </a-button>
+        </a-popconfirm>
       </template>
     </PageHeader>
 
     <!-- 模型表加载失败：不挡对话区（历史消息仍可看），明示原因与重试入口 -->
-    <a-alert v-if="modelsError" type="error" show-icon class="mb-3" :message="modelsError">
+    <a-alert v-if="modelsError" type="error" show-icon :message="modelsError">
       <template #description>
-        <a @click="refreshModels" class="text-cyan-600">重试加载模型表</a>
+        <a-button type="link" size="small" class="text-cyan-600" @click="refreshModels">重试加载模型表</a-button>
       </template>
     </a-alert>
 
@@ -88,7 +90,7 @@
             <div v-if="m.role === 'assistant' && !m.streaming" class="meta">
               <span class="chip chip-cost num" :class="{ muted: m.cost === null || m.cost === undefined }">
                 <ThunderboltOutlined />
-                <template v-if="m.cost !== null && m.cost !== undefined">{{ m.cost.toLocaleString('zh-CN', { maximumFractionDigits: 6 }) }} 积分</template>
+                <template v-if="m.cost !== null && m.cost !== undefined">{{ fmtNum(m.cost, 6) }} 积分</template>
                 <template v-else>{{ m.costNote || '未测到消耗' }}</template>
               </span>
               <span v-if="m.account" class="chip">{{ m.account }}</span>
@@ -113,7 +115,8 @@
         <div class="composer-bar">
           <div class="bar-left">
             <!-- 通道选择器：不选的话用户得手打 qwen/ 前缀才知道走哪条通道 -->
-            <a-select
+            <LabSelect
+              label="试调通道"
               v-model:value="labChannel"
               size="small"
               style="width: 122px"
@@ -126,7 +129,8 @@
               :color="regionStore.current === 'intl' ? 'purple' : 'blue'" size="small">
               {{ regionStore.current === 'intl' ? '国际' : '国内' }}
             </a-tag>
-            <a-select
+            <LabSelect
+              label="试调模型"
               v-model:value="model"
               class="model-select"
               size="small"
@@ -134,10 +138,11 @@
               show-search
               option-filter-prop="label"
             />
-            <a-select v-model:value="streamMode" size="small" style="width: 104px" :options="streamOptions" />
+            <LabSelect label="流式模式" v-model:value="streamMode" size="small" style="width: 104px" :options="streamOptions" />
             <!-- 链路指定（2026-11-06，#15）：traework 三条链路显式试调——
                  自动分流排障时用「按配置」之外的两档压过它。其他通道不显示 -->
-            <a-select
+            <LabSelect
+              label="链路指定"
               v-if="labChannel === 'traework'"
               v-model:value="linkOverride"
               size="small"
@@ -151,7 +156,7 @@
             <span class="hint session-cost">
               本次消耗
               <!-- 与单条消息同口径（max 6 位）：合计是浮点累加，不过 format 会露长尾 -->
-              <b class="num">{{ sessionCost === null ? '—' : sessionCost.toLocaleString('zh-CN', { maximumFractionDigits: 6 }) }}</b>
+              <b class="num">{{ sessionCost === null ? '—' : fmtNum(sessionCost, 6) }}</b>
             </span>
             <button
               class="send-btn"
@@ -204,6 +209,7 @@ import {
 } from '@ant-design/icons-vue'
 import client from '@/api/client'
 import { agentSetupApi } from '@/api/agentsetup'
+import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { channelStore, CHANNELS, isDirectChannel } from '@/stores/channel'
 import { qwenworkApi as qwenApi } from '@/api/qwenwork'
@@ -310,8 +316,13 @@ const wbModelsLoading = ref(false)
 async function loadWbModels() {
   if (wbModelsLoading.value) return
   wbModelsLoading.value = true
+  // 请求发出时钉住通道与区域：慢响应回来时若已经切走，旧数据不能落库——
+  // applyChannel 的「列表非空就跳过」缓存随后会直接采用这批错通道的模型。
+  const chAtStart = labChannel.value
+  const rgAtStart = regionStore.current
   try {
     const { data } = await client.get(`/chatlab/workbuddy-models?region=${regionStore.current}`)
+    if (labChannel.value !== chAtStart || regionStore.current !== rgAtStart) return
     if (labChannel.value === 'workbuddy') modelsError.value = ''
     wbModels.value = data.models || []
   } catch (e: any) {
@@ -327,7 +338,7 @@ async function loadWbModels() {
 // 单选器统一用 'cn'|'intl'，发请求时按通道映射（qoder/workbuddy 的后端都认 intl）
 import { regionStore } from '@/stores/region'
 import { watch as vueWatch } from 'vue'
-import { fmtMs } from '@/utils/format'
+import { fmtMs, fmtNum } from '@/utils/format'
 
 function regionParam(): 'cn' | 'intl' | 'global' | undefined {
   if (labChannel.value === 'traework' || labChannel.value === 'workbuddy') return regionStore.current
@@ -349,8 +360,11 @@ vueWatch(() => regionStore.current, () => {
 async function loadQdModels() {
   if (qdModelsLoading.value) return
   qdModelsLoading.value = true
+  const chAtStart = labChannel.value
+  const rgAtStart = regionStore.current
   try {
     const { data } = await qoderApi.chatlabModels(regionParam() as 'cn' | 'global' | undefined)
+    if (labChannel.value !== chAtStart || regionStore.current !== rgAtStart) return
     if (labChannel.value === 'qoder') modelsError.value = ''
     qdModels.value = data.models || []
   } catch (e: any) {
@@ -365,6 +379,8 @@ async function loadQdModels() {
 async function loadTwModels() {
   if (twModelsLoading.value) return
   twModelsLoading.value = true
+  const chAtStart = labChannel.value
+  const rgAtStart = regionStore.current
   try {
     const { data } = await traeworkApi.models({ region: regionParam() as 'cn' | 'intl' | undefined })
     // 与网关 /v1/models 的 usableIds 同口径（可见 + 对话用途）——上游全量表
@@ -388,6 +404,7 @@ async function loadTwModels() {
         })
       }
     }
+    if (labChannel.value !== chAtStart || regionStore.current !== rgAtStart) return
     if (labChannel.value === 'traework') modelsError.value = ''
     twModels.value = list
   } catch (e: any) {
@@ -402,8 +419,10 @@ async function loadTwModels() {
 async function loadQwModels() {
   if (qwModelsLoading.value) return
   qwModelsLoading.value = true
+  const chAtStart = labChannel.value
   try {
     const { data } = await qwenApi.models()
+    if (labChannel.value !== chAtStart) return
     const list = data.models || []
     // ACP 是独立会话链路（REST 建会话 + WebSocket），模型页的计费自检也走它。
     // chat 桥被账号级模型权限拦住（403 Model is not available for this user）
@@ -461,10 +480,14 @@ async function applyChannel(id: string, force = false) {
 watch(() => channelStore.current, (id) => {
   if (labChannel.value === id) return
   labChannel.value = id
+  // 切通道时中断在途 SSE：否则旧通道的 delta 会继续写进同一条消息，
+  // 表现为「切过去之后回答还在蹦，内容是上一个通道的模型」
+  if (streamCtl) { streamCtl.abort(); streamCtl = null }
   applyChannel(id)
 })
 
 function onChannelChange(id: string) {
+  if (streamCtl) { streamCtl.abort(); streamCtl = null }
   channelStore.set(id)
   applyChannel(id)
 }
@@ -517,8 +540,6 @@ const modelOptions = computed(() => {
   return out
 })
 const modelCount = computed(() => modelOptions.value.length)
-
-const fmtNum = (n: number) => (n || 0).toLocaleString('zh-CN')
 
 async function loadModels() {
   modelsLoading.value = true
@@ -603,6 +624,7 @@ async function send() {
     .filter((m) => m.content && !m.streaming)
     .map((m) => ({ role: m.role, content: m.content }))
 
+  let ctl: AbortController | null = null
   try {
     if (streamMode.value === 'plain') {
       const { data } = await client.post('/chatlab/chat', {
@@ -622,12 +644,13 @@ async function send() {
     }
 
     // 流式：用 fetch 读 SSE（axios 不方便逐块读）
-    streamCtl = new AbortController()
+    ctl = new AbortController()
+    streamCtl = ctl
     const resp = await fetch('/api/admin/chatlab/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
-      signal: streamCtl.signal,
+      signal: ctl.signal,
       body: JSON.stringify({ model: model.value, messages: history, stream: true, region: regionParam(), linkOverride: linkOverride.value }),
     })
     if (!resp.ok) {
@@ -669,10 +692,19 @@ async function send() {
     if (!target.content) target.content = target.error ? '' : '(空回答)'
     await loadSessionCost()
   } catch (e: any) {
-    target.error = e?.message || '请求失败'
-    target.streaming = false
+    if (e?.name === 'AbortError') {
+      // 用户切通道/离开页面主动中断——不是请求失败，不往消息上贴错误
+      target.streaming = false
+    } else {
+      target.error = e?.message || '请求失败'
+      target.streaming = false
+    }
   } finally {
-    sending.value = false
+    // 旧流被切通道中断后，finally 不能关掉新流刚置起的 sending
+    if (streamCtl === ctl) {
+      sending.value = false
+      streamCtl = null
+    }
     await scrollToBottom()
   }
 }
