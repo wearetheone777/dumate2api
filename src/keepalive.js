@@ -143,8 +143,11 @@ function sleepCtx(ms, token) {
   if (token.aborted) return Promise.resolve(false);
   if (!(ms > 0)) return Promise.resolve(true);
   return new Promise((resolve) => {
+    // **不能 unref**：等待期间调用方在 await 它，unref 的定时器不阻止进程
+    // 退出——事件循环一空（CLI、node --test 子进程）进程直接退，promise
+    // 永不 settle（Node 22 实测）。中断路径由 token 的 abort 负责，不靠
+    // 定时器 unref 收尾。
     const t = setTimeout(() => done(true), ms);
-    if (t.unref) t.unref();
     const onAbort = () => done(false);
     token.on(onAbort);
     function finished() { token.off(onAbort); clearTimeout(t); }

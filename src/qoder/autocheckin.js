@@ -89,10 +89,10 @@ const state = {
 let timer = null;
 let abortFlag = false;
 
-const sleep = (ms) => new Promise((r) => {
-  const t = setTimeout(r, Math.max(0, ms));
-  if (t.unref) t.unref();
-});
+// **不能 unref**：这个 sleep 被 runOnce 的账号间间隔 await。unref 的定时器
+// 不阻止进程退出——事件循环一空（CLI 跑 checkin、node --test 子进程）进程
+// 直接退，await 的 promise 永不 settle，整轮签到静默中断（Node 22 实测）。
+const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
 // ── 纯函数（离线可测）────────────────────────────────────────────────────
 

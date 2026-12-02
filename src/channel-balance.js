@@ -247,9 +247,11 @@ function expiringOf(id) {
 /** 超时包装：race 的定时器必须清掉，否则进程里攒一堆待触发的 timer */
 function withTimeout(promise, ms) {
   let timer;
+  // **不能 unref**：race 期间调用方在 await 它。适配器挂起（永不 resolve）
+  // 时事件循环里只剩这个定时器，unref 后 Node 22 直接退出进程，promise
+  // 永不 settle（测试里表现为 cancelledByParent）。清理由 finally 负责。
   const timeout = new Promise((resolve) => {
     timer = setTimeout(() => resolve(null), ms);
-    if (timer.unref) timer.unref();
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
