@@ -1,6 +1,6 @@
 {
   "name": "dumate2api",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "DuMate (Baidu Qianfan desktop agent) to OpenAI/Anthropic compatible API proxy for Codex CLI and Claude Code. The gateway (src/server.js) has zero runtime dependencies; playwright-core is used only by the admin console's login helper.",
   "main": "src/server.js",
   "scripts": {
@@ -12,7 +12,8 @@
     "mock": "node test/mock-upstream.js",
     "test": "node --test \"test/*.test.js\" \"test/unit/*.test.js\"",
     "test:smoke": "node test/smoke.js",
-    "verify": "node test/run-all.js"
+    "verify": "node test/run-all.js",
+    "release:package": "node scripts/package-release.js"
   },
   "engines": {
     "node": ">=18"

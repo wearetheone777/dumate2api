@@ -115,6 +115,30 @@ test('exportZip：days 过滤只取近 N 天；空集产出合法空 ZIP', () =>
   assert.strictEqual(none.body.readUInt16LE(none.body.length - 22 + 10), 0);
 });
 
+test('buildZip 可执行位：传 mode 时中央目录 external attrs 带 Unix 权限，不传保持 0', () => {
+  const la = freshModule();
+  const a = Buffer.from('#!/bin/sh\necho hi\n');
+  const b = Buffer.from('plain\n');
+  const zip = la.buildZip([
+    { name: 'start.sh', data: a, mode: 0o755 },
+    { name: 'README.md', data: b },
+  ]);
+  // 中央目录从 EOCD 里取偏移
+  const eocdOff = zip.length - 22;
+  const cdOff = zip.readUInt32LE(eocdOff + 16);
+  // 第一条中央目录：version made by 高字节 3（Unix）、external attrs 高 16 位 = 0o755
+  assert.strictEqual(zip.readUInt16LE(cdOff + 4), 0x0314, 'version made by = Unix / 2.0');
+  const ext1 = zip.readUInt32LE(cdOff + 38);
+  assert.strictEqual((ext1 >>> 16) & 0o777, 0o755, 'external attrs 高位是 0o755');
+  assert.strictEqual(ext1 & 0x20, 0x20, '低字节保留 ARCHIVE 属性');
+  // 第二条中央目录：不传 mode → 与原行为一致（version made by 20、attrs 全 0）
+  const name1Len = zip.readUInt16LE(cdOff + 28);
+  const cd2 = cdOff + 46 + name1Len;
+  assert.strictEqual(zip.readUInt32LE(cd2), 0x02014b50, '第二条中央目录签名');
+  assert.strictEqual(zip.readUInt16LE(cd2 + 4), 20, '不传 mode 时 version made by 保持 20');
+  assert.strictEqual(zip.readUInt32LE(cd2 + 38), 0, '不传 mode 时 external attrs 全 0');
+});
+
 test('GET /export 路由：days 越界 400；合法天数回 ZIP 响应头 + 二进制体', () => {
   const dir = tmpDir();
   process.env.DUMATE_ADMIN_DATA = dir;

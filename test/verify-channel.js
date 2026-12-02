@@ -1,11 +1,60 @@
 // test/verify-channel.js - 通道过滤 + 积分归因配对的离线验证
 //
 // 不依赖正在运行的网关/管理端：直接复用管理端路由与 qwenwork 模块，
-// 用真实落盘数据（data/requests.jsonl、data/qwenwork-credits.jsonl）
+// 用落盘数据（data/requests.jsonl、data/qwenwork-credits.jsonl）
 // 跑一遍过滤与配对逻辑，把结果打出来。
 //
 // 用途：改完通道过滤或积分归因后，一条命令确认「搭子/千问的数字对得上」，
 // 而不必手工点一遍四个页面。
+//
+// **干净检出（CI）下自动播种**：本机有历史请求时按真实数据验证；没有时
+// （新 clone / 全新数据目录）写一份最小合成数据到临时目录再跑——否则
+// 「全部通道时返回 by_channel」这类断言会因为空集而失败，验证的就不再是
+// 过滤逻辑，而是「本机恰好有数据」。
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+
+function requestsFile() {
+  return path.join(process.env.DUMATE_ADMIN_DATA || path.join(ROOT, 'data'), 'requests.jsonl');
+}
+
+function hasRealData() {
+  try { return fs.statSync(requestsFile()).size > 0; } catch (e) { return false; }
+}
+
+/** 最小合成数据：两条请求（搭子 + 千问）与一条千问积分归因，够跑全部断言 */
+function seed(dir) {
+  const now = Date.now();
+  const rows = [
+    {
+      ts: now - 60000, channel: 'dumate', model: 'model-text', status: 200, ms: 1200,
+      first_token_ms: 300, input_tokens: 100, output_tokens: 50, total_tokens: 150, req_id: 'seed-dm-1',
+    },
+    {
+      ts: now - 30000, channel: 'qwenwork', model: 'qwen/flash', status: 200, ms: 900,
+      first_token_ms: 400, input_tokens: 80, output_tokens: 40, total_tokens: 120, req_id: 'seed-qw-1',
+    },
+  ];
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'requests.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  fs.writeFileSync(
+    path.join(dir, 'qwenwork-credits.jsonl'),
+    JSON.stringify({ req_id: 'seed-qw-1', total: 1.25, balance: 98.75, account: 'seed', concurrent: false, ts: now - 29000 }) + '\n'
+  );
+}
+
+let tmpData = null;
+if (!hasRealData()) {
+  tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'd2a-verify-channel-'));
+  process.env.DUMATE_ADMIN_DATA = tmpData;
+  seed(tmpData);
+  console.log('（本机无历史请求，已播种合成数据到临时目录）');
+}
+
+// env 钉住之后才 require——reqlog / credits 在 require 或调用时读 DUMATE_ADMIN_DATA
 const usage = require('../src/admin/routes/usage');
 const reqlogs = require('../src/admin/routes/reqlogs');
 const reqlog = require('../src/reqlog');
@@ -94,5 +143,6 @@ function check(label, cond, detail) {
   console.log('');
 
   console.log(failures === 0 ? '全部通过' : `${failures} 项失败`);
+  if (tmpData) { try { fs.rmSync(tmpData, { recursive: true, force: true }); } catch (e) { /* 下次系统清理 */ } }
   process.exit(failures === 0 ? 0 : 1);
 })();
