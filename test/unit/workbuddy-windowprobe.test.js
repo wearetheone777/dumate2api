@@ -71,10 +71,15 @@ const cap6004 = (wall) => JSON.stringify({ code: 6004, msg: `usage exceeds frequ
 // 用例会在真实时间越过它的那天翻转行为**——rescheduled 的守卫是「新墙钟
 // 必须晚于 now」，'2026-11-29 12:00:00' 一过这条用例就变成 retry（实测
 // 稳定失败）。所以墙钟一律相对 now 生成。
+//
+// **必须按北京时间生成**：parseRateLimitReset 把无时区标记的墙钟按 +08:00
+// 解读（上游文案面向北京时间用户）。按本机时区生成时，CI（TZ=UTC）算出的
+// 「未来 1 小时」会被解析成 8 小时前，rescheduled 用例必挂——测试辅助函数
+// 的时区假设必须与产品代码一致。
 const futureWall = (msAhead = 3600_000) => {
-  const d = new Date(Date.now() + msAhead);
+  const d = new Date(Date.now() + msAhead + 8 * 3600_000); // 北京时间墙钟
   const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`;
 };
 
 const sse = (frames) => Readable.from(frames.map((f) => `data: ${f}\n\n`));
