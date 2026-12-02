@@ -34,6 +34,17 @@ Claude Code ──── Anthropic ────────┼──→ DuMate2A
 
 ## 快速开始
 
+**方式一：下载发行包（推荐）**——[Releases](https://github.com/wearetheone777/dumate2api/releases) 里的 `dumate2api-v<版本>.zip` 解压即跑，只需本机有 **Node 18+**（前端已构建、唯一运行期依赖 `playwright-core` 已打进包，不需要 git / pnpm）：
+
+```bash
+unzip dumate2api-v2.1.0.zip && cd dumate2api-v2.1.0
+./start.sh              # macOS / Linux（Windows 双击 start.bat）
+```
+
+包内布局与仓库根一致（`src/` + `web/dist/` + 启动脚本 + `data/` 运行时生成），缺的是 `test/` / `tools/` / `web/src` 与根目录探针脚本——要改代码或跑测试请用下面的方式二。每个包附 `.sha256`，`sha256sum -c` 可校验。
+
+**方式二：从源码跑**：
+
 ```bash
 git clone <repo-url> && cd dumate2api
 pnpm install               # 推荐：仓库锁文件是 pnpm-lock.yaml
@@ -285,6 +296,12 @@ node test/probe-oai.js / probe-anth.js    # 原始 SSE 探针（需网关在线�
 ```
 
 > `npm test` / `npm run test:smoke` 同样可用。全量跑偶有因并发负载/环境串扰失败的，**单跑复核——单跑绿就不是回归**。
+
+## 发行
+
+维护者发版：`pnpm release:package` 产出 `release/dumate2api-v<版本>.zip` + `.sha256`（版本取 `package.json`，`--version=` 可覆盖，`--no-deps` 不打包 `playwright-core`）。打 tag 推上来后，`.github/workflows/release.yml` 会装依赖 → 构建前端 → 跑全量离线回归 → 打包 → 建 GitHub Release 并挂资产（已存在同名 Release 时先删再建，可安全重跑）。
+
+脚本会先查 `web/dist` 是否比 `web/src` 新，旧了给警告但不阻断——纯后端发版不必重建前端。
 
 ## 数据与凭证
 

@@ -62,5 +62,8 @@ skill-categories.json
 # --- 本地会话产物（Claude Code 运行时状态，不属项目资产）---
 .claude/
 
+# --- 发行打包产物（scripts/package-release.js 生成，随 Release 上传）---
+release/
+
 # --- Archify 生成的图（本地产物，单文件 HTML，不属项目资产）---
 .archify/

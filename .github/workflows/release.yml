@@ -1,0 +1,85 @@
+name: release
+
+# 打「解压即跑」发行包并挂到 GitHub Release。
+#
+# 为什么不发多平台二进制：本仓库是纯 Node（网关零第三方依赖，唯一运行期
+# 依赖 playwright-core 纯 JS），一份 zip 三平台通用；Go 生态那种交叉编译
+# 多平台二进制在这里没有对应收益（详见 README「发行与部署」）。
+#
+# 触发：推 v* tag，或在 Actions 页手动跑（workflow_dispatch 只产出 artifact，
+# 不建 Release）。**不要**用 release event 触发——本工作流自己创建 release。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write   # 创建 Release 并上传资产
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # --generate-notes 要完整 tag 历史才能找出上一个版本
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 安装依赖（根 + web，pnpm 12，lockfile 权威）
+        run: |
+          npm install -g pnpm@12 --silent
+          pnpm install --frozen-lockfile
+          cd web && pnpm install --frozen-lockfile
+
+      - name: 构建前端
+        run: cd web && pnpm build
+
+      - name: 离线回归（单测 + 全部 verify 脚本）
+        run: |
+          # 全量跑偶有并发/环境串扰导致的假失败（仓库文档记录过的模式）：
+          # 失败时整套重跑一次再判——单跑绿就不是回归。
+          node test/run-all.js || node test/run-all.js
+
+      - name: 打发行包
+        run: |
+          # 版本号取 tag（v2.1.0 → 2.1.0），保证包名与 Release 一致；
+          # 手动触发（无 tag）时回落 package.json 里的版本。
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            node scripts/package-release.js --version="${GITHUB_REF_NAME#v}"
+          else
+            node scripts/package-release.js
+          fi
+
+      - name: 校验产物（zip 完整 + sha256 可校验）
+        run: |
+          cd release
+          ls -l
+          for z in *.zip; do
+            unzip -tq "$z"
+            sha256sum -c "$z.sha256"
+          done
+
+      - name: 上传 artifact（手动触发时也能拿到包）
+        uses: actions/upload-artifact@v4
+        with:
+          name: dumate2api-release
+          path: release/*
+          if-no-files-found: error
+
+      - name: 创建 / 更新 GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          # 已存在同名 Release（重跑本工作流）时先删掉再建，避免 gh 报 422
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release delete "$TAG" --yes
+          fi
+          gh release create "$TAG" release/* \
+            --title "$TAG" \
+            --generate-notes \
+            --verify-tag

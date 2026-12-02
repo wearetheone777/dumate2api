@@ -8,21 +8,56 @@
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-02
+
+> 自 2.0.0 起 85 个提交：全平台运行、WorkBuddy 通道大幅补全、管理端十四个落地批次、
+> 前端一轮系统性打磨，以及**发行包**（本版起 Release 附 `dumate2api-v<版本>.zip`）。
+
 ### Added
 
-- **WSL 下搭子账号可自动登录**（`src/login-browser.js`）：WSL 里通常没有 Linux 浏览器，
-  原先只能手动粘 cookie。现在改用 **CDP 桥接**——用 PowerShell 在 Windows 宿主拉起 Edge
-  （独立 profile + 远程调试端口），Node 侧 `chromium.connectOverCDP` 连上读 cookie。
-  - playwright 的 stdio 管道跨不了 WSL/Windows 边界，CDP 走 TCP 可以（WSL2 localhost 转发实测可达）
-  - 零安装、零 sudo：只用宿主已有的 Edge/Chrome
-  - 取消/成功后自动关闭 Windows 侧浏览器进程，不碰用户的日常 Edge
-  - 端口默认 9333，`DUMATE_WSL_CDP_PORT` 可改
-  - 新增 `test/unit/login-browser-wsl.test.js`（7 项，锁路径换算与探测语义）
+- **发行包**：`pnpm release:package`（`scripts/package-release.js`，零依赖）产出
+  `release/dumate2api-v<版本>.zip` + `.sha256`——内含 `src/`、已构建的 `web/dist/`、
+  启动脚本、`docs/` 与唯一运行期依赖 `playwright-core`，解压即跑（只需 Node 18+）。
+  推送 `v*` tag 时 `.github/workflows/release.yml` 自动构建、跑全量离线回归并创建 Release。
+  - `src/admin/logarchive.js` 的 `buildZip` 补 POSIX 可执行位（`mode` 可选字段），
+    保证 `start.sh` 解压后仍带 `+x`；日志导出路径行为不变（新增单测锁定）。
+- **macOS / Linux 全平台运行**（`feat(platform)`）：网关与四条直连通道纯 Node 可用，
+  仓库带 `start.sh` / `stop.sh` / `restart.sh`；管理端登录器在 WSL 下走 CDP 桥接，
+  用 Windows 宿主 Edge 完成搭子账号自动登录。
+- **WorkBuddy 通道补全**：音频 TTS + ASR 双端点、agenttool 搜索/抓取 + embeddings、
+  6004 模型额度窗口探针、打卡候选模型序列（免费优先 + 预算 + 退避）、
+  模型规则按账号 deny/allow、成长任务补领、GitHub 融合批批次二~七。
+- **管理端十四个落地批次**：备份分区表（导出/预览/导入）、账号回收站（30 天可恢复）、
+  存储管理、运行日志三频道内存环 + 每日 JSONL 归档 + ZIP 导出、用量页 CSV/Top10 +
+  积分账单预热缓存、账号卡临期角标、`channels.def.json` 通道能力声明单一事实、
+  余额趋势视图、侧栏平铺与五组页面合并为 tab、余额趋势观测闭环 + 全通道额度行跳转。
+- **Qoder**：HungerG 活动模型（`hmodel` key 实锤、双区提供、免费窗口治理）、
+  GitHub Qoder 融合批 + 四通道凭证退场口径。
+- **千问**：融合 GitHub 调研与 MaaS 直连链路。
+- **跨通道账号导入 / 导出**（`account-transfer`）。
+- **长度截断无缝续写**（`feat(pool)`）：`finish_reason=length` 且纯文本时同账号补发，
+  帧接进同一条 SSE（`DUMATE_CONTINUE_RETRY` / `DUMATE_CONTINUE_MAX`）。
+- **前端系统性打磨**：`LabSelect` 全站可访问控件名、表格 `scope="col"`、
+  开关/数值框 `aria-label`、请求日志内层 tab 进 URL、积分页三张账号表数值列排序、
+  长表粘性表头、`manualChunks` 拆分（入口块 1.6MB → 业务改动只重下小块）、
+  余额趋势视图、图搜裂图降级、标签页标题跟随路由。
+
+### Fixed
+
+- **前端一轮巡检**（数十项）：LabSelect 事件丢失、空态说谎、竞态覆盖、
+  窄屏溢出、切通道后图表空白（echarts 实例失联）、写操作静默失败、
+  浅色主题对比度、深色状态色重映射、请求日志长端点撑高行高等。
+- **WorkBuddy**：月度刷新池不再算临期作废包，FEFO 同时过滤已用完包。
+- **搭子**：桌面链路使用发现端口转发（issue #8）。
+- **测试**：`verify-channel.js` 在干净检出（CI）下自动播种合成数据——
+  原先依赖本机 `data/requests.jsonl`，空集会让断言必挂；
+  修两个跨日/过期导致的时间依赖失败；`windowprobe` 测试墙钟改相对时刻。
 
 ### Changed
 
-- 手动粘贴的引导文案改准：原先写「全选复制所有 cookie」——DevTools 的 Cookie 表格
-  不支持多选，且 `BDUSS` 是 HttpOnly 拿不到。改为「Network 面板找 Request Headers 的 Cookie 行」。
+- 搭子「手动粘贴 cookie」的引导文案改准：原先写「全选复制所有 cookie」——
+  DevTools 的 Cookie 表格不支持多选，且 `BDUSS` 是 HttpOnly 拿不到。
+  改为「Network 面板找 Request Headers 的 Cookie 行」。
 
 ## [2.0.0] - 2026-11-23
 
@@ -73,5 +108,6 @@
 五通道（搭子 / 千问办公 / TRAE Work / Qoder / WorkBuddy）+ 三协议网关，逐批落地记录见
 [docs/LANDING-ARCHIVE-2026-11.md](docs/LANDING-ARCHIVE-2026-11.md)。
 
-[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.1.0
 [2.0.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.0.0

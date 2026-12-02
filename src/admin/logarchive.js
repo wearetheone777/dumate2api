@@ -140,9 +140,14 @@ function buildZip(files) {
     local.writeUInt16LE(0, 28);          // extra len
     chunks.push(local, nameBuf, payload);
 
+    // 可选的 POSIX 权限位（f.mode，如 0o755）。不传时保持原行为（DOS 属主、
+    // external attrs 全 0）——日志导出用不到可执行位，但 scripts/package-release.js
+    // 打发行包时必须保住 start.sh 的 +x，否则 unzip 后脚本跑不了。
+    const hasMode = Number.isInteger(f.mode);
     const cd = Buffer.alloc(46);
     cd.writeUInt32LE(0x02014b50, 0);
-    cd.writeUInt16LE(20, 4);             // version made by
+    // version made by：高字节 = 宿主系统（3 = Unix），低字节 = ZIP 版本 2.0
+    cd.writeUInt16LE(hasMode ? 0x0314 : 20, 4);
     cd.writeUInt16LE(20, 6);             // version needed
     cd.writeUInt16LE(0, 8);              // flags
     cd.writeUInt16LE(method, 10);
@@ -156,7 +161,8 @@ function buildZip(files) {
     cd.writeUInt16LE(0, 32);             // comment len
     cd.writeUInt16LE(0, 34);             // disk number start
     cd.writeUInt16LE(0, 36);             // internal attrs
-    cd.writeUInt32LE(0, 38);             // external attrs
+    // external attrs：高 16 位是 Unix mode，低位 0x20 = FILE_ATTRIBUTE_ARCHIVE
+    cd.writeUInt32LE(hasMode ? (((f.mode & 0xffff) << 16) | 0x20) >>> 0 : 0, 38);
     cd.writeUInt32LE(offset, 42);        // local header 偏移
     central.push(Buffer.concat([cd, nameBuf]));
 
