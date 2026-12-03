@@ -30,6 +30,7 @@
     </a-alert>
 
     <a-alert v-if="err" type="warning" show-icon class="mt-4" :message="err" />
+    <a-alert v-if="proQueryErr" type="warning" show-icon class="mt-4" :message="proQueryErr" />
 
     <a-card :bordered="false">
       <div class="flex items-center justify-between mb-3">
@@ -44,8 +45,12 @@
         </div>
       </div>
 
+      <!-- 三态：加载中（skeleton）/ 读取失败（err 见上方横幅）/ 真没账号。
+           失败时说「还没有 Qoder 账号」会把故障说成配置问题 -->
       <a-empty v-if="!rows.length && !loading"
-        :description="`还没有${regionStore.current === 'intl' ? '国际版（qoder.sh）' : '国内版（qoder.com.cn）'} Qoder 账号`">
+        :description="err
+          ? `读取 Qoder 账号失败：${err}`
+          : `还没有${regionStore.current === 'intl' ? '国际版（qoder.sh）' : '国内版（qoder.com.cn）'} Qoder 账号`">
         <a-button type="primary" @click="openLogin">添加第一个账号</a-button>
       </a-empty>
 
@@ -97,21 +102,17 @@
                 </div>
               </div>
               <a-switch
+                :aria-label="`启用账号 ${a.nickname || a.uid || a.id}`"
                 size="small"
                 :checked="a.enabled"
-                :disabled="readonly"
+                :loading="busy[a.id]"
+                :disabled="readonly || busy[a.id]"
                 @change="(v: boolean) => toggle(a, v)"
               />
             </div>
 
-            <a-alert
-              v-if="a.lastError"
-              :type="lastErrorFresh(a) ? 'error' : 'warning'"
-              :message="errorWhen(a.lastErrorAt) + a.lastError"
-              show-icon
-              class="mt-2"
-              style="padding: 4px 8px"
-            />
+            <ErrorBanner v-if="a.lastError" :type="lastErrorFresh(a) ? 'error' : 'warning'"
+              :message="errorWhen(a.lastErrorAt) + a.lastError" cls="mt-2" alert-style="padding: 4px 8px" />
 
             <!-- 今日签到状态。
                  判据是**只读**的 /campaigns（claimStatus），查它不会触发领取——
@@ -192,7 +193,7 @@
             <div v-if="grantOf(a.id)" class="mt-2 text-xs">
               <span class="text-slate-500">最早到期：</span>
               <span :class="remainColor(grantOf(a.id)!.expiresAt) === 'red' ? 'text-red-600' : remainColor(grantOf(a.id)!.expiresAt) === 'orange' ? 'text-orange-700' : 'text-slate-400'">
-                {{ new Date(grantOf(a.id)!.expiresAt).toLocaleDateString('zh-CN') }}
+                {{ fmtDate(grantOf(a.id)!.expiresAt) }}
                 （{{ remainText(grantOf(a.id)!.expiresAt) }}，推算剩余
                 {{ grantOf(a.id)!.estimatedRemaining == null ? '—' : fmtQw(grantOf(a.id)!.estimatedRemaining) }}）
               </span>
@@ -231,9 +232,9 @@
                 >
                   <a-button size="small" :loading="proBusy[a.id]">领 Pro 福利包</a-button>
                 </a-popconfirm>
-                <a-button size="small" v-if="!readonly && !a.preferred" @click="setMain(a)">设为主账号</a-button>
+                <a-button size="small" v-if="!readonly && !a.preferred" :loading="busy[a.id]" :disabled="busy[a.id]" @click="setMain(a)">设为主账号</a-button>
                 <a-popconfirm v-if="!readonly" title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
-                  <a-button size="small" danger>删除</a-button>
+                  <a-button size="small" danger :loading="busy[a.id]" :disabled="busy[a.id]">删除</a-button>
                 </a-popconfirm>
               </div>
             </div>
@@ -243,7 +244,7 @@
     </a-card>
 
     <!-- ============ 添加账号（device flow）============ -->
-    <a-modal v-model:open="loginOpen" title="添加 Qoder 账号" :footer="null" width="640">
+    <a-modal v-model:open="loginOpen" title="添加 Qoder 账号" :footer="null" width="min(640px, calc(100vw - 32px))">
       <a-steps :current="loginStep" size="small" class="mb-4">
         <a-step title="选择区域并生成链接" />
         <a-step title="浏览器登录" />
@@ -279,7 +280,7 @@
           </template>
         </a-alert>
         <div class="text-xs text-slate-400 mb-2">登录链接（如按钮失效可手动复制）</div>
-        <a-textarea :value="loginUrl" :rows="3" readonly class="font-mono text-xs" />
+        <a-textarea :value="loginUrl" aria-label="登录授权链接" :rows="3" readonly class="font-mono text-xs" />
         <div class="mt-3 flex gap-2">
           <a-button @click="cancelLogin">取消</a-button>
           <a-button type="primary" @click="startPolling">已登录，开始取票</a-button>
@@ -303,8 +304,9 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch, onUnmounted } from 'vue'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 import PageHeader from '@/components/PageHeader.vue'
+import ErrorBanner from '@/components/ErrorBanner.vue'
 import TrashButton from '@/components/TrashButton.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import { channelStore, isQoder } from '@/stores/channel'
@@ -314,7 +316,7 @@ import { qoderApi } from '@/api/qoder'
 import type { QoderAccount, QoderCreditRow, QoderGrant } from '@/api/qoder'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
 import { remainText, remainColor } from '@/utils/remain'
-import { fmtTimeShort, fmtQw, fmtNum, fmtTime } from '@/utils/format'
+import { fmtDate, fmtTimeShort, fmtQw, fmtNum, fmtTime } from '@/utils/format'
 
 // message 走 App.useApp() 的实例，App.vue 已包 <a-app>（静态 import 会拿不到上下文主题）
 const { message } = App.useApp()
@@ -329,10 +331,14 @@ const err = ref('')
 const loading = ref(false)
 const checkinLoading = ref(false)
 const checkinBusy = reactive<Record<number, boolean>>({})
+// 账号级写操作（启停/设主/删除）的在途标记：与签到 busy 分开，
+// 免得开关转圈时签到按钮也跟着转
+const busy = reactive<Record<number, boolean>>({})
 // Pro 福利包：一次性领取（+1800），资格是只读查询。true 才显示按钮，
 // null（查不出）不显示——不拿一个没查到的事实催用户点。
 const proBusy = reactive<Record<number, boolean>>({})
 const proEligibility = ref<Record<number, boolean>>({})
+const proQueryErr = ref('')
 const proEligible = (id: number) => proEligibility.value[id] === true
 
 const enabledCount = computed(() => rows.value.filter((a) => a.enabled).length)
@@ -340,7 +346,11 @@ const enabledCount = computed(() => rows.value.filter((a) => a.enabled).length)
 const checkedInCount = computed(() => credits.value.filter((c) => c.checkedIn === true).length)
 const subText = computed(() => 'Qoder 多账号池（凭证自持，device flow 取票）')
 
-const creditOf = (id: number) => credits.value.find((c) => c.id === id) || null
+// 按 id 建索引：一张卡片的模板里 creditOf(a.id) 出现 20+ 次，
+// 逐次 Array.find 在几十个账号时是 O(行×卡) 的线性扫描，轮询/签到回写会
+// 把整表重画放大成无谓开销。credits 一变就重建 Map，渲染时只做一次哈希查。
+const creditById = computed(() => new Map(credits.value.map((c) => [c.id, c])))
+const creditOf = (id: number) => creditById.value.get(id) || null
 
 // 临期角标（批次二十一）：grants 账本 → credits 行的 expiring* 字段。
 // 有临期批次才出标签（快照通道拿不到金额，qoder 恰好两样都有）。
@@ -440,6 +450,8 @@ const loginError = ref('')
 const urlLoading = ref(false)
 const waitedMs = ref(0)
 let timer: number | null = null
+// 连续轮询失败计数（瞬时错误不终止流程，只累计供排障/日志）
+let pollFails = 0
 const waitedText = computed(() => {
   const s = Math.floor(waitedMs.value / 1000)
   return `${Math.floor(s / 60)} 分 ${s % 60} 秒`
@@ -477,6 +489,7 @@ function startPolling() {
   loginStep.value = 2
   loginError.value = ''
   waitedMs.value = 0
+  pollFails = 0
   stopTimer()
   const started = Date.now()
   timer = window.setInterval(async () => {
@@ -488,6 +501,8 @@ function startPolling() {
     }
     try {
       const { data } = await qoderApi.loginPoll(loginNonce.value)
+      // 成功/后端明确失败才算终态；网络抖动不该一次就打死整个流程
+      pollFails = 0
       if (data.status === 'ok') {
         stopTimer()
         message.success(`已添加账号：${data.account?.nickname || data.account?.id || ''}`)
@@ -500,8 +515,10 @@ function startPolling() {
         loginError.value = data.error || '取票失败'
       }
     } catch (e: any) {
-      stopTimer()
-      loginError.value = e?.response?.data?.error || '取票请求失败'
+      // 连续失败只累计、不停止：5 分钟总超时由上面的 waitedMs 负责。
+      // 一次抖动（后端重启/网络瞬断）就 stopTimer 会把还在等待授权的用户踢出去
+      pollFails += 1
+      loginError.value = ''
     }
   }, 2000)
 }
@@ -528,7 +545,9 @@ async function load() {
       qoderApi.status(r),
       qoderApi.credits(r).catch(() => ({ data: { rows: [] as QoderCreditRow[] } })),
       qoderApi.grants(365, r).catch(() => ({ data: { rows: [] as QoderGrant[] } })),
-      qoderApi.proEligibility().catch(() => ({ data: { rows: [], note: '' } })),
+      qoderApi.proEligibility().catch(() => ({
+        data: { rows: [], note: '', queryFailed: true },
+      })),
     ])
     if (seq !== loadSeq) return
     rows.value = s.data.rows || []
@@ -539,6 +558,8 @@ async function load() {
       if (r.eligible === true) next[r.id] = true
     }
     proEligibility.value = next
+    // 资格查询失败时领取按钮完全不显示——不说清楚会被读成「没有这个福利」
+    proQueryErr.value = (p.data as any)?.queryFailed ? 'Pro 资格查询失败，暂不显示领取入口' : ''
     err.value = s.data.error || ''
   } catch (e: any) {
     if (seq !== loadSeq) return
@@ -546,6 +567,7 @@ async function load() {
     credits.value = []
     grants.value = []
     proEligibility.value = {}
+    proQueryErr.value = ''
     err.value = e?.response?.data?.error || e?.message || '读取 Qoder 账号失败'
   } finally {
     if (seq === loadSeq) loading.value = false
@@ -553,18 +575,33 @@ async function load() {
 }
 
 async function toggle(a: QoderAccount, v: boolean) {
-  try { await qoderApi.patchAccount(a.id, { enabled: v }); await load() }
-  catch (e: any) { message.error(e?.response?.data?.error || '更新失败') }
+  if (busy[a.id]) return
+  busy[a.id] = true
+  try {
+    await qoderApi.patchAccount(a.id, { enabled: v })
+    message.success(v ? '已启用' : '已停用')
+    await load()
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '更新失败')
+    // 失败要回弹到服务端状态，否则开关停在用户点的位置就成了假状态
+    await load()
+  } finally { busy[a.id] = false }
 }
 
 async function setMain(a: QoderAccount) {
-  try { await qoderApi.patchAccount(a.id, { preferred: true }); await load() }
+  if (busy[a.id]) return
+  busy[a.id] = true
+  try { await qoderApi.patchAccount(a.id, { preferred: true }); await load(); message.success('已设为主账号') }
   catch (e: any) { message.error(e?.response?.data?.error || '设置失败') }
+  finally { busy[a.id] = false }
 }
 
 async function remove(a: QoderAccount) {
+  if (busy[a.id]) return
+  busy[a.id] = true
   try { await qoderApi.removeAccount(a.id); await load(); message.success('已移入回收站（30 天内可恢复）') }
   catch (e: any) { message.error(e?.response?.data?.error || '删除失败') }
+  finally { busy[a.id] = false }
 }
 
 async function checkinOne(a: QoderAccount) {

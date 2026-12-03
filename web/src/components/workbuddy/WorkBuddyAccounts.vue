@@ -8,7 +8,7 @@
           label="分组筛选"
           v-model:value="groupFilter"
           size="small"
-          style="width: 132px"
+          style="width: 132px; max-width: 100%"
           :options="groupOptions"
           placeholder="全部分组"
           allow-clear
@@ -19,7 +19,7 @@
           label="排序方式"
           v-model:value="sortMode"
           size="small"
-          style="width: 128px"
+          style="width: 128px; max-width: 100%"
           :options="sortOptions"
         />
         <a-button size="small" class="ghost-btn" :loading="loading" :disabled="readonly || !enabledCount" @click="checkinAll">
@@ -70,6 +70,13 @@
       :message="status.error || '通道不可用'"
     />
 
+    <a-alert v-if="oauthUrl" type="warning" show-icon class="mb-3" message="授权页被浏览器拦截">
+      <template #description>
+        <a :href="oauthUrl" target="_blank" rel="noopener">点此手动打开授权页 →</a>
+        <span class="text-xs text-slate-400 ml-2">完成登录后点「浏览器登录」重新发起即可自动导入。</span>
+      </template>
+    </a-alert>
+
     <!-- OAuth 登录进行中：说明轮询状态与多账号做法 -->
     <a-alert v-if="oauthPolling" type="info" show-icon>
       <template #message>等待浏览器完成登录…（最长 10 分钟，每 2 秒检查一次）</template>
@@ -80,7 +87,7 @@
     </a-alert>
 
     <a-card :bordered="false">
-      <div class="flex items-center justify-between mb-3">
+      <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
         <div>
           <span class="section-title">账号列表</span>
           <span class="hint-text ml-2">
@@ -100,7 +107,15 @@
         <span v-else class="text-xs text-slate-400">额度尚未读取</span>
       </div>
 
-      <a-empty v-if="!filteredRows.length && !loading" :description="groupFilter ? `分组「${groupFilter}」下没有账号` : `还没有${isIntl ? '国际' : '国内'}版账号`">
+      <!-- 三态：加载中（skeleton）/ 通道不可用（status.error 见上方横幅）/
+           筛选太窄（分组）/ 真没账号。分组筛选下无结果与「没账号」是
+           两件事——前者放宽分组就有，后者得去登录 -->
+      <a-empty v-if="!filteredRows.length && !loading"
+        :description="status && !status.ready
+          ? `通道不可用，账号列表读不到：${status.error || '未知原因'}`
+          : groupFilter
+            ? `分组「${groupFilter}」下没有账号——换个分组或清掉分组筛选再看`
+            : `还没有${isIntl ? '国际' : '国内'}版账号`">
         <a-button type="primary" :loading="oauthLoading" @click="startOauthLogin">浏览器登录添加账号</a-button>
         <a-button class="ml-2" @click="importOpen = true">其他方式导入</a-button>
       </a-empty>
@@ -128,7 +143,7 @@
                     @keydown.space.prevent="openGroup(a)"
                   >{{ a.group }}</a-tag>
                   <!-- 改名：后端 PATCH 支持 nickname，此前一直没有入口 -->
-                  <a-button type="text" size="small" class="ml-1" style="padding: 0 4px" aria-label="改名" title="改名" @click="openRename(a)">
+                  <a-button type="text" size="small" class="ml-1 wb-icon-btn" aria-label="改名" title="改名" @click="openRename(a)">
                     <EditOutlined />
                   </a-button>
                 </div>
@@ -143,19 +158,14 @@
                 :aria-label="`启用账号 ${a.nickname || a.uid || a.id}`"
                 size="small"
                 :checked="a.enabled"
-                :disabled="readonly"
+                :loading="busy[a.id]"
+                :disabled="readonly || busy[a.id]"
                 @change="(v: boolean) => toggle(a, v)"
               />
             </div>
 
-            <a-alert
-              v-if="a.lastError"
-              :type="errFresh(a) ? 'error' : 'warning'"
-              :message="errorWhen(errAt(a)) + a.lastError"
-              show-icon
-              class="mt-2"
-              style="padding: 4px 8px"
-            />
+            <ErrorBanner v-if="a.lastError" :type="errFresh(a) ? 'error' : 'warning'"
+              :message="errorWhen(errAt(a)) + a.lastError" cls="mt-2" alert-style="padding: 4px 8px" />
 
             <div class="mt-3 grid grid-cols-2 gap-2 text-sm">
               <div>
@@ -208,7 +218,7 @@
                 <span class="font-mono">{{ a.proxy }}</span>
               </a-tag>
               <span v-else class="text-slate-400">直连</span>
-              <a-button type="text" size="small" style="padding: 0 4px" aria-label="配置代理" title="配置代理" @click="openProxy(a)">
+              <a-button type="text" size="small" class="wb-icon-btn" aria-label="配置代理" title="配置代理" @click="openProxy(a)">
                 <EditOutlined />
               </a-button>
             </div>
@@ -217,7 +227,7 @@
               <span class="text-slate-400">分组</span>
               <span v-if="a.group" class="text-slate-500">{{ a.group }}</span>
               <span v-else class="text-slate-400">未分组</span>
-              <a-button type="text" size="small" style="padding: 0 4px" aria-label="配置分组" title="配置分组" @click="openGroup(a)">
+              <a-button type="text" size="small" class="wb-icon-btn" aria-label="配置分组" title="配置分组" @click="openGroup(a)">
                 <EditOutlined />
               </a-button>
             </div>
@@ -247,7 +257,7 @@
     </a-card>
 
     <!-- 导入账号：两条路——客户端认证文件导入 / 手动粘贴 token（登录流程后置） -->
-    <a-modal v-model:open="importOpen" title="导入 WorkBuddy 账号" :footer="null" width="560">
+    <a-modal v-model:open="importOpen" title="导入 WorkBuddy 账号" :footer="null" width="min(560px, calc(100vw - 32px))">
       <a-alert type="info" show-icon class="mb-3">
         <template #message>当前导入到{{ isIntl ? '国际版' : '国内版' }}</template>
         <template #description>
@@ -282,7 +292,7 @@
 
     <!-- 详情：完整字段 + 逐包明细（含到期）。credits 里的 packages 从来没在
          账号页展示过——「哪个包快过期」要进详情才看得见 -->
-    <a-modal v-model:open="detailOpen" :title="`账号详情 · ${detailRow?.nickname || detailRow?.uid || ''}`" :footer="null" width="560">
+    <a-modal v-model:open="detailOpen" :title="`账号详情 · ${detailRow?.nickname || detailRow?.uid || ''}`" :footer="null" width="min(560px, calc(100vw - 32px))">
       <template v-if="detailRow">
         <a-descriptions :column="1" size="small" bordered class="mb-3">
           <a-descriptions-item label="UID"><span class="font-mono text-xs">{{ detailRow.uid || '—' }}</span></a-descriptions-item>
@@ -316,7 +326,7 @@
             <span class="num">
               {{ fmtCredit(p.remainPrecise ?? p.remain) }}
               <span class="text-slate-400">/ {{ p.size || '—' }}</span>
-              <span class="text-slate-400 ml-2">{{ p.expireAt ? `到期 ${new Date(p.expireAt).toLocaleDateString('zh-CN')}` : '到期未知' }}</span>
+              <span class="text-slate-400 ml-2">{{ p.expireAt ? `到期 ${fmtDate(p.expireAt)}` : '到期未知' }}</span>
             </span>
           </div>
         </template>
@@ -444,11 +454,14 @@
           <div v-if="autock.last_result?.results?.length" class="mt-1 text-xs">
             <!-- key 必须带 action：同一账号现在会出现两行（签到 + 活跃上报），
                  只用 id 会让 Vue 把两行复用到同一个节点上（渲染错乱） -->
-            <div v-for="r in autock.last_result.results.slice(0, 8)" :key="`${r.id}-${r.action}`" class="flex justify-between">
+            <div v-for="r in autock.last_result.results.slice(0, 8)" :key="`${r.id}-${r.action}`" class="flex justify-between gap-2">
               <span class="truncate">{{ r.name }}</span>
               <span :class="r.ok ? 'text-green-700' : 'text-red-600'">
-                {{ autockActionText(r) }}{{ r.error ? `：${r.error.slice(0, 40)}` : '' }}
+                {{ autockActionText(r) }}
               </span>
+              <!-- 上游错误信封动辄几百字：原来 slice(0,40) 硬截且无全文入口，
+                   用户只看到半句错误。改为共享长文本单元格（tooltip + 点击复制） -->
+              <LongErrorCell v-if="r.error" :message="r.error" :limit="40" cls="text-xs text-red-600" />
             </div>
           </div>
         </a-col>
@@ -506,26 +519,28 @@
           <div class="text-xs text-slate-400">
             窗口内有 N 个不同账号被限制就整区域暂停。改短时长会<b>立即截断</b>现有倒计时。
           </div>
-          <div class="mt-2 grid grid-cols-2 gap-2 text-xs">
+          <!-- 窄屏单列：原先固定 grid-cols-2，≤768px 时两列各只剩 ~160px，
+               标签（w-20 固定宽）+ 数字输入框挤不下，标签被压成两行错位。 -->
+          <div class="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
             <label class="flex items-center gap-1">
-              <span class="text-slate-500 w-20">触发账号数</span>
+              <span class="text-slate-500 w-20 shrink-0">触发账号数</span>
               <a-input-number size="small" aria-label="触发账号数" :min="1" :max="50" :value="restr.waveMin"
                 :disabled="restrSaving" @change="(v: any) => v != null && saveRestr({ waveMin: Number(v) })" />
             </label>
             <label class="flex items-center gap-1">
-              <span class="text-slate-500 w-20">判定窗口</span>
+              <span class="text-slate-500 w-20 shrink-0">判定窗口</span>
               <a-input-number size="small" aria-label="判定窗口（秒）" :min="0" :max="86400" :value="restr.waveWindowSec"
                 :disabled="restrSaving" @change="(v: any) => v != null && saveRestr({ waveWindowSec: Number(v) })" />
               <span class="text-slate-400">秒</span>
             </label>
             <label class="flex items-center gap-1">
-              <span class="text-slate-500 w-20">暂停时长</span>
+              <span class="text-slate-500 w-20 shrink-0">暂停时长</span>
               <a-input-number size="small" aria-label="暂停时长（秒）" :min="0" :max="86400" :value="restr.holdSeconds"
                 :disabled="restrSaving" @change="(v: any) => v != null && saveRestr({ holdSeconds: Number(v) })" />
               <span class="text-slate-400">秒</span>
             </label>
             <label class="flex items-center gap-1">
-              <span class="text-slate-500 w-20">受限换号数</span>
+              <span class="text-slate-500 w-20 shrink-0">受限换号数</span>
               <a-input-number size="small" aria-label="受限换号数" :min="0" :max="20" :value="restr.restrictedRotateMax"
                 :disabled="restrSaving" @change="(v: any) => v != null && saveRestr({ restrictedRotateMax: Number(v) })" />
             </label>
@@ -737,10 +752,12 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 import { EditOutlined } from '@ant-design/icons-vue'
 import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import ErrorBanner from '@/components/ErrorBanner.vue'
+import LongErrorCell from '@/components/LongErrorCell.vue'
 import TrashButton from '@/components/TrashButton.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import { channelStore, isWorkBuddy } from '@/stores/channel'
@@ -757,7 +774,7 @@ import {
   DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS, clampPage, pageCount, pageSlice, sameSig, sortRows,
 } from '@/utils/paging'
 import type { RowSort } from '@/utils/paging'
-import { fmtTime, fmtNum } from '@/utils/format'
+import { fmtDate, fmtTime, fmtNum } from '@/utils/format'
 import { remainText } from '@/utils/remain'
 
 // 时间戳格式化统一走 utils/format（原 dateText 与它同口径，24 小时制）
@@ -802,7 +819,7 @@ const currentPage = ref(1)
 
 /** 积分未知（null）按「排最后」处理，不当 0——未知不是「用完了」 */
 function creditTotalOf(id: number): number | null {
-  const c = credits.value?.rows.find((r) => r.id === id)
+  const c = creditById.value.get(id)
   if (!c) return null
   if (c.totalPrecise != null && Number.isFinite(c.totalPrecise)) return c.totalPrecise
   return c.total != null && Number.isFinite(c.total) ? c.total : null
@@ -854,8 +871,12 @@ const subText = computed(() => {
 
 const enabledCount = computed(() => filteredRows.value.filter((a) => a.enabled).length)
 
+// credits.rows 在模板里被 creditOf/soonPackText 等反复按 id 查（一张卡 10+ 次），
+// 逐次 Array.find 在几十个账号时是 O(行×卡) 的线性扫描。建 Map 一次，
+// 排序回调与渲染都走哈希查，数据没变就不重建。
+const creditById = computed(() => new Map(credits.value?.rows.map((c) => [c.id, c]) ?? []))
 function creditOf(id: number): WorkBuddyCreditRow | undefined {
-  return credits.value?.rows.find((r) => r.id === id)
+  return creditById.value.get(id)
 }
 
 // 套餐余额两位小数千分位：上游余额是浮点（"1569.42"），累加会露
@@ -1104,10 +1125,16 @@ async function loadAutomation() {
     workbuddyApi.restrictionConfig().catch(() => null),
     workbuddyApi.balanceRefresh().catch(() => null),
   ])
-  // 四个全挂 = 自动化面板显示的是「默认全关」的假象——用户会以为功能没开。
-  // 单个挂不算：只提示全挂这种「整块不可信」的情形
-  if (!a && !g && !rc && !br) automationErr.value = '自动签到 / 护栏 / 连坐 / 余额刷新的配置全部读取失败，下面显示的是默认值，不是真实状态'
-  else automationErr.value = ''
+  // 部分失败也要说清：原来只有「四路全挂」才有横幅，1~3 路挂掉时
+  // 成功的几份被 Object.assign 成面板值，失败的那几块显示默认全关，
+  // 用户会以为自动签到真的关着
+  const sources: Array<[string, any]> = [
+    ['自动签到', a], ['护栏', g], ['连坐配置', rc], ['余额刷新', br],
+  ]
+  const failedSources = sources.filter(([, v]) => !v)
+  automationErr.value = failedSources.length
+    ? `${failedSources.length}/4 项配置读取失败（${failedSources.map(([n]) => n).join('、')}）——下方对应模块显示的是默认值，不是真实状态`
+    : ''
   if (a) Object.assign(autock, a.data)
   if (g) {
     Object.assign(guard, g.data.config)
@@ -1324,13 +1351,18 @@ async function load(opts: { silent?: boolean; credits?: boolean } = {}) {
 }
 
 async function toggle(a: WorkBuddyAccount, v: boolean) {
+  if (busy[a.id]) return
+  busy[a.id] = true
   try {
     await workbuddyApi.patchAccount(a.id, { enabled: v })
+    message.success(v ? '已启用' : '已停用')
     await load()
   } catch (e: any) {
     // 失败要让开关回弹到真实状态（load 拿服务端数据覆盖）并说明原因
     message.error(e?.response?.data?.error || e?.message || '切换失败')
     await load()
+  } finally {
+    busy[a.id] = false
   }
 }
 
@@ -1476,6 +1508,8 @@ const sourceText = (s: string) =>
 // 完成即自动导入。多账号 = 换账号后再点一次（浏览器已登录当前账号时用无痕窗口）。
 const oauthLoading = ref(false)
 const oauthPolling = ref(false)
+// 弹窗被拦截时给用户一个手动打开的退路（同 TRAE 登录弹窗口径）
+const oauthUrl = ref('')
 let oauthTimer: ReturnType<typeof setInterval> | null = null
 let oauthState = ''
 let oauthRegion: 'cn' | 'intl' = 'cn'
@@ -1496,7 +1530,15 @@ async function startOauthLogin() {
       message.error(data.error || '生成授权链接失败')
       return
     }
-    window.open(data.authUrl, '_blank', 'noopener')
+    // window.open 被弹窗拦截器挡掉时返回 null——不检查就会提示「已打开」
+    // 然后让用户空等 10 分钟，属于假成功反馈
+    const win = window.open(data.authUrl, '_blank', 'noopener')
+    if (!win) {
+      oauthUrl.value = data.authUrl
+      message.warning('授权页被浏览器拦截，请点下面的链接手动打开')
+      return
+    }
+    oauthUrl.value = ''
     oauthState = data.state
     oauthRegion = region
     oauthPolling.value = true
@@ -1583,3 +1625,26 @@ onBeforeUnmount(() => {
   if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
 })
 </script>
+
+<style scoped>
+/* 触屏命中区 ≥44px：原先 padding:0 4px 让这两个图标键只有 ~20px，
+   手机上点不准（WCAG 2.5.5 建议 44×44）。桌面保持紧凑外观。 */
+.wb-icon-btn {
+  padding: 0 4px;
+  min-width: 32px;
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.18s ease, background 0.18s ease;
+}
+.wb-icon-btn:active {
+  transform: scale(0.94);
+}
+@media (max-width: 768px), (pointer: coarse) {
+  .wb-icon-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+</style>

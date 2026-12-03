@@ -6,7 +6,8 @@
              排程保活未开时这是唯一的主动观测入口 -->
         <a-button size="small" class="ghost-btn" :loading="observing" @click="observeNow">观测一轮</a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="refresh">刷新</a-button>
-      </template>
+        <TableDensitySwitch />
+</template>
     </PageHeader>
 
     <!-- 读取失败横幅：quietError 只弹一次，之后失败靠它保持可见 -->
@@ -18,6 +19,23 @@
       :message="loadErr"
       description="读取余额流水失败；可点右上角「刷新」重试。"
     />
+
+    <!-- 观测的部分失败：toast 只看得到前 240 字且一消即逝，失败账号多时
+         用户根本不知道哪些号没查到。完整清单留在本页，与成功总数并存 -->
+    <a-alert v-if="observeFailed.length" type="warning" show-icon class="mb-3"
+      :message="`最近一轮观测：${observeFailed.length} 个账号未查到余额（成功 ${observeSucceeded}，见下方明细）`">
+      <template #description>
+        <a-button size="small" class="ghost-btn mb-1" @click="observeFailedOpen = !observeFailedOpen">
+          {{ observeFailedOpen ? '收起失败明细' : '展开失败明细' }}
+        </a-button>
+        <div v-if="observeFailedOpen" class="space-y-1">
+          <div v-for="(f, i) in observeFailed" :key="i" class="text-xs">
+            <b>{{ f.name }}</b>（{{ f.channel }}）：
+            <LongErrorCell :message="f.error || '未说明原因'" :limit="200" cls="text-xs text-slate-400" />
+          </div>
+        </div>
+      </template>
+    </a-alert>
 
     <a-alert type="info" show-icon>
       <template #message>怎么看这张图</template>
@@ -33,8 +51,12 @@
     <a-card :bordered="false">
       <div class="flex flex-wrap items-center gap-2">
         <LabSelect label="观察窗口" v-model:value="windowHours" size="small" style="width: 130px" :options="windowOptions" />
+        <!-- 账号筛选：min-width 从 260px 降到 200px 并允许收缩。
+             260px 是硬下限，窄屏（≤768px）下它本身就吃掉大半宽度，
+             再叠上窗口筛选就挤到换行混乱；200px 已能装下长账号名的
+             多选 tag 计数（maxTagCount=3），且作为 flex 项可收缩。 -->
         <LabSelect label="账号筛选" v-model:value="selected" size="small" mode="multiple" allow-clear
-          placeholder="全部账号" :max-tag-count="3" style="min-width: 260px" :options="accountOptions" />
+          placeholder="全部账号" :max-tag-count="3" style="min-width: 200px; flex: 1 1 200px; max-width: 100%" :options="accountOptions" />
         <!-- 临期快捷筛选：命中才显示（无临期时常驻一个点不出的按钮是噪音）。
              与手动多选叠加生效，四个视图（曲线/速率/变动表/账号数）一致 -->
         <a-tag v-if="expiringHit" :color="onlyExpiring ? 'orange' : 'default'" class="cursor-pointer select-none"
@@ -51,13 +73,18 @@
       <template #title>余额曲线</template>
       <a-spin v-if="loading && !loaded" size="small" />
       <a-empty v-else-if="loadErr" description="读取失败，见上方横幅" />
-      <a-empty v-else-if="!hasData" description="窗口内没有余额观测——这里画的是观测流水，不是实时余额：余额只在签到 / 保活 / 手动刷新 / 手动观测时写入账本">
+      <!-- 筛选太窄与「窗口内本来就没观测」是两件事：前者放宽条件就有数据，
+           后者要去点「观测一轮」。原先统一文案会让前者以为账本空了 -->
+      <a-empty v-else-if="!hasData"
+        :description="selected.length || onlyExpiring
+          ? '当前筛选条件下没有余额观测——放宽账号筛选 / 关掉「仅看临期」再看；若确实无数据，可在上方清除筛选后观测一轮'
+          : '窗口内没有余额观测——这里画的是观测流水，不是实时余额：余额只在签到 / 保活 / 手动刷新 / 手动观测时写入账本'">
         <div class="flex flex-col items-center gap-2">
           <a-button type="primary" size="small" :loading="observing" @click="observeNow">立即观测一轮余额</a-button>
           <span class="text-xs text-slate-400">查询各通道全部账号的真实余额（只读，不消耗积分）；打开「每日保活排程」可自动积累观测</span>
         </div>
       </a-empty>
-      <div v-show="hasData" ref="chartEl" style="height: 420px" />
+      <div v-show="hasData" ref="chartEl" style="height: 420px" role="img" aria-label="各通道账号余额随时间变化折线图" />
     </a-card>
 
     <a-row :gutter="12">
@@ -93,7 +120,7 @@
     <a-card :bordered="false">
       <template #title>最近变动（所选账号，最新在前）</template>
       <a-table
-        size="small"
+        :size="tableSize()"
         :columns="eventColumns"
         :data-source="recentRows"
         :pagination="false"
@@ -125,26 +152,29 @@
 </template>
 
 <script setup lang="ts">
+import { tableSize } from '@/stores/table'
+import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import LongErrorCell from '@/components/LongErrorCell.vue'
 import { balanceApi } from '@/api/points'
 import type { BalanceEvent } from '@/api/points'
 import client from '@/api/client'
-import { SERIES, INK, TOOLTIP_BASE, axisStyle, compactNum, exactNum, ensureChart } from '@/utils/chartTheme'
 import { useAutoRefresh } from '@/stores/ui'
 import { smartPrecision } from '@/utils/statPrecision'
 import { quietError, clearQuietError } from '@/utils/quietToast'
 
-// ECharts 按需引入：折线图需要的模块
-import * as echarts from 'echarts/core'
-import { LineChart } from 'echarts/charts'
-import { GridComponent, TooltipComponent, LegendComponent } from 'echarts/components'
-import { CanvasRenderer } from 'echarts/renderers'
+// ECharts 按需引入：折线图需要的模块。
+// 模块注册与实例创建统一在 utils/chartInit.ts（四页共用一份），
+// 这里只 import 需要的函数——echarts 的运行时 import 因此留在**本页面**
+// （路由级懒加载），不进首屏关键路径。
+import type { ECharts } from '@/utils/chartInit'
+import { ensureChart } from '@/utils/chartInit'
+import { SERIES, INK, TOOLTIP_BASE, axisStyle, compactNum, exactNum } from '@/utils/chartTheme'
 import { fmtTime } from '@/utils/format'
-
-echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer])
+import { throttle } from '@/utils/debounce'
 
 const { message } = App.useApp()
 
@@ -171,6 +201,10 @@ const loading = ref(false)
 const loadErr = ref('')
 const loaded = ref(false)
 const observing = ref(false)
+// 最近一轮手动观测的部分失败：toast 一消就没了，完整清单留在本页
+const observeFailed = ref<Array<{ name: string; channel: string; error: string }>>([])
+const observeSucceeded = ref(0)
+const observeFailedOpen = ref(false)
 
 // 立即观测一轮：逐账号限速的慢动作（可能十几秒以上），按钮 loading 全程按住；
 // 失败账号逐个如实报出，不让部分失败被「observed/total」总数掩盖
@@ -180,8 +214,12 @@ async function observeNow() {
     const { data } = await balanceApi.observe()
     if (!data.ok) { message.error(data.error || '观测失败'); return }
     message.success(`观测完成：${data.observed}/${data.total} 个账号查到余额`)
-    if (data.failed && data.failed.length) {
-      message.warning(`未查到余额：${data.failed.map((f) => `${f.name}(${f.channel}) ${f.error}`).join('；').slice(0, 240)}`)
+    observeSucceeded.value = data.observed ?? 0
+    observeFailed.value = Array.isArray(data.failed) ? data.failed : []
+    observeFailedOpen.value = false
+    if (observeFailed.value.length) {
+      // toast 只给结论：完整失败清单在页面内可展开、可复制，不被 240 字截断
+      message.warning(`${observeFailed.value.length} 个账号未查到余额，详情见页面内「最近一轮观测」`)
     }
     await load()
   } catch (e: any) {
@@ -421,7 +459,7 @@ function buildGrid(evtsAsc: BalanceEvent[], from: number, to: number, stride: nu
 }
 
 const chartEl = ref<HTMLElement | null>(null)
-let chartInst: echarts.ECharts | null = null
+let chartInst: ECharts | null = null
 
 function renderChart() {
   if (!chartEl.value) return
@@ -539,7 +577,7 @@ function renderChart() {
   }, { notMerge: true })
 }
 
-function onResize() { chartInst?.resize() }
+const onResize = throttle(() => { chartInst?.resize() }, 120)
 function onThemePaint() { renderChart() }
 
 useAutoRefresh(load)
@@ -557,6 +595,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  onResize.cancel()
   window.removeEventListener('resize', onResize)
   window.removeEventListener('lab:theme', onThemePaint)
   chartInst?.dispose()

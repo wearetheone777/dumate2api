@@ -4,7 +4,8 @@
       <template #actions>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
         <a-button v-if="isAdmin" type="primary" size="small" :loading="saving" @click="save">保存</a-button>
-      </template>
+        <TableDensitySwitch />
+</template>
     </PageHeader>
 
     <a-alert v-if="loadErr" type="error" show-icon closable @close="loadErr = ''"
@@ -22,16 +23,18 @@
 
     <a-card :bordered="false" title="按通道">
       <a-table
-        size="small"
+        :size="tableSize()"
         :pagination="false"
         row-key="channel"
         :data-source="rows"
         :columns="columns"
         :loading="loading"
+        :scroll="{ x: 930 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'inflightMax'">
             <a-input-number
+              :aria-label="`${record.label} 单号在途上限`"
               :value="panelOf(record.channel, 'inflightMax')"
               :min="0"
               :disabled="!isAdmin"
@@ -43,6 +46,7 @@
           </template>
           <template v-else-if="column.key === 'minIntervalMs'">
             <a-input-number
+              :aria-label="`${record.label} 单号最小请求间隔（毫秒）`"
               :value="panelOf(record.channel, 'minIntervalMs')"
               :min="0"
               :step="100"
@@ -55,6 +59,7 @@
           </template>
           <template v-else-if="column.key === 'retryMax'">
             <a-input-number
+              :aria-label="`${record.label} 播报修复重试次数`"
               :value="panelOf(record.channel, 'retryMax')"
               :min="0"
               :disabled="!isAdmin"
@@ -154,13 +159,13 @@
 
     <a-card :bordered="false" title="限流冷却上限（全局）">
       <div class="space-y-2 max-w-3xl">
-        <div class="flex items-center gap-3">
+        <div class="flex items-center gap-3 flex-wrap">
           <a-input-number
             v-model:value="throttleMaxMsPanel"
             :min="0"
             :step="10000"
             :disabled="!isAdmin"
-            style="width: 180px"
+            style="width: 180px; max-width: 100%"
             :placeholder="String(throttleMaxMs.effective || 600000)"
           />
           <span class="text-xs text-slate-400">毫秒。上游按自己的队列长度给等待时长（实测给过 7015 秒），这里封顶。</span>
@@ -184,8 +189,10 @@
 // 为什么要有「来源」这一列：同一个旋钮有面板 / 环境变量 / 内置默认三个来源，
 // 只在界面上显示一个数字时，「我明明填了 2 怎么还是 4」无从归因。这里每一行
 // 都显示生效值与来源，并有「重置」回到 env/默认。
+import { tableSize } from '@/stores/table'
+import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, defineComponent, h, onMounted, reactive, ref } from 'vue'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 import PageHeader from '@/components/PageHeader.vue'
 import { throttleApi } from '@/api/throttle'
 import type { ThrottleChannel, ThrottleKnob, ThrottleSnapshot } from '@/api/throttle'
@@ -264,7 +271,10 @@ function effectiveMb(k: 'maxBytes' | 'maxTotalBytes') {
   return Math.round((v / (1024 * 1024)) * 100) / 100
 }
 
-/** 字节 → 人眼可读（与请求日志详情同口径） */
+/** 字节 → 人眼可读。口径刻意与后端 image-budget.human 逐字对齐
+ *  （KB 取整、MB 一位小数、无 B/GB 档），**不迁移**到共享 fmtBytes——
+ *  后者是 B/KB/MB/GB 四档两位小数，与后端口径对不上，前端单方面改就
+ *  两处失配。图像上限的 0/未设语义是「不限」，保留这层领域判断。 */
 function imageBytesFmt(n?: number | null) {
   const v = Number(n || 0)
   if (!v) return '不限'

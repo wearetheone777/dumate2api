@@ -6,8 +6,9 @@
      用户看到 160768 这种数字时能立刻明白是哪个模型拖下来的，并自己改勾选。
 -->
 <script setup lang="ts">
+import { tableSize } from '@/stores/table'
 import { ref, computed, h } from 'vue'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 import { CHANNELS } from '@/stores/channel'
 import { ccswitchApi, type CcPreview, type CcApplyResult, type CcOpenResult } from '@/api/ccswitch'
 import { fmtInt } from '@/utils/format'
@@ -49,6 +50,9 @@ const fmt = fmtInt
 async function load() {
   loading.value = true
   openResult.value = null
+  // 请求在途时旧通道/旧应用的配置文本不能继续可见可点——
+  // 此时 picked 已清空，用旧文本去导入会写错东西
+  data.value = null
   try {
     const { data: d } = await ccswitchApi.preview({
       channel: channel.value,
@@ -255,7 +259,7 @@ defineExpose({ openDialog })
         </div>
         <div class="cc-field">
           <span class="cc-field-label">API Key</span>
-          <a-input v-model:value="token" size="small" placeholder="网关未开鉴权可留空" style="width: 220px" @blur="load" />
+          <a-input v-model:value="token" size="small" aria-label="API Key" placeholder="网关未开鉴权可留空" style="width: 220px" @blur="load" />
         </div>
       </a-space>
     </div>
@@ -318,7 +322,7 @@ defineExpose({ openDialog })
             :columns="columns"
             :data-source="models"
             row-key="id"
-            size="small"
+            :size="tableSize()"
             :pagination="{ pageSize: 8, size: 'small' }"
             :scroll="{ x: 720 }"
           >
@@ -419,7 +423,7 @@ defineExpose({ openDialog })
         <!-- 6. 配置预览：可折叠，默认收起以减少首屏信息量 -->
         <details class="cc-adv">
           <summary>配置预览（{{ app === 'claude' ? 'Claude env' : 'Codex config.toml' }}）</summary>
-          <a-textarea :value="configText" readonly :rows="12" class="cc-code" />
+          <a-textarea :value="configText" aria-label="生成的接入配置" readonly :rows="12" class="cc-code" />
         </details>
       </div>
       <a-empty v-else description="选择通道后生成配置" />
@@ -524,7 +528,7 @@ defineExpose({ openDialog })
 }
 .cc-owner code {
   padding: 1px 6px;
-  border-radius: 5px;
+  border-radius: var(--lab-radius-xs);
   background: var(--lab-surface-3);
   color: var(--lab-primary);
   font-size: 11.5px;
@@ -569,14 +573,14 @@ defineExpose({ openDialog })
 .src-tag {
   display: inline-block;
   padding: 0 5px;
-  border-radius: 5px;
+  border-radius: var(--lab-radius-xs);
   background: var(--lab-surface-3);
   color: var(--lab-text-mute);
   font-size: 10.5px;
   line-height: 16px;
 }
 .src-tag-warn {
-  background: rgba(217, 119, 6, 0.14);
+  background: rgba(var(--lab-warn-base-rgb), 0.14);
   color: var(--lab-warn);
 }
 
@@ -590,7 +594,10 @@ defineExpose({ openDialog })
 }
 .cc-action-hint {
   flex: 1 1 320px;
-  min-width: 260px;
+  /* min-width 260px 是硬下限：窄弹窗（≤768px 时弹窗宽 = 100vw − 32px）
+     下它会把按钮组挤出可视区。降到 200px 并允许继续收缩，
+     文字本身可以换行（line-height 1.7 已给足行距）。 */
+  min-width: 200px;
   font-size: 12px;
   line-height: 1.7;
   color: var(--lab-text-sub);
@@ -623,9 +630,15 @@ defineExpose({ openDialog })
   user-select: none;
   font-size: 12.5px;
   color: var(--lab-text-sub);
+  transition: color 0.18s ease;
 }
 .cc-adv > summary:hover {
   color: var(--lab-primary);
+}
+.cc-adv > summary:focus-visible {
+  outline: 2px solid var(--lab-primary);
+  outline-offset: -2px;
+  border-radius: var(--lab-radius-xs);
 }
 .cc-adv[open] > summary {
   border-bottom: 1px solid var(--lab-border);

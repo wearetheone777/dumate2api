@@ -7,15 +7,22 @@
     <!-- 收纳式：默认只有一个 ≡ 按钮（不遮挡内容），悬停展开锚点列表。
         常驻展开在 1440px 下会盖住表格右缘（实测踩中）。
         键盘可达：toggle 可用 Enter 翻转展开态，chip 可 Enter 跳转
-        （与 ChannelBalanceCard 的行点击同一套 role/tabindex 模式） -->
-    <div class="pn-chips" :class="{ 'pn-open': expanded }"
-      @mouseenter="expanded = true" @mouseleave="expanded = false">
+        （与 ChannelBalanceCard 的行点击同一套 role/tabindex 模式）。
+
+        **悬停态与键盘展开态分开**：原先两者共用一个 expanded，
+        鼠标移出就会把键盘用户刚展开的导航收掉，aria-expanded 也跟着
+        翻回 false——键盘操作的结果被鼠标动作无端撤销。现在 hovered 只管
+        悬停展开，expanded 只管键盘翻转，两个来源任一为真就显示。 -->
+    <div class="pn-chips" :class="{ 'pn-open': hovered || expanded }"
+      @mouseenter="hovered = true" @mouseleave="hovered = false">
       <div class="pn-toggle" title="页面区块导航" role="button" tabindex="0"
-        @keydown.enter.prevent="expanded = !expanded"
-        @keydown.space.prevent="expanded = !expanded">
+        :aria-label="expanded ? '收起页面区块导航' : '展开页面区块导航'"
+        :aria-expanded="expanded"
+        @keydown.enter.prevent="toggleNav"
+        @keydown.space.prevent="toggleNav">
         <AppstoreOutlined />
       </div>
-      <template v-if="expanded">
+      <template v-if="hovered || expanded">
         <div
           v-for="a in anchors"
           :key="a.key"
@@ -32,7 +39,7 @@
         </div>
       </template>
     </div>
-    <div v-show="showTop" class="pn-top" title="返回顶部" role="button" tabindex="0" @click="toTop" @keydown.enter.prevent="toTop" @keydown.space.prevent="toTop">
+    <div v-show="showTop" class="pn-top" title="返回顶部" aria-label="返回顶部" role="button" tabindex="0" @click="toTop" @keydown.enter.prevent="toTop" @keydown.space.prevent="toTop">
       <VerticalAlignTopOutlined />
     </div>
   </template>
@@ -51,7 +58,15 @@ const route = useRoute()
 const anchors = ref<Anchor[]>([])
 const showTop = ref(false)
 const activeKey = ref('')
+/** 键盘翻转的展开态（与 aria-expanded 同源） */
 const expanded = ref(false)
+/** 鼠标悬停的展开态，与上面的键盘态分开（见模板注释） */
+const hovered = ref(false)
+/** 切换键盘态时清掉悬停态，否则鼠标还停在上面会让「收起」立刻又被展开 */
+function toggleNav() {
+  expanded.value = !expanded.value
+  hovered.value = false
+}
 /** main 的实时高度——由 scan/observer 维护，visible 用它派生而不是在 scan
  *  里一次性算死：tab 切换/数据到达会改变高度，scan 时刻的值不代表下一刻 */
 const mainHeight = ref(0)
@@ -178,7 +193,7 @@ watch(() => regionStore.current, () => nextTick(rescan))
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 8px;
+  border-radius: var(--lab-radius-8);
   color: var(--lab-text-mute);
   background: var(--lab-surface);
   border: 1px solid var(--lab-border);
@@ -188,6 +203,11 @@ watch(() => regionStore.current, () => nextTick(rescan))
 .pn-chips:hover .pn-toggle {
   color: var(--lab-primary);
   border-color: var(--lab-primary-line);
+}
+.pn-toggle:active,
+.pn-chip:active,
+.pn-top:active {
+  transform: scale(0.94);
 }
 /* 窄视口：chips 会悬浮盖住卡片内容（实测 820px 下盖住第二列统计卡），
    整列隐藏，只保留右下角的返回顶部 */
@@ -200,7 +220,7 @@ watch(() => regionStore.current, () => nextTick(rescan))
   font-size: 11px;
   line-height: 1;
   padding: 6px 8px;
-  border-radius: 7px;
+  border-radius: var(--lab-radius-7);
   color: var(--lab-text-mute);
   background: var(--lab-surface);
   border: 1px solid var(--lab-border);
@@ -229,13 +249,24 @@ watch(() => regionStore.current, () => nextTick(rescan))
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 9px;
+  border-radius: var(--lab-radius-sm);
   color: var(--lab-text-mute);
   background: var(--lab-surface);
   border: 1px solid var(--lab-border);
   cursor: pointer;
   z-index: 60;
-  transition: color 0.15s ease, border-color 0.15s ease;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+/* 触屏命中区 ≥44px：34×34 在手机上指尖点不准（WCAG 2.5.5 建议 44px） */
+@media (max-width: 768px), (pointer: coarse) {
+  .pn-top {
+    width: 44px;
+    height: 44px;
+  }
+  .pn-toggle {
+    width: 44px;
+    height: 44px;
+  }
 }
 .pn-top:hover {
   color: var(--lab-primary);

@@ -19,7 +19,7 @@
     v-model:open="open"
     title="导入 / 导出账号"
     :footer="null"
-    width="720"
+    width="min(720px, calc(100vw - 32px))"
   >
     <div class="flex items-center justify-between mb-3">
       <span class="text-xs text-slate-400">
@@ -81,7 +81,7 @@
       </div>
       <div v-if="hasRegion">
         <div class="text-xs text-slate-400 mb-1">区域（记录自身没带时才用）</div>
-        <a-select v-model:value="importRegion" size="small" style="width: 100%" :options="regionOptions" />
+        <a-select v-model:value="importRegion" size="small" aria-label="导入区域" style="width: 100%" :options="regionOptions" />
       </div>
       <div>
         <div class="text-xs text-slate-400 mb-1">文件</div>
@@ -141,7 +141,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 import { accountTransferApi } from '@/api/accounttransfer'
 import type {
   TransferChannelField,

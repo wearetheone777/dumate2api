@@ -11,7 +11,8 @@
         >
           <a-button size="small" type="primary" :loading="evaluating">评估并推送</a-button>
         </a-popconfirm>
-      </template>
+        <TableDensitySwitch />
+</template>
     </PageHeader>
 
     <a-alert
@@ -53,7 +54,7 @@
       <a-empty v-else-if="!active.length" description="没有未恢复的告警" />
       <template v-else>
         <a-table
-          size="small"
+          :size="tableSize()"
           :pagination="false"
           :columns="activeColumns"
           :data-source="actionable"
@@ -133,6 +134,7 @@
             <label v-for="f in r.fields" :key="f.key" class="field">
               <span class="text-xs text-slate-400">{{ f.label }}<template v-if="f.unit">（{{ f.unit }}）</template></span>
               <a-input-number
+                :aria-label="`${f.label}${f.unit ? `（${f.unit}）` : ''}`"
                 v-model:value="form[f.key] as number"
                 :min="0"
                 :max="f.key === 'errorRate' ? 1 : f.key === 'offHoursStart' || f.key === 'offHoursEnd' ? 23 : undefined"
@@ -156,6 +158,7 @@
           </div>
           <div class="rule-fields">
             <a-input-number
+              :aria-label="t.label"
               v-model:value="form[t.key] as number"
               :min="t.key === 'silenceMs' ? 60000 : 0"
               :step="t.key === 'windowMs' || t.key === 'silenceMs' ? 60000 : 1"
@@ -194,8 +197,10 @@
 </template>
 
 <script setup lang="ts">
+import { tableSize } from '@/stores/table'
+import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 import { quietError, clearQuietError } from '@/utils/quietToast'
 import { useRouter } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
@@ -336,7 +341,7 @@ onMounted(load)
 <style scoped>
 .rule-row {
   border: 1px solid var(--lab-border);
-  border-radius: 8px;
+  border-radius: var(--lab-radius-8);
   padding: 10px 12px;
 }
 .rule-head {
@@ -364,7 +369,7 @@ onMounted(load)
   max-height: 320px;
   overflow: auto;
   background: var(--lab-surface-3);
-  border-radius: 6px;
+  border-radius: var(--lab-radius-xs);
   padding: 10px;
   font-size: 11px;
   line-height: 1.5;

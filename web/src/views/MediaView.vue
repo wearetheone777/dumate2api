@@ -40,7 +40,8 @@
                 :disabled="imageBusy" />
               <a-button size="small" type="primary" :loading="imageBusy" :disabled="!imageForm.prompt.trim()"
                 @click="runImage">生成</a-button>
-              <span v-if="imageElapsed" class="text-xs text-slate-400 num">{{ imageElapsed }}</span>
+              <span v-if="imageWaited" class="text-xs text-slate-400 num">{{ imageWaited }}</span>
+              <span v-else-if="imageElapsed" class="text-xs text-slate-400 num">{{ imageElapsed }}</span>
             </div>
             <a-alert v-if="imageError" type="error" show-icon :message="imageError" class="mt-1" />
             <div v-if="imageUrls.length" class="image-grid">
@@ -83,7 +84,7 @@
       <a-col :xs="24" :lg="12" class="mb-3">
         <a-card :bordered="false" title="联网搜索 · 千问办公" class="h-full">
           <div class="flex flex-col gap-2">
-            <a-input-search v-model:value="searchForm.query" placeholder="搜索词，如：dumate2api 仓库" enter-button="搜索"
+            <a-input-search v-model:value="searchForm.query" aria-label="联网搜索关键词" placeholder="搜索词，如：dumate2api 仓库" enter-button="搜索"
               :loading="searchBusy" :disabled="searchBusy" @search="runSearch" />
             <a-alert v-if="searchError" type="error" show-icon :message="searchError" class="mt-1" />
             <div v-if="searchItems.length" class="search-list">
@@ -103,7 +104,7 @@
         <a-card :bordered="false" title="图片搜索 · 千问办公" class="h-full">
           <div class="flex flex-col gap-2">
             <div class="flex items-center gap-2">
-              <a-input v-model:value="imgSearchForm.query" placeholder="图搜关键词" @press-enter="runImageSearch"
+              <a-input v-model:value="imgSearchForm.query" aria-label="图搜关键词" placeholder="图搜关键词" @press-enter="runImageSearch"
                 :disabled="imgSearchBusy" />
               <a-input-number aria-label="图搜结果数" v-model:value="imgSearchForm.count" size="small" :min="1" :max="10" style="width: 90px"
                 :disabled="imgSearchBusy" />
@@ -123,6 +124,7 @@
                 <img v-else :src="it.imageUrl" alt="图搜结果" loading="lazy" referrerpolicy="no-referrer" @error="markBroken(it.imageUrl)" />
               </a>
             </div>
+            <div v-else-if="!imgSearchBusy && imgSearchDone" class="text-xs text-slate-500">没有结果</div>
           </div>
         </a-card>
       </a-col>
@@ -139,7 +141,8 @@
             :options="videoModelOptions" :disabled="videoBusy" />
           <a-button size="small" type="primary" :loading="videoBusy" :disabled="!videoForm.prompt.trim()"
             @click="runVideo">{{ videoBusy ? '生成中（分钟级）…' : '提交生成' }}</a-button>
-          <span v-if="videoElapsed" class="text-xs text-slate-400 num">{{ videoElapsed }}</span>
+          <span v-if="videoWaited" class="text-xs text-slate-400 num">{{ videoWaited }}</span>
+          <span v-else-if="videoElapsed" class="text-xs text-slate-400 num">{{ videoElapsed }}</span>
           <span class="text-xs text-slate-500">提交后本页面会一直等到上游出片（超时上限
             <span class="num">{{ Math.round((meta?.videoTimeoutMs || 900000) / 1000) }}s</span>，超时任务仍在上游继续）</span>
         </div>
@@ -159,6 +162,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import { mediaApi } from '@/api/media'
 import type { MediaMeta, MediaSearchItem, MediaImageSearchItem } from '@/api/media'
 import { fmtMs } from '@/utils/format'
+import { errText } from '@/utils/errText'
 
 const loadingMeta = ref(false)
 const metaError = ref('')
@@ -168,7 +172,7 @@ const imageForm = reactive({ prompt: '', model: '', size: '1024x1024', n: 1 })
 // 长任务（生图/TTS/视频）用同一个控制器：切走页面时一律 abort，
 // 否则分钟级视频任务结束还会写已卸载组件的 ref，并白占一条连接
 let taskCtl: AbortController | null = null
-onBeforeUnmount(() => { taskCtl?.abort(); taskCtl = null })
+onBeforeUnmount(() => { taskCtl?.abort(); taskCtl = null; stopWatch() })
 
 const imageBusy = ref(false)
 const imageError = ref('')
@@ -209,6 +213,9 @@ const imgSearchForm = reactive({ query: '', count: 4 })
 const imgSearchBusy = ref(false)
 const imgSearchError = ref('')
 const imgSearchItems = ref<MediaImageSearchItem[]>([])
+// 「本次搜完了但没有结果」——与联网搜索同款口径，缺了它就分不清
+// 「还在搜」「搜完没结果」「没搜过」
+const imgSearchDone = ref(false)
 
 const imageModelOptions = computed(() =>
   (meta.value?.imageModels || []).map((m) => ({ value: m, label: m })))
@@ -226,6 +233,23 @@ const sizeOptions = [
   { value: '2K', label: '2K' },
   { value: '4K', label: '4K' },
 ]
+
+// 等待中的秒表：视频上限 900s，等待期间必须能看见「还在等 / 已等多久」。
+// 原来只有 videoElapsed='…' 且不随时间变，失败后也停在「…」，像假死。
+const imageWaited = ref('')
+const videoWaited = ref('')
+let waitTimer: ReturnType<typeof setInterval> | null = null
+function startWatch(target: { value: string }) {
+  stopWatch()
+  const t0 = Date.now()
+  target.value = '已等待 0s'
+  waitTimer = setInterval(() => {
+    target.value = `已等待 ${Math.round((Date.now() - t0) / 1000)}s`
+  }, 1000)
+}
+function stopWatch() {
+  if (waitTimer) { clearInterval(waitTimer); waitTimer = null }
+}
 
 // 计时器：开始时记 t0，结束调 stop() 拿耗时——显示统一走 fmtMs
 // （≥1s 两位小数秒，否则毫秒），不做成秒表组件。
@@ -262,6 +286,7 @@ async function runImage() {
   resetBroken()
   imageTaskId.value = ''
   const stop = stopwatch()
+  startWatch(imageWaited)
   try {
     const r = await mediaApi.image({
       prompt: imageForm.prompt.trim(),
@@ -278,7 +303,11 @@ async function runImage() {
     imageElapsed.value = stop()
   } catch (e: unknown) {
     imageError.value = errMsg(e)
+    // 失败时上次任务的 taskId 不能留在界面冒充本次结果
+    imageTaskId.value = ''
   } finally {
+    stopWatch()
+    imageWaited.value = ''
     imageBusy.value = false
   }
 }
@@ -317,7 +346,7 @@ async function runVideo() {
   videoUrls.value = []
   videoTaskId.value = ''
   const stop = stopwatch()
-  videoElapsed.value = '…'
+  startWatch(videoWaited)
   try {
     const r = await mediaApi.video({ prompt: videoForm.prompt.trim(), model: videoForm.model || undefined }, ctl.signal)
     if (!r.ok) {
@@ -328,8 +357,16 @@ async function runVideo() {
     videoTaskId.value = r.taskId || ''
     videoElapsed.value = stop()
   } catch (e: unknown) {
-    videoError.value = errMsg(e)
+    const msg = errMsg(e)
+    // 超时明确说「已等多久 / 上游任务可能仍在执行」，不混同于普通失败
+    videoError.value = msg.includes('超时')
+      ? `${msg}——本次等待上限 ${Math.round((meta.value?.videoTimeoutMs || 900000) / 1000)}s，上游任务可能仍在执行`
+      : msg
+    videoTaskId.value = '' // 失败后不留下次任务的 taskId 冒充本次结果
+    videoElapsed.value = ''
   } finally {
+    stopWatch()
+    videoWaited.value = ''
     videoBusy.value = false
   }
 }
@@ -339,6 +376,9 @@ async function runSearch() {
   searchBusy.value = true
   searchError.value = ''
   searchItems.value = []
+  // 完成标志复位：上一次的成功态不能带到这一次——否则新一轮搜索期间
+  // 「没有结果」和真实结果会同时出现
+  searchDone.value = false
   try {
     const r = await mediaApi.search({ query: searchForm.query.trim() })
     if (!r.ok) {
@@ -359,6 +399,7 @@ async function runImageSearch() {
   imgSearchBusy.value = true
   imgSearchError.value = ''
   imgSearchItems.value = []
+  imgSearchDone.value = false
   resetBroken()
   try {
     const r = await mediaApi.imageSearch({
@@ -370,6 +411,7 @@ async function runImageSearch() {
       return
     }
     imgSearchItems.value = r.items || []
+    imgSearchDone.value = true
   } catch (e: unknown) {
     imgSearchError.value = errMsg(e)
   } finally {
@@ -381,7 +423,7 @@ function errMsg(e: unknown): string {
   const ax = e as { name?: string; response?: { data?: { error?: string } }; message?: string }
   // 离开页面主动取消不算失败（axios 的取消错误名是 CanceledError）
   if (ax?.name === 'AbortError' || ax?.name === 'CanceledError') return ''
-  return ax?.response?.data?.error || ax?.message || '请求失败'
+  return errText(e, '请求失败')
 }
 
 onMounted(loadMeta)
@@ -397,7 +439,7 @@ onMounted(loadMeta)
   width: 100%;
   aspect-ratio: 1;
   object-fit: cover;
-  border-radius: 8px;
+  border-radius: var(--lab-radius-8);
   border: 1px solid var(--lab-border);
   display: block;
 }
@@ -414,7 +456,7 @@ onMounted(loadMeta)
   color: var(--lab-text-mute);
   background: var(--lab-surface-2);
   border: 1px dashed var(--lab-border-strong);
-  border-radius: 8px;
+  border-radius: var(--lab-radius-8);
   text-align: center;
   padding: 8px;
 }

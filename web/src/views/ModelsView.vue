@@ -4,7 +4,11 @@
       ? 'TRAE Work 的模型表由上游下发，本地不可编辑'
       : isQd ? 'Qoder 的模型表由上游下发，带倍率（price_factor）'
         : isQw ? '千问办公的模型表由上游下发，本地不可编辑'
-          : '客户端传来的模型名 → 上游实际使用的 ID'" />
+          : '客户端传来的模型名 → 上游实际使用的 ID'">
+      <template #actions>
+        <TableDensitySwitch />
+      </template>
+    </PageHeader>
 
     <!-- ============ TRAE Work：上游下发的完整模型表（含消耗倍率） ============ -->
     <a-card v-if="isTw" :bordered="false">
@@ -131,6 +135,7 @@
         :scopes="twInfoMeta.scopes"
         :cached="twInfoMeta.cached"
         :merged="twInfoMeta.merged"
+        :clear-cache-loading="twCacheClearing"
         class="mt-3"
         @clear-cache="clearTwModelCache"
       />
@@ -143,7 +148,11 @@
     <!-- TRAE 的额度：与千问的三个池子不同，这里是每个账号独立的一份 credits，
          签到领取。放在模型页是因为「这个模型花什么」和「还剩多少」是同一问题的两面 -->
     <a-card v-if="isTw" title="TRAE Work 额度" :bordered="false">
-      <a-empty v-if="!twRows.length && !twCreditsError" description="还没有 TRAE Work 账号" />
+      <!-- 三态：正在读取 / 读取失败 / 真没账号。
+           原先「还没有 TRAE Work 账号」在加载窗口里也会出现，
+           会被读成「确认没有账号」——上方元信息行却显示着账号数 -->
+      <a-spin v-if="!twCreditsLoaded && !twCreditsError" size="small" />
+      <a-empty v-else-if="!twRows.length && !twCreditsError" description="还没有 TRAE Work 账号" />
       <a-alert v-else-if="!twRows.length" type="error" show-icon class="mb-3">
         <template #message>额度查询失败：{{ twCreditsError }}</template>
         <template #description>上方模型表来自通道状态（账号文件仍在），是查询失败不是没有账号——点「刷新」重试。</template>
@@ -200,7 +209,8 @@
         </a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
       </template>
-      <a-empty v-if="!qwModels.length" :description="qwError || (loading ? '正在读取模型列表…' : '未取到模型列表')" />
+      <EmptyState v-if="!qwModels.length" :count="0" :error="qwError"
+        :loading="loading" description="未取到模型列表" />
       <template v-else>
         <!-- 顶部三张并排：账号、套餐、token 状态。
              不放主表里是因为这些是「通道」级别的元信息，不随模型变 -->
@@ -291,7 +301,7 @@
         </div>
 
         <a-table
-          size="small"
+          :size="tableSize()"
           :pagination="false"
           :data-source="modelRows"
           :columns="modelColumns"
@@ -303,6 +313,7 @@
             <template v-if="column.key === 'enabled'">
               <label class="inline-flex items-center gap-1 cursor-pointer">
                 <a-switch
+                  :aria-label="`${record.disabled ? '启用' : '停用'}模型 ${record.name}`"
                   size="small"
                   :checked="!record.disabled"
                   :disabled="qwTesting"
@@ -374,13 +385,14 @@
                     { label: '1M', value: '1000000' },
                     { label: '2M', value: '2000000' },
                   ]"
-                  style="width: 130px"
+                  style="width: 130px; max-width: 100%"
                   @change="(v: string) => v ? saveQwOverride(o.key, 'context', v) : clearQwOverride(o.key)"
                 />
               </label>
               <label class="qw-override-field">
                 <span>图片输入</span>
                 <a-switch
+                  :aria-label="`${o.key} 图片输入能力`"
                   size="small"
                   :checked="!!o.effectiveVision"
                   @change="(v: boolean) => saveQwOverride(o.key, 'vision', v)"
@@ -398,7 +410,7 @@
                     { label: '中', value: 'medium' },
                     { label: '高', value: 'high' },
                   ]"
-                  style="width: 120px"
+                  style="width: 120px; max-width: 100%"
                   @change="(v: string) => v === 'auto' ? clearQwOverride(o.key) : saveQwOverride(o.key, 'reasoning', v)"
                 />
               </label>
@@ -422,7 +434,8 @@
          与搭子的积分是两套账。放在模型页是因为「这个模型要花什么」
          和「还剩多少」是同一个问题的两面。 -->
     <a-card v-if="isQw" title="千问办公积分" :bordered="false">
-      <a-empty v-if="!qw?.ok" :description="qw?.error || (loading ? '正在读取千问积分…' : '取不到千问积分')" />
+      <EmptyState v-if="!qw?.ok" :count="0" :error="qw?.error || ''"
+        :loading="loading" description="取不到千问积分" />
       <template v-else>
         <a-row :gutter="[16, 16]">
           <a-col v-for="w in qw.wallets" :key="w.id" :xs="24" :sm="12" :lg="6">
@@ -565,7 +578,8 @@
       <a-alert v-else-if="probeRunning && probeStatus" type="info" show-icon class="mt-3">
         <template #message>
           正在探测 {{ probeStatus.model }}（{{ probeStatus.region }}）…
-          已用 {{ Math.round((probeStatus.elapsedMs || 0) / 1000) }}s
+          已用 {{ Math.round((probeStatus.elapsedMs || 0) / 1000) }}s（单档约 3~4 分钟，四档可能十几分钟；
+          超过 20 分钟会自动终止本页等待并提示，上游任务不受影响）
         </template>
         <template #description>
           <span class="text-xs">
@@ -595,12 +609,19 @@
     <!-- Qoder 的额度：userQuota（订阅内）与 addOnQuota（签到/赠送）**分开显示**，
          不能相加——Free 套餐的 userQuota 恒为 0，免费用户实际能用的就是 addOnQuota -->
     <a-card v-if="isQd" title="Qoder 额度" :bordered="false">
-      <a-empty v-if="!qdCredits.length && !qdCreditsError" description="还没有 Qoder 账号" />
+      <a-spin v-if="!qdCreditsLoaded && !qdCreditsError" size="small" />
+      <a-empty v-else-if="!qdCredits.length && !qdCreditsError" description="还没有 Qoder 账号" />
       <a-alert v-else-if="!qdCredits.length" type="error" show-icon class="mb-3">
         <template #message>额度查询失败：{{ qdCreditsError }}</template>
         <template #description>是查询失败不是没有账号——点「刷新」重试。</template>
       </a-alert>
       <template v-else>
+        <!-- 部分失败：有账号行但某些账号额度取不到。不能整体当失败（其他账号
+             的额度是真的），也不能静默吞掉——失败账号在下方行里有 error，
+             这里给一条汇总横幅说明本次是部分成功 -->
+        <a-alert v-if="qdCreditsError" type="warning" show-icon class="mb-3"
+          :message="`部分账号额度查询失败：${qdCreditsError}`"
+          description="下方只显示取到额度的账号；失败账号的额度为「—」，不是 0。" />
         <a-row :gutter="[16, 16]">
           <a-col :xs="24" :sm="12" :lg="12">
             <div class="qw-pool">
@@ -658,8 +679,9 @@
 
       <a-alert v-if="wbError" type="warning" show-icon class="mt-3" :message="wbError" />
 
-      <a-empty v-if="!wbModels.length && !loading" :description="wbError || '未取到模型列表'" />
-      <a-table v-else size="small" :data-source="wbModels" :columns="wbColumns" row-key="id"
+      <a-spin v-if="loading && !wbModels.length" size="small" />
+      <a-empty v-else-if="!wbModels.length" :description="wbError || '未取到模型列表'" />
+      <a-table v-else :size="tableSize()" :data-source="wbModels" :columns="wbColumns" row-key="id"
         :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }"
         :sticky="{ offsetHeader: 58 }">
         <template #bodyCell="{ column, record }">
@@ -707,12 +729,18 @@
 
     <!-- WorkBuddy 额度：billing 域的套餐包（签到仅国内版） -->
     <a-card v-if="isWb" title="WorkBuddy 额度" :bordered="false">
-      <a-empty v-if="!wbCredits.length && !wbCreditsError" description="还没有 WorkBuddy 账号" />
+      <a-spin v-if="!wbCreditsLoaded && !wbCreditsError" size="small" />
+      <a-empty v-else-if="!wbCredits.length && !wbCreditsError" description="还没有 WorkBuddy 账号" />
       <a-alert v-else-if="!wbCredits.length" type="error" show-icon class="mb-3">
         <template #message>额度查询失败：{{ wbCreditsError }}</template>
         <template #description>是查询失败不是没有账号——点「刷新」重试。</template>
       </a-alert>
       <template v-else>
+        <!-- 部分失败：整体失败（上面 error 分支）与全成功之间还有这一档——
+             有账号行、但部分号的额度查询失败。不能整体报失败抹掉成功行 -->
+        <a-alert v-if="wbCreditsError" type="warning" show-icon class="mb-3"
+          :message="`部分账号额度查询失败：${wbCreditsError}`"
+          description="下方只显示取到额度的账号；失败账号的额度为「—」，不是 0。" />
         <a-row :gutter="[16, 16]">
           <a-col :xs="24" :sm="12" :lg="12">
             <div class="qw-pool">
@@ -867,7 +895,8 @@
     <!-- 搭子的积分：与 TRAE 的额度卡同构，回答「这些模型花的是哪份额度」。
          与千问的三池、TRAE 的 credits 是三套账，数字不能相加 -->
     <a-card title="搭子积分" :bordered="false">
-      <a-empty v-if="!dumatePoints" :description="loading ? '正在读取搭子积分…' : '取不到搭子积分'" />
+      <EmptyState v-if="!dumatePoints" :count="0" :loading="loading"
+        description="取不到搭子积分" />
       <template v-else>
         <!-- 数据来源与账号：网页凭证链路下这是**单个账号**的额度，与仪表盘
              「积分余额」卡（多账号合计）口径不同，必须说清否则会被当成合计 -->
@@ -947,7 +976,7 @@
       />
 
       <a-table
-        size="small"
+        :size="tableSize()"
         :pagination="false"
         :data-source="rows"
         :columns="columns"
@@ -1033,7 +1062,7 @@
           <a-button size="small" @click="addCloudAlias">新增映射</a-button>
         </div>
         <a-table
-          size="small"
+          :size="tableSize()"
           :pagination="false"
           :data-source="cloudAliasRows"
           :columns="cloudAliasColumns"
@@ -1075,7 +1104,7 @@
         学习条目 7 天过期。expired 的条目会在下次撞限时重新学习。
       </div>
       <a-table
-        size="small"
+        :size="tableSize()"
         :data-source="capsRows"
         :columns="capsColumns"
         row-key="model"
@@ -1110,7 +1139,7 @@
         <a-button size="small" :loading="loadingGateway" @click="loadGateway">刷新</a-button>
       </div>
       <a-table
-        size="small"
+        :size="tableSize()"
         :pagination="false"
         :data-source="gatewayList"
         :columns="gatewayColumns"
@@ -1141,10 +1170,13 @@
 </template>
 
 <script setup lang="ts">
+import { tableSize } from '@/stores/table'
+import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
-import { App } from 'ant-design-vue'
+import EmptyState from '@/components/EmptyState.vue'
+import { App } from '@/components/antd'
 
 const { message } = App.useApp()
 import client from '@/api/client'
@@ -1218,6 +1250,9 @@ const wbCredits = ref<Array<{ id: number; total: number | null; checkedIn: boole
 // 「还没有账号」（2026-11-29 截图实锤：上方可用账号 2、下方额度卡空态）。
 // 错误态单独记，空态三岔显示。
 const wbCreditsError = ref('')
+/** 额度卡首次加载完成前，空态说「正在读取」而不是「还没有账号」——
+    加载窗口里的「还没有」会被读成「确认没有」 */
+const wbCreditsLoaded = ref(false)
 const wbStatus = ref<{ accounts: number } | null>(null)
 const wbFreeCount = computed(() => wbModels.value.filter((m) => m.free).length)
 const wbTotals = computed(() => {
@@ -1257,10 +1292,14 @@ async function loadWb(force = false) {
     wbError.value = m.data.error || ''
     wbCredits.value = c.data.rows || []
     wbCreditsError.value = (c.data as any).error || ''
+    // 请求回来了才算「查过」——失败时 loaded 保持 false，
+    // 空态走「读取失败」分支而不是「还没有账号」
+    wbCreditsLoaded.value = !wbCreditsError.value
     wbStatus.value = s.data as any
   } catch (e: any) {
     wbModels.value = []
     wbError.value = e?.message || '读取 WorkBuddy 模型失败'
+    wbCreditsLoaded.value = false
   }
 }
 
@@ -1272,6 +1311,8 @@ const qdError = ref('')
 const qdRegion = computed<'cn' | 'global'>(() => (regionStore.current === 'intl' ? 'global' : 'cn'))
 const qdCredits = ref<QoderCreditRow[]>([])
 const qdCreditsError = ref('')
+/** 同 wbCreditsLoaded：首次加载完成前不报「还没有 Qoder 账号」 */
+const qdCreditsLoaded = ref(false)
 // 计费自检：对最低倍率模型发探针，比对实测倍率与标称（上游改路由的可见性）
 const billingChecking = ref(false)
 const billingResult = ref<Awaited<ReturnType<typeof qoderApi.billingCheck>>['data'] | null>(null)
@@ -1350,6 +1391,10 @@ async function runOutputProbe() {
   }
   probeRunning.value = true
   probeResult.value = null
+  // 上一轮的进度不能冒充本轮（第一次 status 失败时旧 model/elapsed 会留在界面）
+  probeStatus.value = null
+  const probeStarted = Date.now()
+  let probePollFails = 0
   try {
     const r = await qoderApi.outputProbe(target, qdRegion.value)
     if (!r.data.ok && !r.data.started) {
@@ -1362,8 +1407,17 @@ async function runOutputProbe() {
     // 轮询进度。单档 3~4 分钟、四档十几分钟，所以每 10 秒看一次足够
     stopProbePolling()
     probeTimer = setInterval(async () => {
+      // 20 分钟展示层上限：后端状态是进程内的，进程重启后 running 会变 false
+      // 且 last 为空——没有这个上限界面会静默回到「既没进度也没结论」
+      if (Date.now() - probeStarted > 20 * 60 * 1000) {
+        stopProbePolling()
+        probeRunning.value = false
+        probeResult.value = { ok: false, model: target, error: '探测等待超时（20 分钟），结果可稍后点「刷新」查看' }
+        return
+      }
       try {
         const s = await qoderApi.outputProbeStatus()
+        probePollFails = 0
         probeStatus.value = s.data
         if (!s.data.running) {
           stopProbePolling()
@@ -1373,7 +1427,15 @@ async function runOutputProbe() {
           await loadProbes()
           await loadQd(false)
         }
-      } catch (e) { /* 单次轮询失败不影响下一次 */ }
+      } catch (e) {
+        // 单次失败不打断，但连续 5 次要说人话：否则「正在探测」永远不结束
+        probePollFails += 1
+        if (probePollFails >= 5) {
+          stopProbePolling()
+          probeRunning.value = false
+          probeResult.value = { ok: false, model: target, error: `进度查询连续失败 5 次（已等 ${Math.round((Date.now() - probeStarted) / 1000)}s），探测可能仍在上游执行` }
+        }
+      }
     }, 10000)
   } catch (e: any) {
     probeResult.value = { ok: false, model: target, error: e?.response?.data?.error || e?.message || '请求失败' }
@@ -1394,6 +1456,10 @@ const qdTotals = computed(() => {
     if (r.addOnQuota) { addOn += r.addOnQuota.remaining || 0; ok++ }
     if (r.userQuota) user += r.userQuota.remaining || 0
   }
+  // 有账号行但两池的 remaining 全取不到（上游失败时给 null）时合计是
+  // **不知道**，不是 0——0 会被读成「一分签到积分都没有」。
+  // 与 DashboardView 的 qdTotals 同一口径（那边已判 known==0 → null）。
+  if (qdCredits.value.length && !ok) return { addOn: null, user: null, known: 0 }
   return { addOn, user, known: ok }
 })
 
@@ -1415,12 +1481,16 @@ async function loadQd(force = false) {
     qdInfoRows.value = info.data.rows || []
     qdCredits.value = (c.data.rows || []) as QoderCreditRow[]
     qdCreditsError.value = (c.data as any).error || ''
+    // 请求回来了才算「查过」——失败时 loaded 保持 false，
+    // 空态走「读取失败」分支而不是「还没有账号」
+    qdCreditsLoaded.value = !qdCreditsError.value
     // 已探测的输出上限结论（本地落盘，不打上游）。**不阻塞主表**：
     // 读不到就不显示那行小字，不影响模型表本身
     loadProbes().catch(() => { /* 同上 */ })
   } catch (e: any) {
     qdModels.value = []
     qdInfoRows.value = []
+    qdCreditsLoaded.value = false
     qdError.value = e?.response?.data?.error || e?.message || '读取 Qoder 模型失败'
   }
 }
@@ -1467,6 +1537,8 @@ function dumateTarget(id: string) {
 const twStatus = computed(() => channelStore.infos['traework'] || null)
 const twRows = ref<TraeworkCreditRow[]>([])
 const twCreditsError = ref('')
+/** 同 wbCreditsLoaded：首次加载完成前不报「还没有 TRAE Work 账号」 */
+const twCreditsLoaded = ref(false)
 const twUsage = ref<Array<{ model: string; ts: number }>>([])
 
 // 计费自检：对最便宜的对话模型发探针（消耗真实积分，故挑最低倍率档），
@@ -1561,13 +1633,20 @@ const twInfoMeta = ref<{
 }>({ scope: null, scopes: [], cached: false, merged: false })
 
 /** 清 TRAE 模型表缓存后重取（换了会员等级 / 新加账号时不必等 TTL） */
+const twCacheClearing = ref(false)
 async function clearTwModelCache() {
+  if (twCacheClearing.value) return
+  twCacheClearing.value = true
   try {
     await traeworkApi.clearModelCache(twRegion.value)
+    await loadTwModels(true)
+    message.success('模型表缓存已清除并重取')
   } catch (e: any) {
     message.warning(`清缓存失败：${e?.message || e}`)
+    await loadTwModels(true)
+  } finally {
+    twCacheClearing.value = false
   }
-  await loadTwModels(true)
 }
 
 // 千问模型：直接问 /qwenwork/models，不再从 /models/map 的 channels 里蹭
@@ -1863,6 +1942,9 @@ async function loadTwModels(force = false) {
   twRateNote.value = m.data.rateNote || ''
   twRows.value = credits.data.rows || []
   twCreditsError.value = (credits.data as any).error || ''
+  // 请求回来了才算「查过」——失败时 loaded 保持 false，
+  // 空态走「读取失败」分支而不是「还没有账号」
+  twCreditsLoaded.value = !twCreditsError.value
   twUsage.value = (usage.data.rows || []) as any
   twInfoRows.value = info.data.rows || []
   twInfoMeta.value = {
@@ -2031,7 +2113,17 @@ async function probeAll() {
     const next: Record<string, ProbeResult> = {}
     for (const r of data.results as ProbeResult[]) next[r.model] = r
     probeMap.value = next
-    message.success(`已探测 ${data.results.length} 个模型`)
+    const failed = (data.results as ProbeResult[]).filter((r) => !r.ok).length
+    if (!data.ok) {
+      message.error(data.error || '探测未完成')
+    } else if (!data.results?.length) {
+      message.warning('没有可探测的模型（探测未返回结果）')
+    } else if (failed) {
+      // 原来无条件 success：表格里一片红色「错误」而 toast 说「已探测 20 个模型」
+      message.warning(`已探测 ${data.results.length} 个模型：可用 ${data.results.length - failed}、失败 ${failed}（点表格标签看原因）`)
+    } else {
+      message.success(`已探测 ${data.results.length} 个模型，全部可用`)
+    }
   } catch (e: any) {
     message.error(e?.response?.data?.error || '探测失败')
   } finally {
@@ -2076,13 +2168,16 @@ watch(() => regionStore.current, async () => {
 /* 千问积分池 .qw-pool 系列已收敛到全局 style.css（用量 / 模型 / 账号三页共用），
    此处不再重复定义 */
 
-/* 千问通道顶部三联卡（账号 / 套餐 / token 状态） */
+/* 千问通道顶部三联卡（账号 / 套餐 / token 状态）
+   自适应栅格：原先固定 repeat(3,1fr)，641~900px 下三列挤成细长条；
+   auto-fit + minmax(220px) 让中间档自己收敛成两列，只有 ≤640px 才整行堆叠。 */
 .qw-channel-row {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 10px;
   margin-bottom: 14px;
 }
+/* 手机：单元格内容本身很薄，两列只省一半空间，堆成单列更易读 */
 @media (max-width: 640px) {
   .qw-channel-row {
     grid-template-columns: 1fr;
@@ -2126,7 +2221,7 @@ watch(() => regionStore.current, async () => {
 .qw-override-row {
   padding: 8px 10px;
   border: 1px solid var(--lab-border);
-  border-radius: 6px;
+  border-radius: var(--lab-radius-xs);
   margin-bottom: 6px;
 }
 .qw-override-head {

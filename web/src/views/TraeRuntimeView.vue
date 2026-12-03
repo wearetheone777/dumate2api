@@ -4,7 +4,8 @@
       <template #actions>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
         <a-button v-if="isAdmin" type="primary" size="small" :loading="saving" @click="save">保存</a-button>
-      </template>
+        <TableDensitySwitch />
+</template>
     </PageHeader>
 
     <a-alert v-if="loadErr" type="error" show-icon closable @close="loadErr = ''"
@@ -34,11 +35,13 @@
 
     <a-card :bordered="false" title="自动降级">
       <div class="space-y-3 max-w-3xl">
-        <div class="flex items-center justify-between">
-          <div><div>启用备用模型 / 区域</div><div class="text-xs text-slate-400">第一尝试吐出任何内容后不再降级</div></div>
+        <div class="flex items-center justify-between flex-wrap gap-2">
+          <div class="min-w-0"><div>启用备用模型 / 区域</div><div class="text-xs text-slate-400">第一尝试吐出任何内容后不再降级</div></div>
           <a-switch aria-label="启用自动降级" v-model:checked="form.degrade.enabled" :disabled="!isAdmin" />
         </div>
-        <div class="grid gap-2" style="grid-template-columns: 1fr 180px">
+        <!-- 窄屏单列：原先固定 1fr 180px，≤640px 时第二列只剩 180px，
+             降级目标区域下拉被压扁。auto-fit 让它自己决定堆叠。 -->
+        <div class="grid gap-2" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr))">
           <a-input v-model:value="form.degrade.fallbackModel" :disabled="!isAdmin" addon-before="备用模型" placeholder="如 deepseek-v4.1-flash（裸名）" />
           <LabSelect label="降级目标区域" v-model:value="form.degrade.fallbackRegion" :disabled="!isAdmin" :options="regionOptions" />
         </div>
@@ -46,7 +49,7 @@
           <a-checkbox v-model:checked="form.degrade.onQuota" :disabled="!isAdmin">额度耗尽时降级</a-checkbox>
           <a-checkbox v-model:checked="form.degrade.onUpgrade" :disabled="!isAdmin">订阅升级时降级</a-checkbox>
           <span class="text-xs text-slate-400">额度预警线</span>
-          <a-input-number aria-label="降级告警阈值（积分）" v-model:value="warnBelow" :min="0" :disabled="!isAdmin" style="width: 130px" />
+          <a-input-number aria-label="降级告警阈值（积分）" v-model:value="warnBelow" :min="0" :disabled="!isAdmin" style="width: 130px; max-width: 100%" />
         </div>
       </div>
     </a-card>
@@ -60,8 +63,8 @@
           </a-popconfirm>
         </a-space>
       </template>
-      <div class="flex items-center justify-between mb-2">
-        <div><div>全局开启</div><div class="text-xs text-slate-400">descriptor 显式声明 max_mode 才生效；不改环境变量、不重启</div></div>
+      <div class="flex items-center justify-between mb-2 flex-wrap gap-2">
+        <div class="min-w-0"><div>全局开启</div><div class="text-xs text-slate-400">descriptor 显式声明 max_mode 才生效；不改环境变量、不重启</div></div>
         <a-switch aria-label="启用 1M Max 模式" v-model:checked="form.maxMode.enabled" :disabled="!isAdmin" />
       </div>
       <LabSelect label="Max 档模型白名单" v-model:value="form.maxMode.models" mode="tags" :disabled="!isAdmin" style="width: 100%" placeholder="模型白名单，留空 = 全部" :token-separators="[',', ' ']" />
@@ -73,17 +76,17 @@
 
     <a-card :bordered="false" title="选号与护栏">
       <div class="space-y-3 max-w-3xl">
-        <div class="flex items-center justify-between">
-          <div><div>积分优先轮询</div><div class="text-xs text-slate-400">默认轮转 + FEFO；切到 credits-desc 后按已落盘余额降序，未知值沉底</div></div>
-          <LabSelect label="选号策略" v-model:value="form.pickStrategy" :disabled="!isAdmin" style="width: 180px" :options="strategyOptions" />
+        <div class="flex items-center justify-between flex-wrap gap-2">
+          <div class="min-w-0"><div>积分优先轮询</div><div class="text-xs text-slate-400">默认轮转 + FEFO；切到 credits-desc 后按已落盘余额降序，未知值沉底</div></div>
+          <LabSelect label="选号策略" v-model:value="form.pickStrategy" :disabled="!isAdmin" style="width: 180px; max-width: 100%" :options="strategyOptions" />
         </div>
-        <div class="flex items-center justify-between">
-          <div><div>保留积分护栏</div><div class="text-xs text-slate-400">余额低于阈值的账号不接新请求；余额未知不跳过</div></div>
+        <div class="flex items-center justify-between flex-wrap gap-2">
+          <div class="min-w-0"><div>保留积分护栏</div><div class="text-xs text-slate-400">余额低于阈值的账号不接新请求；余额未知不跳过</div></div>
           <a-switch aria-label="启用账号护栏" v-model:checked="form.accountGuard.enabled" :disabled="!isAdmin" />
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2 flex-wrap">
           <span class="text-xs text-slate-400">保留积分阈值</span>
-          <a-input-number aria-label="预留积分" v-model:value="reserveCredits" :min="0" :disabled="!isAdmin" style="width: 140px" />
+          <a-input-number aria-label="预留积分" v-model:value="reserveCredits" :min="0" :disabled="!isAdmin" style="width: 140px; max-width: 100%" />
         </div>
 
         <a-divider style="margin: 10px 0" />
@@ -94,15 +97,15 @@
         <div class="grid gap-2" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr))">
           <label class="field-line">
             <span class="text-xs text-slate-400">每账号每日 token</span>
-            <a-input-number aria-label="每日 Token 上限" v-model:value="dailyTokens" :min="0" :step="100000" :disabled="!isAdmin" style="width: 150px" />
+            <a-input-number aria-label="每日 Token 上限" v-model:value="dailyTokens" :min="0" :step="100000" :disabled="!isAdmin" style="width: 150px; max-width: 100%" />
           </label>
           <label class="field-line">
             <span class="text-xs text-slate-400">每账号每日积分</span>
-            <a-input-number aria-label="每日积分上限" v-model:value="dailyCredits" :min="0" :step="100" :disabled="!isAdmin" style="width: 150px" />
+            <a-input-number aria-label="每日积分上限" v-model:value="dailyCredits" :min="0" :step="100" :disabled="!isAdmin" style="width: 150px; max-width: 100%" />
           </label>
           <label class="field-line">
             <span class="text-xs text-slate-400">每账号每模型每日 token</span>
-            <a-input-number aria-label="单模型 Token 上限" v-model:value="modelTokens" :min="0" :step="100000" :disabled="!isAdmin" style="width: 150px" />
+            <a-input-number aria-label="单模型 Token 上限" v-model:value="modelTokens" :min="0" :step="100000" :disabled="!isAdmin" style="width: 150px; max-width: 100%" />
           </label>
         </div>
 
@@ -115,7 +118,7 @@
         </div>
         <a-table
           v-if="usage && usage.rows.length"
-          size="small"
+          :size="tableSize()"
           class="mt-2"
           :pagination="false"
           row-key="id"
@@ -148,9 +151,9 @@
         <code>X-Reasoning-Applied: default:&lt;档位&gt;</code> 与请求日志（<code>reasoning_source</code>）。
       </div>
       <div v-if="reasoningRows.length" class="space-y-2 max-w-3xl">
-        <div v-for="(row, i) in reasoningRows" :key="i" class="flex items-center gap-2">
+        <div v-for="(row, i) in reasoningRows" :key="i" class="flex items-center gap-2 flex-wrap">
           <a-input v-model:value="row.pattern" :disabled="!isAdmin" placeholder="模型名或模式，如 glm-5.2 / gemini*" />
-          <LabSelect label="思考档" v-model:value="row.tier" :disabled="!isAdmin" :options="tierOptions" style="width: 150px" />
+          <LabSelect label="思考档" v-model:value="row.tier" :disabled="!isAdmin" :options="tierOptions" style="width: 150px; max-width: 100%" />
           <a-button size="small" danger :disabled="!isAdmin" @click="removeReasoningRow(i)">删除</a-button>
         </div>
       </div>
@@ -166,45 +169,47 @@
     </a-card>
 
     <a-card :bordered="false" title="跨区容灾（默认关）">
-      <div class="flex items-center justify-between max-w-3xl">
-        <div>
+      <div class="flex items-center justify-between max-w-3xl flex-wrap gap-2">
+        <div class="min-w-0">
           <div>本区一个可用账号都没有时，改派对方区</div>
           <div class="text-xs text-slate-400">
             四条前置缺一不可：API Key 未绑区域 · 对方区真有账号 · 该模型在对方区<b>表已就绪且已知</b> · 只试一次。<br />
             命中写 <code>X-Traework-Failover: cn-&gt;intl</code>；刻意不做「一遇 429 就跨区」。
           </div>
         </div>
-        <a-space>
-          <a-switch v-model:checked="form.crossRegionFailover.enabled" :disabled="!isAdmin" />
+        <a-space wrap>
+          <a-switch aria-label="跨区容灾：本区无可用账号时改派对方区" v-model:checked="form.crossRegionFailover.enabled" :disabled="!isAdmin" />
           <LabSelect
             label="容灾目标区域"
             v-model:value="form.crossRegionFailover.to"
             :disabled="!isAdmin || !form.crossRegionFailover.enabled"
             :options="[{ label: '自动（对方区）', value: '' }, { label: '国内 cn', value: 'cn' }, { label: '国际 intl', value: 'intl' }]"
-            style="width: 150px"
+            style="width: 150px; max-width: 100%"
           />
         </a-space>
       </div>
     </a-card>
 
     <a-card :bordered="false" title="全站暂停">
-      <div class="flex items-center justify-between max-w-3xl">
-        <div>
+      <div class="flex items-center justify-between max-w-3xl flex-wrap gap-2">
+        <div class="min-w-0">
           <div>暂停网关 /v1 数据面</div>
           <div class="text-xs text-slate-400">所有模型请求 503 service_paused；/health 与管理台照常可用</div>
         </div>
         <a-popconfirm v-if="isAdmin" title="暂停后全部客户端立即 503，确定？" @confirm="pauseNow">
-          <a-switch :checked="form.gatewayPaused" />
+          <a-switch aria-label="全站暂停数据面" :checked="form.gatewayPaused" />
         </a-popconfirm>
-        <a-switch v-else :checked="form.gatewayPaused" disabled />
+        <a-switch v-else aria-label="全站暂停数据面（当前状态）" :checked="form.gatewayPaused" disabled />
       </div>
     </a-card>
   </div>
 </template>
 
 <script setup lang="ts">
+import { tableSize } from '@/stores/table'
+import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { traeRuntimeApi } from '@/api/traeruntime'
@@ -371,6 +376,8 @@ async function detect() {
   try {
     const { data } = await traeRuntimeApi.maxModels(regionParam() as 'cn' | 'intl' | undefined)
     maxProbe.value = data
+    // 结果只在卡片小字里出现，用户容易以为「点了没反应」
+    message.success(`检测到 ${data.total ?? data.models?.length ?? 0} 个模型，其中 ${data.models?.length ?? 0} 个声明 max_mode`)
   } catch (e: any) {
     message.error(e?.response?.data?.error || '检测失败')
   } finally {
@@ -402,7 +409,7 @@ onMounted(load)
 <style scoped>
 .health-cell {
   border: 1px solid var(--lab-border);
-  border-radius: 8px;
+  border-radius: var(--lab-radius-8);
   padding: 8px 12px;
 }
 </style>

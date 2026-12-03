@@ -39,6 +39,15 @@
         >
           刷新
         </a-button>
+        <a-button
+          v-if="(tab === 'gateway' && data?.rows?.length) || (tab === 'points' && points?.rows?.length)"
+          size="small"
+          class="ghost-btn"
+          @click="exportLogsCsv"
+        >
+          导出 CSV
+        </a-button>
+        <TableDensitySwitch />
       </template>
     </PageHeader>
 
@@ -49,9 +58,9 @@
     </a-tabs>
 
     <a-card v-if="tab === 'gateway'" :bordered="false">
-      <a-alert v-if="loadError" type="error" show-icon :message="loadError" class="mb-3" />
+      <ErrorBanner :message="loadError" cls="mb-3" />
       <a-table
-        size="small"
+        :size="tableSize()"
         :data-source="data?.rows ?? []"
         :locale="{ emptyText: reqlogsEmpty }"
         :columns="columns"
@@ -104,9 +113,10 @@
             </a-tag>
           </template>
           <template v-else-if="column.key === 'account'">
-            <!-- 账号名可能很长（千问的显示名、TRAE 的昵称），加 tooltip 看全 -->
+            <!-- 账号名可能很长（千问的显示名、TRAE 的昵称），tooltip 看全 +
+                 单行截断：与路径/模型列同口径，否则长名折行把行高撑参差 -->
             <a-tooltip v-if="record.account" :title="record.account">
-              <span class="text-xs">{{ record.account }}</span>
+              <span class="text-xs block truncate">{{ record.account }}</span>
             </a-tooltip>
             <span v-else class="text-xs text-slate-400">—</span>
           </template>
@@ -220,17 +230,19 @@
           @keydown.space.prevent="a.ok && togglePointsAccount(a.id)"
         >
           {{ a.name }}
-          <template v-if="a.ok">：{{ fmtNum(a.consumed_points ?? 0) }} 积分 / {{ a.total_count ?? 0 }} 笔</template>
-          <template v-else>：{{ a.error }}</template>
+          <!-- 账单取不到时是 null：显示「—」而不是 0 积分 / 0 笔（0 会被读成
+               「确实没消耗」，而实际是上游没给账） -->
+          <template v-if="a.ok">：{{ fmtNum(a.consumed_points) }} 积分 / {{ fmtNum(a.total_count) }} 笔</template>
+          <template v-else>：<LongErrorCell :message="a.error || '账单读取失败'" :limit="60" cls="text-xs text-red-600" /></template>
         </a-tag>
       </div>
       <div v-if="filterAccount === null" class="text-xs text-slate-500 mb-3">
         全部账号时每个账号各显示最新 {{ pointsPageSize }} 条（合计 {{ points?.total ?? 0 }} 笔）；
         要看更早的记录请选定某个账号再翻页。
       </div>
-      <a-alert v-if="pointsError" type="error" show-icon :message="pointsError" class="mb-3" />
+      <ErrorBanner :message="pointsError" cls="mb-3" />
       <a-table
-        size="small"
+        :size="tableSize()"
         :data-source="points?.rows ?? []"
         :columns="pointsColumns"
         row-key="rowKey"
@@ -258,7 +270,7 @@
     </a-card>
 
     <!-- 请求详情：抽屉。字段对齐桌面客户端的「请求详情」面板 -->
-    <a-drawer v-model:open="detailOpen" title="请求详情" :width="480" placement="right">
+    <a-drawer v-model:open="detailOpen" title="请求详情" :width="drawerWidth" placement="right">
       <template v-if="detail">
         <div class="mb-4">
           <div class="text-base font-medium">请求详情</div>
@@ -522,19 +534,24 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
+import ErrorBanner from '@/components/ErrorBanner.vue'
+import LongErrorCell from '@/components/LongErrorCell.vue'
 import client from '@/api/client'
 import { channelStore, CHANNELS, isDirectChannel, channelParam } from '@/stores/channel'
 import { regionParam, regionStore } from '@/stores/region'
 import type { ReqLogRow, ReqLogsData, PointsRecord, PointsRecordsData } from '@/api/reqlogs'
 import { useAutoRefresh } from '@/stores/ui'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 import { useTabQuery } from '@/utils/useTabQuery'
 import LabSelect from '@/components/LabSelect.vue'
+import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { quietError, clearQuietError } from '@/utils/quietToast'
 import { fmtInt } from '@/utils/format'
 import { fmtTime, fmtMs, fmtQw } from '@/utils/format'
+import { tableSize } from '@/stores/table'
+import { exportRowsCsv } from '@/utils/exportCsv'
 
 const { message } = App.useApp()
 
@@ -608,6 +625,12 @@ const reqlogsEmpty = computed(() => {
   if (filterStatus.value !== 'all') {
     return `状态筛选「${filterStatus.value === 'ok' ? '仅成功' : '仅失败'}」下没有日志——切回「全部状态」或加大天数再看`
   }
+  // 账号筛选也是筛选：只看某个账号时没有结果，要说「放宽账号筛选」，
+  // 而不是「所选天数内没有请求日志」——后者会被读成日志被清了
+  if (filterAccount.value !== null) {
+    const name = accountFilterOptions.value.find((o) => o.value === filterAccount.value)?.label
+    return `账号「${name ?? filterAccount.value}」在所选天数内没有请求日志——切回「全部账号」或加大天数再看`
+  }
   return '所选天数内没有请求日志（记录按天滚动保留）'
 })
 const dayOptions = [
@@ -675,7 +698,7 @@ const pagination = computed(() => ({
   showTotal: (t: number) => `共 ${t} 条`,
 }))
 
-const fmtNum = (n: number) => fmtInt(n || 0)
+const fmtNum = (n: number | null | undefined) => fmtInt(n)
 // 千问不再区分扣费池：上游停发每日免费额度后只剩付费池一个来源，
 // 「每日免费 / 付费」两栏恒为 0 与全额。
 const compact = (n: number) => (n >= 10000 ? `${(n / 1000).toFixed(1)}k` : String(n ?? 0))
@@ -692,6 +715,35 @@ function statusColor(s: number) {
   if (s >= 400 && s < 500) return 'orange'
   if (s >= 500) return 'red'
   return 'default'
+}
+
+// 导出当前页的网关请求 / 积分明细为 CSV。导出的是**当前页**已拉到的行，
+// 不改动数据获取逻辑；模型名、状态这类界面做了富渲染的列，导出取原始值，
+// 不重新格式化——否则导出值与界面对不上，用户无从判断哪个对。
+function exportLogsCsv() {
+  if (tab.value === 'points') {
+    if (!points.value?.rows?.length) { message.warning('积分明细当前没有可导出的行'); return }
+    exportRowsCsv(
+      `dumate2api-points-${days.value}d.csv`,
+      ['消费时间', '账号', '消耗积分', '额度包'],
+      points.value.rows,
+      (r: any) => [fmtTime(r.ts), r.account, r.points, r.package_id],
+    )
+    message.success(`已导出积分明细 ${points.value.rows.length} 行`)
+    return
+  }
+  if (!data.value?.rows?.length) { message.warning('网关请求当前没有可导出的行'); return }
+  exportRowsCsv(
+    `dumate2api-reqlogs-${days.value}d.csv`,
+    ['时间', '路径', '通道', '模型', '账号', '状态', '耗时ms', '总Token', '输入Token', '输出Token', '扣费', '调用方', 'IP'],
+    data.value.rows,
+    (r: any) => [
+      fmtTime(r.ts), r.path, r.channel ?? '', r.model ?? '', r.account ?? '', r.status ?? '',
+      r.ms ?? '', r.total_tokens ?? '', r.input_tokens ?? '', r.output_tokens ?? '',
+      r.points_delta ?? (r.qw_total ?? r.tw_cost ?? r.qoder_cost ?? '') ?? '', r.key ?? '', r.ip ?? '',
+    ],
+  )
+  message.success(`已导出网关请求 ${data.value.rows.length} 行`)
 }
 
 function customRow(record: ReqLogRow) {
@@ -753,7 +805,8 @@ async function load() {
     loadError.value = e?.response?.data?.error || '读取请求日志失败'
     quietError(message.error, 'reqlogs', loadError.value)
   } finally {
-    loading.value = false
+    // 序号守卫：旧条件的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
+    if (seq === reqlogSeq) loading.value = false
   }
 }
 
@@ -782,7 +835,8 @@ async function loadPoints() {
     pointsError.value = e?.response?.data?.error || '读取积分消费明细失败'
     quietError(message.error, 'reqlogs-points', pointsError.value)
   } finally {
-    pointsLoading.value = false
+    // 序号守卫：旧条件的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
+    if (seq === pointsSeq) pointsLoading.value = false
   }
 }
 
@@ -835,6 +889,14 @@ watch(() => regionStore.current, () => {
 // 自动刷新（P2-12）：注册后由顶栏的间隔开关驱动，卸载时自动注销
 useAutoRefresh(load)
 onMounted(() => load())
+
+// 详情抽屉在窄屏下必须占满视口：固定 480px 在 390px 手机上会把整页
+// 撑出横向滚动条，且右侧内容被裁。按视口宽度现算，resize 时同步更新。
+const drawerNarrow = ref(typeof window !== 'undefined' && window.innerWidth <= 768)
+const drawerWidth = computed(() => drawerNarrow.value ? '100%' : 480)
+function onDrawerResize() { drawerNarrow.value = window.innerWidth <= 768 }
+onMounted(() => window.addEventListener('resize', onDrawerResize))
+onUnmounted(() => window.removeEventListener('resize', onDrawerResize))
 </script>
 
 <style scoped>
@@ -861,6 +923,22 @@ onMounted(() => load())
   font-family: var(--lab-mono);
   font-variant-numeric: tabular-nums;
   word-break: break-all;
+  /* 长 ID / UA / 请求体可能超过抽屉宽度，给 flex/grid 项显式 min-width:0，
+     否则 ellipsis / wrap 不生效，会把抽屉横向撑破 */
+  min-width: 0;
+}
+
+/* ≤768px：标签列从固定 130px 改成整行块布局——抽屉压到 100% 视口后
+   130+16+值仍可能在 390px 下把值挤成单字竖排。 */
+@media (max-width: 768px) {
+  .detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 10px;
+  }
+  .detail-label,
+  .detail-value {
+    width: 100%;
+  }
 }
 /* 详情里的长文本（如 request body）单独放宽，等宽字体下会很长 */
 .detail-value.pre {
@@ -870,7 +948,7 @@ onMounted(() => load())
   overflow-y: auto;
   background: var(--lab-surface-2);
   border: 1px solid var(--lab-border);
-  border-radius: 8px;
+  border-radius: var(--lab-radius-8);
   padding: 10px 12px;
 }
 </style>

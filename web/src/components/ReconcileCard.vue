@@ -18,7 +18,7 @@
       <a-tab-pane v-for="ch in data?.channels || []" :key="ch.channel" :tab="`${ch.channel}（${ch.rows.length} 模型）`">
         <div class="text-xs text-slate-400 mb-2">{{ ch.note }}</div>
         <a-table
-          size="small"
+          :size="tableSize()"
           :data-source="ch.rows"
           :columns="columnsFor(ch)"
           row-key="model"
@@ -50,6 +50,7 @@
 </template>
 
 <script setup lang="ts">
+import { tableSize } from '@/stores/table'
 import { onMounted, ref, watch } from 'vue'
 import LabSelect from '@/components/LabSelect.vue'
 import client from '@/api/client'

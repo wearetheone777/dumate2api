@@ -115,7 +115,7 @@
       </div>
     </a-layout-sider>
     <a-layout>
-      <a-layout-header class="lab-header">
+      <a-layout-header :ref="setHeaderEl" class="lab-header">
         <!-- 顶栏放面包屑而不是重复页名：页内已有大标题（PageHeader），
              两处都写会并排出现两个同名标题；写成「控制台 / 页面」则读作
              导航位置，同时补上侧边栏折叠后丢失的上下文 -->
@@ -228,7 +228,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { DashboardOutlined, DeploymentUnitOutlined, KeyOutlined, UserOutlined, WalletOutlined, TeamOutlined, BarChartOutlined, CommentOutlined, UsergroupAddOutlined, ControlOutlined, CodeOutlined, SafetyCertificateOutlined, BlockOutlined, DatabaseOutlined, PictureOutlined } from '@ant-design/icons-vue'
 import AppLogo from '@/components/AppLogo.vue'
@@ -242,6 +242,47 @@ import { isDark, themeMode, setThemeMode, type ThemeMode } from '@/stores/theme'
 import { autoRefreshMs, readingMode, refreshingCount, REFRESH_OPTIONS } from '@/stores/ui'
 
 const collapsed = ref(false)
+// ---------- 顶栏高度实测 → CSS 变量 --lab-header-h ----------
+// 顶栏高度不是常量：桌面 58px，≤1366px 换行后会变成两行（更高），
+// 窄屏下右侧控件组再折一次行（更高）。聊天测试台原先写死
+// `height: calc(100vh - 96px)`，换行后的实际顶栏比 96px 高出一截，
+// 对话区被顶栏盖住（或者整页多出一条滚动条）。
+// 这里实测一次真实高度写进 CSS 变量，页面改用 var(--lab-header-h)，
+// 顶栏怎么变都自动对上——不猜、不硬编码。
+const headerEl = ref<HTMLElement | null>(null)
+let headerObserver: ResizeObserver | null = null
+
+// a-layout-header 是组件（内部渲染一个 <header> 元素），模板 ref 拿到的是
+// 组件实例而不是 DOM 元素。用函数 ref 两种都兜住：实例取 $el。
+function setHeaderEl(el: any) {
+  headerEl.value = (el && el.$el) || el || null
+  if (headerEl.value) {
+    applyHeaderHeight()
+    observeHeader()
+  }
+}
+
+function observeHeader() {
+  const el = headerEl.value
+  if (!el || typeof ResizeObserver === 'undefined') return
+  if (!headerObserver) {
+    headerObserver = new ResizeObserver(() => applyHeaderHeight())
+  } else {
+    headerObserver.disconnect()
+  }
+  headerObserver.observe(el)
+}
+
+function applyHeaderHeight() {
+  const el = headerEl.value
+  if (!el) return
+  const h = Math.round(el.getBoundingClientRect().height)
+  // 兜底 58：首帧测量前 / 元素还没挂上时，变量必须有值，
+  // 否则依赖它的 calc() 会整条失效（calc 里的 var 未定义 = 无效声明）
+  const px = h > 0 ? h : 58
+  document.documentElement.style.setProperty('--lab-header-h', `${px}px`)
+}
+
 // 自动刷新与阅读模式（P2-12）：状态在 stores/ui.ts，跨页持久化
 const siderCollapsed = computed({
   get: () => readingMode.value || collapsed.value,
@@ -255,7 +296,10 @@ const route = useRoute()
 // 只在 TRAE 通道视图下取——其他通道的账号结构不同，硬套会报不存在的故障。
 // 角标颜色橙=待办，0 不显示；viewer 也能看（只读状态，不是配置）。
 const accountAlerts = ref(0)
-const badgeStyle = { backgroundColor: '#d97706', boxShadow: 'none' }
+const badgeStyle = {
+  backgroundColor: 'var(--lab-warn-base)',
+  boxShadow: 'none'
+}
 async function loadAccountAlerts() {
   if (channelStore.current !== 'traework') { accountAlerts.value = 0; return }
   try {
@@ -374,6 +418,14 @@ onMounted(() => {
   channelStore.load()
   loadAccountAlerts()
   loadAlertCount()
+  applyHeaderHeight()
+})
+// 顶栏高度实测：换行/折叠/窗口缩放都会改高度，ResizeObserver 全覆盖
+// （比 window.resize 可靠——顶栏高度由内容决定，窗口没变也可能变高，
+// 比如通道名变长、右侧控件组折行）
+onBeforeUnmount(() => {
+  headerObserver?.disconnect()
+  headerObserver = null
 })
 // 切通道时角标跟着换（TRAE 之外恒 0），切区域时 TRAE 账号集合也会变
 watch(() => channelStore.current, () => { loadAccountAlerts() })
@@ -432,15 +484,15 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 9px;
-  background: linear-gradient(135deg, #0891b2, #0e7490);
-  color: #ffffff;
-  box-shadow: 0 2px 8px rgba(8, 145, 178, 0.28);
+  border-radius: var(--lab-radius-sm);
+  background: linear-gradient(135deg, var(--lab-primary-base), var(--lab-primary-deep));
+  color: var(--lab-on-primary-light);
+  box-shadow: var(--lab-shadow-primary-sm);
   transition: box-shadow 0.25s ease, transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .logo-mark:hover {
   transform: translateY(-1px);
-  box-shadow: 0 4px 14px rgba(8, 145, 178, 0.4);
+  box-shadow: var(--lab-shadow-primary-md);
 }
 .logo-text {
   font-family: var(--lab-display);
@@ -460,7 +512,7 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   padding: 10px 10px 0;
 }
 .lab-sider :deep(.ant-menu-item) {
-  border-radius: 9px;
+  border-radius: var(--lab-radius-sm);
   margin: 2px 0;
   height: 40px;
   line-height: 40px;
@@ -483,7 +535,7 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   height: 18px;
   border-radius: 0 3px 3px 0;
   background: var(--lab-primary);
-  box-shadow: 0 0 8px rgba(8, 145, 178, 0.5);
+  box-shadow: var(--lab-shadow-primary-glow);
 }
 .lab-sider :deep(.ant-menu-item-selected .anticon) {
   color: var(--lab-primary);
@@ -506,7 +558,7 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   height: 6px;
   border-radius: 50%;
   background: var(--lab-ok);
-  box-shadow: 0 0 6px rgba(5, 150, 105, 0.6);
+  box-shadow: var(--lab-shadow-ok-glow-strong);
 }
 
 /* 顶栏左区：切换器 + 面包屑 */
@@ -521,7 +573,7 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   align-items: center;
   gap: 3px;
   padding: 3px;
-  border-radius: 10px;
+  border-radius: var(--lab-radius-sm);
   background: var(--lab-surface-2);
   border: 1px solid var(--lab-border);
 }
@@ -532,7 +584,7 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   height: 28px;
   padding: 0 12px;
   border: none;
-  border-radius: 7px;
+  border-radius: var(--lab-radius-xs);
   background: transparent;
   color: var(--lab-text-sub);
   font-size: 12.5px;
@@ -561,8 +613,8 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   font-size: 12px;
 }
 .region-btn.intl.on {
-  background: rgba(147, 51, 234, 0.14);
-  color: #c084fc;
+  background: rgba(var(--lab-intl-base-rgb), 0.14);
+  color: var(--lab-intl-on);
 }
 .ch-dot {
   width: 6px;
@@ -572,15 +624,15 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
 }
 .ch-dot.ok {
   background: var(--lab-ok);
-  box-shadow: 0 0 6px rgba(5, 150, 105, 0.5);
+  box-shadow: var(--lab-shadow-ok-glow);
 }
 .ch-dot.warn {
   background: var(--lab-warn);
-  box-shadow: 0 0 6px rgba(217, 119, 6, 0.5);
+  box-shadow: var(--lab-shadow-warn-glow);
 }
 .ch-dot.bad {
   background: var(--lab-danger);
-  box-shadow: 0 0 6px rgba(220, 38, 38, 0.5);
+  box-shadow: var(--lab-shadow-danger-glow);
 }
 .ch-dot.unknown {
   background: var(--lab-text-mute);
@@ -620,7 +672,7 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   letter-spacing: 0.3px;
 }
 .user-tag {
-  border-radius: 999px;
+  border-radius: var(--lab-radius-pill);
   padding: 2px 12px;
   background: var(--lab-primary-dim);
   border-color: var(--lab-primary-line);

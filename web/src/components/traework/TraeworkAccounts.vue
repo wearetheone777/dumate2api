@@ -68,7 +68,9 @@
         </div>
         <!-- 批量运维（调研 P2-14）：多选后一次对多个账号执行，逐条隔离，
              单条失败不影响其余。「恢复」默认保留上游冷却，force 才清。 -->
-        <a-space v-if="selectedIds.length" size="6">
+        <!-- 批量运维工具条：wrap —— 六个按钮在 ≤1024px 下排成两行，
+             不换行的话整条溢出卡片右缘（实测 900px 下「导出」被裁一半）。 -->
+        <a-space v-if="selectedIds.length" size="6" wrap>
           <span class="text-xs text-slate-400">已选 {{ selectedIds.length }} 个</span>
           <a-button v-if="!readonly" size="small" :loading="batchBusy" @click="runBatch('checkin')">批量签到</a-button>
           <a-button size="small" :loading="batchBusy" @click="runBatch('probe')">探活</a-button>
@@ -79,7 +81,12 @@
         </a-space>
       </div>
 
-      <a-empty v-if="!rows.length && !loading" :description="`还没有${isIntlRegion() ? '国际' : '国内'}版 TRAE 账号`">
+      <!-- 三态：加载中（skeleton）/ 通道不可用（status.error 见上方横幅）/
+           真没账号。通道挂了时说「还没有 TRAE 账号」会把故障说成配置问题 -->
+      <a-empty v-if="!rows.length && !loading"
+        :description="status && !status.ready
+          ? `通道不可用，账号列表读不到：${status.error || '未知原因'}`
+          : `还没有${isIntlRegion() ? '国际' : '国内'}版 TRAE 账号`">
         <a-button type="primary" @click="openLogin">添加第一个账号</a-button>
       </a-empty>
 
@@ -125,6 +132,7 @@
                 <label class="flex items-center gap-1.5 cursor-pointer" title="总闸：停用后签到、额度查询、状态刷新全部停止">
                   <span class="text-xs text-slate-400 whitespace-nowrap">启用</span>
                   <a-switch
+                    :aria-label="`总闸：启用账号 ${a.nickname || a.uid || a.id}`"
                     size="small"
                     :checked="a.enabled"
                     :disabled="readonly || busy[a.id]"
@@ -134,6 +142,7 @@
                 <label class="flex items-center gap-1.5 cursor-pointer" title="只拦新模型请求；签到、额度查询、状态刷新照常">
                   <span class="text-xs whitespace-nowrap" :class="a.modelEnabled === false ? 'text-orange-500' : 'text-slate-400'">接模型</span>
                   <a-switch
+                    :aria-label="`允许账号 ${a.nickname || a.uid || a.id} 接模型请求`"
                     size="small"
                     :checked="a.modelEnabled !== false"
                     :disabled="readonly || busy[a.id]"
@@ -148,14 +157,8 @@
               <ExpiringTag :entry="entryOf(a.id)" :fresh="expFresh" :preferred="preferredOf(a.id)" :window-days="expWindow" />
             </div>
 
-            <a-alert
-              v-if="a.lastError"
-              :type="errFresh(a) ? 'error' : 'warning'"
-              :message="errorWhen(errAt(a)) + a.lastError"
-              show-icon
-              class="mt-2"
-              style="padding: 4px 8px"
-            />
+            <ErrorBanner v-if="a.lastError" :type="errFresh(a) ? 'error' : 'warning'"
+              :message="errorWhen(errAt(a)) + a.lastError" cls="mt-2" alert-style="padding: 4px 8px" />
 
             <!-- 每个账号的额度：credits 是落盘值（上次签到时刷的），
                  remain 是本次实时查的。两个都给，因为落盘值可能过期。
@@ -209,7 +212,7 @@
                    与上面的「恢复」批量按钮不同——它总是清，不保留上游冷却 -->
               <a-button v-if="!readonly" size="small" :loading="busy[a.id]" @click="recover(a)">恢复</a-button>
               <a-popconfirm v-if="!readonly" title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
-                <a-button size="small" danger>删除</a-button>
+                <a-button size="small" danger :loading="busy[a.id]" :disabled="busy[a.id]">删除</a-button>
               </a-popconfirm>
             </div>
 
@@ -253,7 +256,7 @@
     <!-- 登录：两条路并存（2026-11-16 P0-2a）。
          主路是**回环自动回调**：发起时在 127.0.0.1 起临时监听，授权页自己跳回来
          就完成入库；退路是手动粘贴（浏览器与网关不同机 / 容器部署 / 端口被占用）。 -->
-    <a-modal v-model:open="loginOpen" title="添加 TRAE Work 账号" :footer="null" width="620">
+    <a-modal v-model:open="loginOpen" title="添加 TRAE Work 账号" :footer="null" width="min(620px, calc(100vw - 32px))">
       <a-steps :current="loginStep" size="small" class="mb-4">
         <a-step title="获取登录链接" />
         <a-step title="浏览器登录（自动回调）" />
@@ -308,7 +311,7 @@
         </div>
 
         <div class="text-xs text-slate-400 mb-2">登录链接（如按钮失效可手动复制）</div>
-        <a-textarea :value="loginUrl" :rows="3" readonly class="font-mono text-xs" />
+        <a-textarea :value="loginUrl" aria-label="登录授权链接" :rows="3" readonly class="font-mono text-xs" />
         <div class="mt-3 flex gap-2">
           <a-button @click="closeLogin">关闭</a-button>
           <a-button v-if="loginSessionId" danger :loading="cancelLoading" @click="cancelLogin">取消这次登录</a-button>
@@ -349,8 +352,9 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 import PageHeader from '@/components/PageHeader.vue'
+import ErrorBanner from '@/components/ErrorBanner.vue'
 import TrashButton from '@/components/TrashButton.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import { channelStore, isTraework } from '@/stores/channel'
@@ -499,8 +503,11 @@ const subText = computed(() => {
 
 const enabledCount = computed(() => rows.value.filter((a) => a.enabled).length)
 
+// 按 id 建索引：账号卡模板里 creditOf(a.id) 重复出现多次，逐次 Array.find
+// 在几十个账号时是 O(行×卡) 的线性扫描。credits 一变就重建 Map。
+const creditById = computed(() => new Map(credits.value?.rows.map((c) => [c.id, c]) ?? []))
 function creditOf(id: number): TraeworkCreditRow | undefined {
-  return credits.value?.rows.find((r) => r.id === id)
+  return creditById.value.get(id)
 }
 
 /** 国际版订阅限额的悬停说明（premium fast/slow / advanced / 自动补全） */
@@ -607,12 +614,16 @@ async function recover(a: TraeworkAccount) {
 }
 
 async function remove(a: TraeworkAccount) {
+  if (busy[a.id]) return
+  busy[a.id] = true
   try {
     await traeworkApi.removeAccount(a.id)
     message.success('已移入回收站（30 天内可恢复）')
     await load()
   } catch (e: any) {
     message.error(e?.response?.data?.error || e?.message || '删除失败')
+  } finally {
+    busy[a.id] = false
   }
 }
 

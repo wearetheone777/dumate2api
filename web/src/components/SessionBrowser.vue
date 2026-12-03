@@ -20,10 +20,11 @@
       <!-- ============ 会话：主表，行展开看元数据 ============ -->
       <a-tab-pane key="sessions" :tab="`会话（${sessions.length}）`">
         <a-table
-          size="small"
+          :size="tableSize()"
           :data-source="sessions"
           :columns="sessionColumns"
           :loading="loading"
+          :locale="{ emptyText: error ? '会话列表读取失败，见上方横幅' : '没有会话（只读查询，上游空列表是真实结果）' }"
           row-key="id"
           :pagination="{ pageSize: 10, showSizeChanger: false }"
         >
@@ -78,10 +79,13 @@
 
       <!-- ============ 项目：多数账号为空数组，空是真实结果 ============ -->
       <a-tab-pane key="projects" :tab="`项目（${projects.length}）`">
-        <a-empty v-if="!projects.length" :description="error ? '项目列表读取失败' : '没有项目（空列表是上游真实返回）'" />
+        <!-- 加载中 / 失败 / 真空三态；原先加载窗口里就说「没有项目（空列表是
+             上游真实返回）」，而实际只是请求还没回来 -->
+        <a-spin v-if="loading && !loaded" size="small" />
+        <a-empty v-else-if="!projects.length" :description="error ? `项目列表读取失败：${error}` : '没有项目（空列表是上游真实返回）'" />
         <a-table
           v-else
-          size="small"
+          :size="tableSize()"
           :data-source="projects"
           :columns="genericColumns"
           row-key="__i"
@@ -97,12 +101,14 @@
 
       <!-- ============ MCP connector：已装 + 官方模板 ============ -->
       <a-tab-pane key="connectors" :tab="`Connector（已装 ${connectors.length} / 模板 ${templates.length}）`">
-        <a-empty v-if="!connectors.length && !templates.length" :description="error ? 'Connector 数据读取失败' : '没有 connector 数据'" />
+        <a-spin v-if="loading && !loaded" size="small" />
+        <a-empty v-else-if="!connectors.length && !templates.length"
+          :description="error ? `Connector 数据读取失败：${error}` : '没有 connector 数据'" />
         <template v-else>
           <div v-if="connectors.length" class="mb-4">
             <div class="text-sm font-medium mb-2">已安装</div>
             <a-table
-              size="small"
+              :size="tableSize()"
               :data-source="connectors"
               :columns="connectorColumns"
               row-key="id"
@@ -126,7 +132,7 @@
           <div v-if="templates.length">
             <div class="text-sm font-medium mb-2">官方模板（<span class="text-slate-400">{{ templates.length }} 个，接入方式在备注里）</span></div>
             <a-table
-              size="small"
+              :size="tableSize()"
               :data-source="templates"
               :columns="connectorColumns"
               row-key="id"
@@ -156,7 +162,7 @@
     <a-drawer
       v-model:open="localOpen"
       :title="`工作目录：${localSession?.title || ''}`"
-      width="640"
+      width="min(640px, calc(100vw - 32px))"
     >
       <a-alert type="info" show-icon class="mb-3">
         <template #message>这里是会话的工作产物</template>
@@ -169,7 +175,7 @@
         <a-alert v-if="localError" type="warning" show-icon class="mb-3" :message="localError" />
         <a-table
           v-if="!preview"
-          size="small"
+          :size="tableSize()"
           :data-source="localEntries"
           :columns="localColumns"
           row-key="name"
@@ -213,6 +219,7 @@
 </template>
 
 <script setup lang="ts">
+import { tableSize } from '@/stores/table'
 import { computed, onMounted, ref } from 'vue'
 import {
   dumateApi,
@@ -229,6 +236,7 @@ import { fmtTimeShort, fmtBytes } from '@/utils/format'
 // 后端三处查询互相独立（sessions/projects/connectors 各自 pickCookieAccount），
 // 一个失败不影响其余——catch 成空对象，Tab 上显示数量 0 而不是整卡空白。
 const loading = ref(false)
+const loaded = ref(false)
 const error = ref('')
 const tab = ref('sessions')
 const data = ref<DumateSessionsResp | null>(null)
@@ -264,11 +272,17 @@ async function loadAll() {
     dumateApi.connectorTemplates().catch((e) => errShape<DumateTemplatesResp>(e)),
   ])
   data.value = s
-  error.value = s.error || p.error || c.error || t.error || ''
+  // 四个接口互相独立：部分失败要指名是哪几个，不能只留一条合并错误
+  // （「没有项目」与「项目接口失败」是两件相反的事，更别说分辨不出来）
+  const failed = [
+    ['会话', s.error], ['项目', p.error], ['已装 Connector', c.error], ['Connector 模板', t.error],
+  ].filter((x): x is [string, string] => !!x[1])
+  error.value = failed.map(([name, msg]) => `${name}：${msg}`).join('；')
   sessions.value = s.sessions || []
   projects.value = (p.projects || []).map((row, i) => ({ ...row, __i: i }))
   connectors.value = c.connectors || []
   templates.value = t.templates || []
+  loaded.value = true
   loading.value = false
 }
 

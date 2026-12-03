@@ -84,7 +84,10 @@
         <span v-if="upstreamWarn" class="text-amber-500">{{ upstreamWarn }}</span>
       </div>
 
-      <a-empty v-if="!accounts.length" description="还没有账号" />
+      <!-- 三态：首次加载中（spinner）/ 读取失败（上方 error 横幅）/ 真没账号。
+           原先「还没有账号」在接口失败时也会出现，把「不知道」说成「没有」 -->
+      <a-spin v-if="loading && !data" size="small" />
+      <a-empty v-else-if="!accounts.length" :description="error ? `读取签到记录失败：${error}` : '还没有账号'" />
       <div v-for="a in accounts" :key="a.id" class="mb-4">
         <div class="mb-1.5 flex items-center justify-between">
           <div class="flex flex-wrap items-center gap-2">
@@ -172,6 +175,9 @@ async function previewMakeup() {
   mkLoading.value = true
   mkError.value = ''
   mkRan.value = []
+  // 上一次的检查结果不能留到新一轮：请求期间还显示旧的缺口名单，
+  // 会被读成「已经查完了」
+  mk.value = null
   try {
     const { data } = await traeworkApi.checkinMakeup({ dryRun: true })
     mk.value = data
@@ -307,9 +313,17 @@ async function load() {
   }
 }
 
-watch(() => channelStore.current, () => { load() })
+// 通道/区域切换会重拉日历；补签名单属于上一个上下文，必须一起清掉，
+// 否则会跨通道显示上一通道的缺口账号。放在 watch 里而不是 load() 里——
+// runMakeup() 内部也调 load()，那里清会抹掉刚拿到的补签结果
+function clearMakeup() {
+  mk.value = null
+  mkRan.value = []
+  mkError.value = ''
+}
+watch(() => channelStore.current, () => { clearMakeup(); load() })
 // 区域切换（顶栏国内版/国际版）：TRAE / Qoder / WorkBuddy 的账号集合按区域变
-watch(() => regionStore.current, () => { load() })
+watch(() => regionStore.current, () => { clearMakeup(); load() })
 onMounted(load)
 </script>
 
@@ -346,6 +360,9 @@ onMounted(load)
 }
 .ck-year {
   display: grid;
+  /* 12 列是日历本身（12 个月），宽屏一屏排完。
+     minmax(0,1fr) 让列可收缩——不写的话内容宽会把列顶开，
+     12 个月横向溢出卡片（实测 1100px 下「12 月」被裁一半）。 */
   grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: 6px;
 }
@@ -355,7 +372,7 @@ onMounted(load)
   align-items: center;
   gap: 2px;
   padding: 8px 4px;
-  border-radius: 6px;
+  border-radius: var(--lab-radius-xs);
   border: 1px solid var(--lab-border);
   background: var(--lab-surface-2);
   color: var(--lab-text);
@@ -366,12 +383,26 @@ onMounted(load)
   border-color: var(--lab-primary-line);
   background: var(--lab-surface-hover);
 }
+.ck-month:focus-visible {
+  outline: 2px solid var(--lab-primary);
+  outline-offset: 1px;
+}
+.ck-month:active {
+  transform: scale(0.97);
+}
 .ck-month.active {
   border-color: var(--lab-primary);
   background: var(--lab-primary-dim);
 }
 .ck-month.empty {
   opacity: 0.55;
+}
+/* 900~1200px 这一档 12 列仍偏挤（每格 ~90px，月份名 + 天数两行放不下），
+   收敛成 6 列。≤900px 走 4 列。 */
+@media (max-width: 1200px) {
+  .ck-year {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
 }
 @media (max-width: 900px) {
   .ck-year {

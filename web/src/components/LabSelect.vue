@@ -41,6 +41,16 @@ function onChange(v: any) {
   align-items: center;
   /* label 包裹会让 inline 元素参与布局，显式保持原有尺寸行为 */
   gap: 0;
+  border-radius: var(--lab-radius-sm);
+}
+/* AntD Select 的聚焦态只改边框，键盘用户看不清。label 包裹层补一圈
+   信号色描环——focus-within 让键盘进到内部 input 时也能看见。 */
+.lab-select:focus-within {
+  outline: 2px solid var(--lab-primary);
+  outline-offset: 2px;
+}
+.lab-select:focus-within :deep(.ant-select-selector) {
+  box-shadow: none !important;
 }
 /* 视觉隐藏但屏幕阅读器可读（clip 而非 display:none——后者会移出无障碍树） */
 .lab-select-label {

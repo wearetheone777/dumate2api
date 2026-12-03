@@ -4,7 +4,8 @@
       <template #actions>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="loadAll">刷新</a-button>
         <a-button type="primary" size="small" :disabled="!selected.size" @click="openExportConfirm">导出选中</a-button>
-      </template>
+        <TableDensitySwitch />
+</template>
     </PageHeader>
 
     <a-alert type="info" show-icon>
@@ -34,8 +35,9 @@
         :columns="cols"
         :loading="loading"
         row-key="id"
-        size="small"
+        :size="tableSize()"
         :pagination="false"
+        :scroll="{ x: 700 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'pick'">
@@ -105,8 +107,9 @@
           :data-source="resultRows"
           :columns="resultCols"
           row-key="id"
-          size="small"
+          :size="tableSize()"
           :pagination="false"
+          :scroll="{ x: 760 }"
           class="mt-2"
         >
           <template #bodyCell="{ column, record }">
@@ -119,16 +122,20 @@
             <template v-else-if="column.key === 'skipped'"><span class="num">{{ record.skipped }}</span></template>
             <template v-else-if="column.key === 'conflicts'">
               <span class="num">{{ record.conflicts }}</span>
-              <div v-if="record.conflictKeys && record.conflictKeys.length" class="text-xs text-slate-400">
-                {{ record.conflictKeys.slice(0, 6).join(', ') }}{{ record.conflictKeys.length > 6 ? ' …' : '' }}
-              </div>
+              <a-tooltip v-if="record.conflictKeys?.length" :title="record.conflictKeys.join(', ')" :overlay-style="{ maxWidth: '520px' }">
+                <span class="text-xs text-slate-400 cursor-help" tabindex="0" role="button"
+                  :aria-label="`查看全部 ${record.conflictKeys.length} 个冲突键`">
+                  {{ record.conflictKeys.slice(0, 6).join(', ') }}<template v-if="record.conflictKeys.length > 6"> … 共 {{ record.conflictKeys.length }} 个，悬浮查看全部</template>
+                </span>
+              </a-tooltip>
             </template>
             <template v-else-if="column.key === 'error'">
-              <span v-if="record.error" class="text-xs" style="color: var(--ant-color-error, #ef4444)">{{ record.error }}</span>
+              <LongErrorCell v-if="record.error" :message="String(record.error)" :limit="60" />
             </template>
           </template>
         </a-table>
-        <div v-if="lastAction" class="text-xs" :style="{ color: 'var(--ant-color-success, #34d399)' }">{{ lastAction }}</div>
+        <div v-if="lastAction" class="text-xs mt-2"
+          :class="lastAction.includes('失败') ? 'text-red-600' : 'text-emerald-600'">{{ lastAction }}</div>
       </div>
     </a-card>
 
@@ -187,11 +194,14 @@
 // 备份与还原页（批次十五）：分区勾选导出 + 文件导入预览/执行。
 // 后端 /api/admin/backup（批次十四）——导出勾选与导入合并读同一张 SECTION_TABLE，
 // 本页不维护任何分区清单副本，一切以 GET /sections 返回为准。
+import { tableSize } from '@/stores/table'
+import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, onMounted, ref } from 'vue'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 
 const { message } = App.useApp()
 import PageHeader from '@/components/PageHeader.vue'
+import LongErrorCell from '@/components/LongErrorCell.vue'
 import { backupApi, type BackupSectionRow, type BackupEnvelope, type BackupSectionResult } from '@/api/backup'
 import { fmtTime } from '@/utils/format'
 
@@ -360,11 +370,16 @@ async function doImport() {
   importing.value = true
   try {
     const { data } = await backupApi.importBackup(envelope.value, policy.value)
-    previewResult.value = data.results || {}
+    const results = data.results || {}
+    const failedSections = Object.values(results).filter((r: any) => r.error)
+    previewResult.value = results
     ignored.value = data.ignored || []
     importOpen.value = false
-    lastAction.value = `已导入：新增 ${totalOf('added')} · 覆盖 ${totalOf('overwritten')} · 跳过 ${totalOf('skipped')}`
-    message.success('导入完成')
+    lastAction.value = failedSections.length
+      ? `已导入，但 ${failedSections.length} 个分区失败（见下表 error 列）：新增 ${totalOf('added')} · 覆盖 ${totalOf('overwritten')} · 跳过 ${totalOf('skipped')}`
+      : `已导入：新增 ${totalOf('added')} · 覆盖 ${totalOf('overwritten')} · 跳过 ${totalOf('skipped')}`
+    message[failedSections.length ? 'warning' : 'success'](
+      failedSections.length ? `导入完成，${failedSections.length} 个分区失败——见下方表格` : '导入完成')
     await loadAll()
   } catch (e: any) {
     message.error(e?.response?.data?.error || '导入失败')

@@ -15,6 +15,8 @@ export interface ApiKey {
   account_allowlist?: string[]
   /** 通道绑定：'' = 不限；设了就只允许走该通道的模型 */
   channel?: '' | 'dumate' | 'qwenwork' | 'traework' | 'qoder' | 'workbuddy'
+  /** 区域绑定：'' = 不限；'cn' / 'intl'。intl key 打纯国内通道会被拒 */
+  region?: '' | 'cn' | 'intl'
   /** 每日配额（2026-11-07）：0/缺省 = 不限；超限该 key 的请求一律 429，本地零点重置 */
   daily_limit: { requests?: number; tokens?: number } | null
   /** 父 Key id（2026-11-08 子 Key）：null = 独立 Key。

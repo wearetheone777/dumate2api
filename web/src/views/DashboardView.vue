@@ -9,8 +9,15 @@
       </template>
       <template #actions>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="refresh(true)">刷新</a-button>
-      </template>
+        <TableDensitySwitch />
+</template>
     </PageHeader>
+
+    <!-- 部分失败横幅：五个通道共用。原先只放在搭子分支末尾，切到
+         TRAE/Qoder/千问/WorkBuddy 时接口失败只留下空数据，没有任何提示 -->
+    <a-alert v-if="error" type="warning" show-icon class="mb-3"
+      :message="`部分数据获取失败：${error}`"
+      description="下方数字只覆盖成功取到的部分；「—」表示未取到，不是 0。可点右上角刷新重试。" />
 
     <!-- ============ TRAE Work：额度 + 签到 + 账号，与千问三池不同 ============ -->
     <template v-if="isTw">
@@ -95,7 +102,7 @@
           <span class="text-xs text-slate-500">{{ twExpiringPoints == null ? "额度查询失败，无法判断临期积分" : `7 天内到期 · 合计 ${fmt(twExpiringPoints)}` }}</span>
         </template>
         <a-table
-          size="small"
+          :size="tableSize()"
           :pagination="false"
           :data-source="twExpiring"
           :columns="expiringColumns"
@@ -131,17 +138,18 @@
         <a-col :xs="24" :lg="17">
           <a-card title="请求量趋势" :bordered="false" class="h-full">
             <template #extra><span class="text-xs text-slate-500">按天聚合 · 与搭子仪表盘同口径</span></template>
-            <a-empty v-if="!loading && !(usage?.daily || []).length" description="还没有 TRAE Work 请求记录" />
+            <a-empty v-if="!loading && !(usage?.daily || []).length"
+              :description="error ? `用量趋势读取失败：${error}` : '还没有 TRAE Work 请求记录'" />
             <template v-else>
               <!-- 与搭子一样拆成上下两张共享 X 轴的小图，而不是双 Y 轴：
                    请求数与 Token 量纲不同，刻度对齐点没有依据。 -->
               <div class="trend-block">
                 <div class="trend-label">请求数</div>
-                <div ref="twReqChartEl" class="trend-chart" />
+                <div ref="twReqChartEl" class="trend-chart" role="img" aria-label="TRAE Work 每日请求数趋势图" />
               </div>
               <div class="trend-block">
                 <div class="trend-label">Token</div>
-                <div ref="twTokChartEl" class="trend-chart" />
+                <div ref="twTokChartEl" class="trend-chart" role="img" aria-label="TRAE Work 每日 Token 趋势图" />
               </div>
             </template>
           </a-card>
@@ -182,13 +190,14 @@
         <template #title>
           <span>账号健康快照</span>
           <a-tag v-if="twAccounts.length" color="green" class="ml-2">
-            在线 {{ twAccounts.filter(a => a.enabled && !a.refreshExpired).length }}
+            在线 {{ twOnlineCount }}
           </a-tag>
           <a-tag v-if="twDash?.summary.checkedInToday != null" color="blue" class="ml-1">
             今日已签 {{ twDash.summary.checkedInToday }} / {{ twAccounts.length }}
           </a-tag>
         </template>
-        <a-empty v-if="!loading && !twAccounts.length" description="还没有添加 TRAE Work 账号，到「账号管理」加一个" />
+        <a-empty v-if="!loading && !twAccounts.length"
+          :description="error ? `账号列表读取失败：${error}` : '还没有添加 TRAE Work 账号，到「账号管理」加一个'" />
         <a-row v-else :gutter="[16, 16]">
           <a-col v-for="a in twAccounts" :key="a.id" :xs="24" :sm="12" :lg="8">
             <div class="account-card">
@@ -263,10 +272,11 @@
             </div>
           </a-col>
         </a-row>
-        <a-empty v-if="!loading && !twRecords.length" description="还没有经网关的积分记录" />
+        <a-empty v-if="!loading && !twRecords.length"
+          :description="error ? `积分记录读取失败：${error}` : '还没有经网关的积分记录'" />
         <a-table
           v-else
-          size="small"
+          :size="tableSize()"
           :data-source="twRecords"
           :columns="twRecordColumns"
           row-key="req_id"
@@ -463,7 +473,7 @@
           <span class="text-xs text-slate-500">7 天内到期 · 合计 {{ fmt(wbExpiring.amount) }}</span>
         </template>
         <a-table
-          size="small"
+          :size="tableSize()"
           :pagination="false"
           :data-source="wbExpiringShown"
           :columns="expiringColumns"
@@ -492,7 +502,7 @@
         <!-- 29 个包时整表会把趋势/状态挤出一屏（与搭子同一经验）。
              默认只露最先到期的 8 行，其余展开——数据不少给，只是别占满首屏 -->
         <div v-if="wbExpiringRows.length > DASH_EXPIRING_PREVIEW" class="mt-2">
-          <a-button size="small" type="link" class="!px-0" @click="wbExpiringExpanded = !wbExpiringExpanded">
+          <a-button size="small" type="link" class="!px-0" :aria-expanded="wbExpiringExpanded" @click="wbExpiringExpanded = !wbExpiringExpanded">
             {{ wbExpiringExpanded ? '收起' : `展开全部 ${wbExpiringRows.length} 行` }}
           </a-button>
         </div>
@@ -508,17 +518,18 @@
         <a-col :xs="24" :lg="17">
           <a-card title="近 14 天调用趋势" :bordered="false" class="h-full">
             <template #extra><span class="text-xs text-slate-500">按天聚合 · 与搭子仪表盘同口径</span></template>
-            <a-empty v-if="!loading && !wbDaily.length" description="还没有 WorkBuddy 请求记录" />
+            <a-empty v-if="!loading && !wbDaily.length"
+              :description="error ? `用量趋势读取失败：${error}` : '还没有 WorkBuddy 请求记录'" />
             <!-- 请求数与 Token 拆成上下两张共享 X 轴的小图：量纲不同，
                  共图会凭空造出「此消彼长」的相关性（与 TRAE/Qoder 同一画法） -->
             <template v-else>
               <div class="trend-block">
                 <div class="trend-label">请求数</div>
-                <div ref="wbReqChartEl" class="trend-chart" />
+                <div ref="wbReqChartEl" class="trend-chart" role="img" aria-label="WorkBuddy 每日请求数趋势图" />
               </div>
               <div class="trend-block">
                 <div class="trend-label">Token</div>
-                <div ref="wbTokChartEl" class="trend-chart" />
+                <div ref="wbTokChartEl" class="trend-chart" role="img" aria-label="WorkBuddy 每日 Token 趋势图" />
               </div>
             </template>
           </a-card>
@@ -566,14 +577,14 @@
         <template #title>
           <span>账号健康快照</span>
           <a-tag v-if="wbAccounts.length" color="green" class="ml-2">
-            在线 {{ wbAccounts.filter(a => a.enabled && !a.refreshExpired).length }}
+            在线 {{ wbOnlineCount }}
           </a-tag>
           <a-tag :color="regionStore.current === 'intl' ? 'purple' : 'blue'" class="ml-1">
             {{ regionStore.current === 'intl' ? '国际版（workbuddy.ai）' : '国内版（copilot.tencent.com）' }}
           </a-tag>
         </template>
         <a-empty v-if="!loading && !wbAccounts.length"
-          :description="`还没有${regionStore.current === 'intl' ? '国际' : '国内'}版账号，到「账号管理」导入一个`" />
+          :description="error ? `账号列表读取失败：${error}` : `还没有${regionStore.current === 'intl' ? '国际' : '国内'}版账号，到「账号管理」导入一个`" />
         <a-row v-else :gutter="[16, 16]">
           <a-col v-for="a in wbAccounts" :key="a.id" :xs="24" :sm="12" :lg="8">
             <div class="account-card">
@@ -589,7 +600,7 @@
               </div>
               <div class="account-card-footer">
                 <span class="text-slate-500">
-                  token {{ a.expiresAt ? new Date(a.expiresAt).toLocaleDateString('zh-CN') : '—' }}
+                  token {{ fmtDate(a.expiresAt) }}
                 </span>
                 <span :class="a.lastError ? 'text-red-700' : 'text-slate-500'">
                   {{ a.lastError ? '有错误' : '正常' }}
@@ -694,7 +705,7 @@
           </span>
         </template>
         <a-table
-          size="small"
+          :size="tableSize()"
           :pagination="false"
           :data-source="qdExpiryDist"
           :columns="qdExpiryColumns"
@@ -751,7 +762,7 @@
           </span>
         </template>
         <a-table
-          size="small"
+          :size="tableSize()"
           :pagination="false"
           :data-source="qdGrants"
           :columns="qdGrantColumns"
@@ -809,17 +820,18 @@
         <a-col :xs="24" :lg="17">
           <a-card title="近 14 天调用趋势" :bordered="false" class="h-full">
             <template #extra><span class="text-xs text-slate-500">按天聚合 · 与搭子仪表盘同口径</span></template>
-            <a-empty v-if="!loading && !qdDaily.length" description="还没有 Qoder 请求记录" />
+            <a-empty v-if="!loading && !qdDaily.length"
+              :description="error ? `用量趋势读取失败：${error}` : '还没有 Qoder 请求记录'" />
             <!-- 同样拆成上下两张共享 X 轴的小图而不是双 Y 轴：请求数与 Token
                  量纲不同，共图会凭空造出「此消彼长」的相关性。 -->
             <template v-else>
               <div class="trend-block">
                 <div class="trend-label">请求数</div>
-                <div ref="qdReqChartEl" class="trend-chart" />
+                <div ref="qdReqChartEl" class="trend-chart" role="img" aria-label="Qoder 每日请求数趋势图" />
               </div>
               <div class="trend-block">
                 <div class="trend-label">Token</div>
-                <div ref="qdTokChartEl" class="trend-chart" />
+                <div ref="qdTokChartEl" class="trend-chart" role="img" aria-label="Qoder 每日 Token 趋势图" />
               </div>
             </template>
           </a-card>
@@ -872,7 +884,8 @@
           <span>账号健康快照</span>
           <a-tag v-if="qdDashAccounts.length" color="green" class="ml-2">在线 {{ qdOnlineCount }}</a-tag>
         </template>
-        <a-empty v-if="!loading && !qdDashAccounts.length" description="还没有添加 Qoder 账号，到「账号管理」加一个" />
+        <a-empty v-if="!loading && !qdDashAccounts.length"
+          :description="error ? `账号列表读取失败：${error}` : '还没有添加 Qoder 账号，到「账号管理」加一个'" />
         <a-row v-else :gutter="[16, 16]">
           <a-col v-for="a in qdDashAccounts" :key="a.id" :xs="24" :sm="12" :lg="8">
             <div class="account-card">
@@ -922,7 +935,7 @@
                      才是要提醒的那个。剩余时间 ≤1 天显示小时（utils/remain）。 -->
                 <div v-if="qdGrantOf(a.id)" class="text-xs mt-1"
                   :class="remainColor(qdGrantOf(a.id)!.expiresAt) === 'red' ? 'text-red-600' : remainColor(qdGrantOf(a.id)!.expiresAt) === 'orange' ? 'text-orange-700' : 'text-slate-500'">
-                  最早到期 {{ new Date(qdGrantOf(a.id)!.expiresAt).toLocaleDateString('zh-CN') }}
+                  最早到期 {{ fmtDate(qdGrantOf(a.id)!.expiresAt) }}
                   （{{ remainText(qdGrantOf(a.id)!.expiresAt) }}）
                 </div>
                 <div v-else-if="(qdCreditOf(a.id)!.addOnQuota?.remaining ?? 0) > 0" class="text-xs mt-1 text-slate-500">
@@ -1035,7 +1048,7 @@
           </span>
         </template>
         <a-table
-          size="small"
+          :size="tableSize()"
           :pagination="false"
           :data-source="qwExpiringRows"
           :columns="expiringColumns"
@@ -1139,14 +1152,15 @@
         <a-col :xs="24" :lg="17">
           <a-card title="用量趋势" :bordered="false" class="h-full">
             <template #extra><span class="text-xs text-slate-500">按天聚合</span></template>
-            <a-empty v-if="!loading && !qwDaily.length" description="还没有归因记录" />
+            <a-empty v-if="!loading && !qwDaily.length"
+              :description="error ? `用量趋势读取失败：${error}` : '还没有归因记录'" />
             <template v-else>
-              <div ref="qwChartEl" class="qw-chart" />
+              <div ref="qwChartEl" class="qw-chart" role="img" aria-label="千问办公用量趋势图" />
               <!-- 再加一张 Token 图：积分是千问独有的口径，
                    Token 才是与搭子/TRAE 可比的用量指标。 -->
               <div class="trend-block mt-2">
                 <div class="trend-label">Token</div>
-                <div ref="qwTokChartEl" class="trend-chart" />
+                <div ref="qwTokChartEl" class="trend-chart" role="img" aria-label="千问办公 Token 趋势图" />
               </div>
             </template>
           </a-card>
@@ -1221,10 +1235,11 @@
         <template #title>
           <span>账号健康快照</span>
           <a-tag v-if="qwAccounts.length" color="green" class="ml-2">
-            在线 {{ qwAccounts.filter(a => a.enabled && a.usable).length }}
+            在线 {{ qwOnlineCount }}
           </a-tag>
         </template>
-        <a-empty v-if="!loading && !qwAccounts.length" description="还没有添加千问账号，到「账号管理」加一个" />
+        <a-empty v-if="!loading && !qwAccounts.length"
+          :description="error ? `账号列表读取失败：${error}` : '还没有添加千问账号，到「账号管理」加一个'" />
         <a-row v-else :gutter="[16, 16]">
           <a-col v-for="a in qwAccounts" :key="a.id" :xs="24" :sm="12" :lg="8">
             <div class="account-card">
@@ -1311,10 +1326,11 @@
             </div>
           </a-col>
         </a-row>
-        <a-empty v-if="!loading && !qwRecords.length" description="还没有经网关的积分记录" />
+        <a-empty v-if="!loading && !qwRecords.length"
+          :description="error ? `积分记录读取失败：${error}` : '还没有经网关的积分记录'" />
         <a-table
           v-else
-          size="small"
+          :size="tableSize()"
           :data-source="qwRecords"
           :columns="qwRecordColumns"
           row-key="req_id"
@@ -1399,7 +1415,7 @@
       <div class="space-y-3">
         <div class="flex items-center justify-between">
           <span>每日自动保活</span>
-          <a-switch v-model:checked="schedForm.enabled" />
+          <a-switch v-model:checked="schedForm.enabled" aria-label="启用每日自动保活" />
         </div>
         <div class="text-xs text-slate-400 -mt-2">
           未启用时过期只在请求时被动发现；启用后每天低峰时点自动「续票 → 签到 → 查余额 → 解冻冷却账号」。
@@ -1407,22 +1423,22 @@
         <div class="flex items-center justify-between">
           <span>触发时点</span>
           <a-space>
-            <a-input-number v-model:value="schedForm.hour" :min="0" :max="23" style="width: 70px" />
+            <a-input-number v-model:value="schedForm.hour" :min="0" :max="23" aria-label="触发时点（时）" style="width: 70px" />
             <span>:</span>
-            <a-input-number v-model:value="schedForm.minute" :min="0" :max="59" style="width: 70px" />
+            <a-input-number v-model:value="schedForm.minute" :min="0" :max="59" aria-label="触发时点（分）" style="width: 70px" />
           </a-space>
         </div>
         <div class="flex items-center justify-between">
           <span>随机后延（分钟）</span>
-          <a-input-number v-model:value="schedForm.jitter_minutes" :min="0" :max="120" style="width: 90px" />
+          <a-input-number v-model:value="schedForm.jitter_minutes" :min="0" :max="120" aria-label="随机后延（分钟）" style="width: 90px" />
         </div>
         <div class="flex items-center justify-between">
           <span>提前预警窗口（小时）</span>
-          <a-input-number v-model:value="schedForm.warn_hours" :min="0" :max="168" style="width: 90px" />
+          <a-input-number v-model:value="schedForm.warn_hours" :min="0" :max="168" aria-label="提前预警窗口（小时）" style="width: 90px" />
         </div>
         <div class="flex items-center justify-between">
           <span>签到参与解冻闭环</span>
-          <a-switch v-model:checked="schedForm.checkin" />
+          <a-switch v-model:checked="schedForm.checkin" aria-label="签到参与解冻闭环" />
         </div>
         <div class="text-xs text-slate-400 -mt-2">
           时点 + 随机后延只往后不往前（留在低峰窗口）；错过时点（关机/重启）会在下次启动时自动补跑，签到接口幂等不会重复领取。
@@ -1436,25 +1452,25 @@
         <div class="space-y-3">
           <div class="flex items-center justify-between">
             <span>启用推送</span>
-            <a-switch v-model:checked="notifyForm.enabled" />
+            <a-switch v-model:checked="notifyForm.enabled" aria-label="启用告警推送" />
           </div>
           <div class="flex items-center justify-between">
             <span>平台</span>
-            <a-select v-model:value="notifyForm.type" style="width: 140px" :options="notifyTypeOptions" />
+            <a-select v-model:value="notifyForm.type" style="width: 140px" aria-label="告警推送平台" :options="notifyTypeOptions" />
           </div>
           <div>
             <div class="text-xs text-slate-500 mb-1">
               {{ notifyForm.type === 'telegram' ? 'Bot API 地址（https://api.telegram.org/bot&lt;token&gt;）' : 'Webhook 地址' }}
             </div>
-            <a-input v-model:value="notifyForm.url" size="small" placeholder="https://…" />
+            <a-input v-model:value="notifyForm.url" size="small" aria-label="Webhook 或 Bot API 地址" placeholder="https://…" />
           </div>
           <div v-if="notifyForm.type === 'telegram'">
             <div class="text-xs text-slate-500 mb-1">Chat ID</div>
-            <a-input v-model:value="notifyForm.chat_id" size="small" placeholder="如 123456789" />
+            <a-input v-model:value="notifyForm.chat_id" size="small" aria-label="Telegram Chat ID" placeholder="如 123456789" />
           </div>
           <a-space>
             <a-button size="small" :loading="notifySaving" :disabled="!!notifyLoadErr" @click="saveNotify">保存推送配置</a-button>
-            <a-button size="small" :loading="notifyTesting" @click="onTestNotify">发送测试</a-button>
+            <a-button size="small" :loading="notifyTesting" :disabled="!!notifyLoadErr" @click="onTestNotify">发送测试</a-button>
           </a-space>
         </div>
       </div>
@@ -1549,11 +1565,12 @@
     >
       <template #extra>
         <span class="text-xs text-slate-500">
-          {{ dash?.summary.expiring_days }} 天内到期 · 合计 {{ fmt(dash?.summary.expiring_points ?? 0) }}
+          {{ dash?.summary.expiring_days }} 天内到期 · 合计 {{ fmt(dash?.summary.expiring_points ?? null) }}
+          <span v-if="dash?.summary.expiring_points == null" class="text-slate-400">（未提供金额）</span>
         </span>
       </template>
       <a-table
-        size="small"
+        :size="tableSize()"
         :pagination="false"
         :data-source="dashExpiringShown"
         :columns="dashExpiringColumns"
@@ -1580,7 +1597,7 @@
         </template>
       </a-table>
       <div v-if="dashExpiringRows.length > DASH_EXPIRING_PREVIEW" class="mt-2">
-        <a-button size="small" type="link" class="!px-0" @click="expiringExpanded = !expiringExpanded">
+        <a-button size="small" type="link" class="!px-0" :aria-expanded="expiringExpanded" @click="expiringExpanded = !expiringExpanded">
           {{ expiringExpanded ? '收起' : `展开全部 ${dashExpiringRows.length} 行` }}
         </a-button>
       </div>
@@ -1601,11 +1618,11 @@
           <template v-else>
             <div class="trend-block">
               <div class="trend-label">请求数</div>
-              <div ref="reqChartEl" class="trend-chart" />
+              <div ref="reqChartEl" class="trend-chart" role="img" aria-label="搭子每日请求数趋势图" />
             </div>
             <div class="trend-block">
               <div class="trend-label">Token</div>
-              <div ref="tokChartEl" class="trend-chart" />
+              <div ref="tokChartEl" class="trend-chart" role="img" aria-label="搭子每日 Token 趋势图" />
             </div>
           </template>
         </a-card>
@@ -1710,7 +1727,7 @@
       <a-col v-if="localAccounts.length" :xs="24" :lg="12">
         <a-card title="本地代理账号" :bordered="false">
           <a-table
-            size="small"
+            :size="tableSize()"
             :pagination="false"
             :data-source="localAccounts"
             :columns="accountColumns"
@@ -1735,8 +1752,6 @@
 
     <!-- MCP / CLI 接入（清单项 8）：让 MCP 宿主与终端直接用搭子，产品形态的入口 -->
     <McpAccessCard class="mt-4" />
-
-    <a-alert v-if="error" type="warning" show-icon class="mt-4" :message="`部分数据获取失败：${error}`" />
     </template>
 
     <!-- 跨通道额度总览（P2-10）：与当前通道无关的全局视野，五个通道分支
@@ -1746,6 +1761,8 @@
 </template>
 
 <script setup lang="ts">
+import { tableSize } from '@/stores/table'
+import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
@@ -1773,12 +1790,12 @@ import {
   fetchNotifyConfig, saveNotifyConfig, testNotify,
   type KeepaliveHealth, type KeepaliveConfig, type NotifyConfig, type NotifyType,
 } from '@/api/health'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 import type { SystemStatus } from '@/api/system'
 import type { PointsData, AccountsData } from '@/api/points'
 import type { StatsSummary, DailyRow } from '@/api/stats'
 import type { UsageOverview } from '@/api/usage'
-import { SERIES, INK, TOOLTIP_BASE, axisStyle, countAxis, ensureChart, exactNum, lineSeries } from '@/utils/chartTheme'
+import { SERIES, INK, TOOLTIP_BASE, axisStyle, countAxis, exactNum, lineSeries } from '@/utils/chartTheme'
 import { useAutoRefresh } from '@/stores/ui'
 
 interface DashAccount {
@@ -1860,6 +1877,10 @@ const isWb = computed(() => isWorkBuddy())
 // ---- WorkBuddy（第五通道，双区域）----
 const wbDash = ref<{ accounts: WorkBuddyDashAccount[]; summary: { total: number; enabled: number; refreshExpired: number; errored: number } | null } | null>(null)
 const wbAccounts = computed(() => wbDash.value?.accounts || [])
+// 同 twOnlineCount：模板里的 filter(...).length 收敛成 computed
+const wbOnlineCount = computed(
+  () => wbAccounts.value.filter((a) => a.enabled && !a.refreshExpired).length,
+)
 // 额度来自 /workbuddy/credits（套餐包，按区域过滤）。加载标志与 Qoder 同口径：
 // 接口没回来（或失败）时合计显示 —，不拿 0 充数——0 会被读成「积分用完了」。
 const wbCreditRows = ref<WorkBuddyCreditRow[]>([])
@@ -2023,9 +2044,8 @@ async function clearWbHold() {
     if (data && data.ok) {
       await loadWbRestriction()
     } else if (data && data.error) {
-      // 管理端已有 message 组件（App.useApp），这里用最轻的 alert 兜底：
       // 解除失败必须让用户看到，否则会以为「点了没用」
-      console.warn('解除失败:', data.error)
+      message.error(data.error || '解除失败')
     }
   } finally {
     wbClearing.value = false
@@ -2235,6 +2255,12 @@ function sourceText(s: string) {
 const twRecords = ref<TraeworkCreditRecord[]>([])
 const twWindow = ref<{ cost: number; requests: number; exact: number }>({ cost: 0, requests: 0, exact: 0 })
 const twAccounts = computed(() => twDash.value?.accounts || [])
+// 「在线 N」计数原先写在模板里（twAccounts.filter(...).length）：模板里
+// 每次重渲染都要新建一遍闭包 + 遍历全表——这页有 10 张 ECharts，
+// 重渲染并不罕见。改成 computed 后只在 twAccounts 真的变了才重算。
+const twOnlineCount = computed(
+  () => twAccounts.value.filter((a) => a.enabled && !a.refreshExpired).length,
+)
 const twToday = computed(() => twDash.value?.today || null)
 // 顶部的汇总与到期数据来自 /credits 的 summary/expiring（见后端注释：
 // 到期数据要打上游，而 /dashboard 刻意不打）。原来的 twTotals 是前端
@@ -2243,6 +2269,10 @@ const qw = ref<QwCredits | null>(null)
 const qwDaily = ref<QwDailyRow[]>([])
 // 账号健康快照用——千问现在也是多账号池，每个账号一张卡
 const qwAccounts = ref<QwAccount[]>([])
+// 同上：「在线 N」收敛成 computed
+const qwOnlineCount = computed(
+  () => qwAccounts.value.filter((a) => a.enabled && a.usable).length,
+)
 // FEFO 快照新鲜度（/accounts 响应的 fefo 字段，src/expiring.js info()）。
 // 让「临期优先选号没生效」可以被看见，而不是静默退回普通轮询。
 const qwFefo = ref<{ at: number | null; fresh: boolean; accounts: number; windowDays: number } | null>(null)
@@ -2325,7 +2355,7 @@ const qwRecordColumns = [
   { title: '耗时', key: 'ms', width: '21%' },
 ]
 
-const fmt = (n: number) => fmtNum(n)
+const fmt = (n: number | null | undefined) => fmtNum(n)
 // 千问的积分单位很小（单次请求 0.0025 级别），两位小数会把它们全显示成 0.00。
 // 所以这个通道单独用四位小数——与 PointsView 的口径一致。
 const dateTimeText = (ts: number) => fmtTime(ts)
@@ -2425,23 +2455,18 @@ function healthColorTw(a: TraeworkDashAccount) {
 
 // 趋势图用 ECharts 按需引入：只加载折线图需要的模块，
 // 比全量引入（约 1MB）小得多，也避免为一个图表拖慢首屏。
-import * as echarts from 'echarts/core'
-import { LineChart } from 'echarts/charts'
-import {
-  GridComponent, TooltipComponent, LegendComponent, DataZoomComponent,
-} from 'echarts/components'
-import { CanvasRenderer } from 'echarts/renderers'
-import { compact, fmtQw, fmtNum, fmtTime, fmtClock, fmtTimeShort } from '@/utils/format'
-
-echarts.use([
-  LineChart, GridComponent, TooltipComponent, LegendComponent,
-  DataZoomComponent, CanvasRenderer,
-])
+// 模块注册与实例创建统一在 utils/chartInit.ts（四页共用一份），
+// 这里只 import 需要的函数——echarts 的运行时 import 因此留在**本页面**
+// （路由级懒加载），不进首屏关键路径。
+import type { ECharts } from '@/utils/chartInit'
+import { ensureChart } from '@/utils/chartInit'
+import { fmtDate, compact, fmtQw, fmtNum, fmtTime, fmtClock, fmtTimeShort } from '@/utils/format'
+import { throttle } from '@/utils/debounce'
 
 const reqChartEl = ref<HTMLElement | null>(null)
 const tokChartEl = ref<HTMLElement | null>(null)
-let reqChart: echarts.ECharts | null = null
-let tokChart: echarts.ECharts | null = null
+let reqChart: ECharts | null = null
+let tokChart: ECharts | null = null
 
 // 两张小倍数图共享同一套 X 轴刻度与 grid，纵向对齐后可以当作一条时间轴来读。
 // 拆开而不是双 Y 轴：双轴的刻度对齐点没有依据，会让人读出并不存在的相关性。
@@ -2549,7 +2574,8 @@ async function refreshQw(seq = 0) {
   } catch (e: any) {
     error.value = e?.response?.data?.error || e?.message || '未知错误'
   } finally {
-    loading.value = false
+    // 序号守卫：旧通道的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
+    if (seq === 0 || seq === dashSeq) loading.value = false
   }
 }
 
@@ -2595,7 +2621,8 @@ async function refreshQd(seq = 0) {
   } catch (e: any) {
     error.value = e?.response?.data?.error || e?.message || '未知错误'
   } finally {
-    loading.value = false
+    // 序号守卫：旧通道的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
+    if (seq === 0 || seq === dashSeq) loading.value = false
   }
 }
 
@@ -2633,7 +2660,8 @@ async function refreshTw(seq = 0) {
   } catch (e: any) {
     error.value = e?.response?.data?.error || e?.message || '未知错误'
   } finally {
-    loading.value = false
+    // 序号守卫：旧通道的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
+    if (seq === 0 || seq === dashSeq) loading.value = false
   }
 }
 
@@ -2662,7 +2690,8 @@ async function refreshWb(seq = 0) {
   } catch (e: any) {
     error.value = e?.response?.data?.error || e?.message || '未知错误'
   } finally {
-    loading.value = false
+    // 序号守卫：旧通道的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
+    if (seq === 0 || seq === dashSeq) loading.value = false
   }
 }
 
@@ -2832,7 +2861,8 @@ async function refresh(force = false) {
   } catch (e: any) {
     error.value = e?.response?.data?.error || e?.message || '未知错误'
   } finally {
-    loading.value = false
+    // 序号守卫：旧通道的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
+    if (seq === dashSeq) loading.value = false
   }
 }
 
@@ -2841,8 +2871,8 @@ async function refresh(force = false) {
 // 缺了它切到 TRAE 就看不到用量规模。
 const twReqChartEl = ref<HTMLElement | null>(null)
 const twTokChartEl = ref<HTMLElement | null>(null)
-let twReqChart: echarts.ECharts | null = null
-let twTokChart: echarts.ECharts | null = null
+let twReqChart: ECharts | null = null
+let twTokChart: ECharts | null = null
 
 function renderTwChart() {
   const rows = usage.value?.daily || []
@@ -2890,8 +2920,8 @@ function renderTwChart() {
 // 抄一份必然漂移：改一处配色/网格就要改两处。
 const qdReqChartEl = ref<HTMLElement | null>(null)
 const qdTokChartEl = ref<HTMLElement | null>(null)
-let qdReqChart: echarts.ECharts | null = null
-let qdTokChart: echarts.ECharts | null = null
+let qdReqChart: ECharts | null = null
+let qdTokChart: ECharts | null = null
 
 function renderQdChart() {
   const rows = qdDaily.value
@@ -2938,8 +2968,8 @@ function renderQdChart() {
 // 只有挂载的 DOM 不同。抄一份必然漂移：改一处配色/网格就要改两处。
 const wbReqChartEl = ref<HTMLElement | null>(null)
 const wbTokChartEl = ref<HTMLElement | null>(null)
-let wbReqChart: echarts.ECharts | null = null
-let wbTokChart: echarts.ECharts | null = null
+let wbReqChart: ECharts | null = null
+let wbTokChart: ECharts | null = null
 
 function renderWbChart() {
   const rows = wbDaily.value
@@ -2984,7 +3014,7 @@ function renderWbChart() {
 // 千问趋势：与搭子同口径加一张 Token 图。积分图保留——它是这个通道
 // 独有的（免费/付费分池），但 Token 是跨通道可比的用量指标。
 const qwTokChartEl = ref<HTMLElement | null>(null)
-let qwTokChart: echarts.ECharts | null = null
+let qwTokChart: ECharts | null = null
 
 function renderQwTokenChart() {
   const rows = usage.value?.daily || []
@@ -3009,7 +3039,7 @@ function renderQwTokenChart() {
 // 千问积分趋势：免费与付费堆叠。分开画是因为「消耗的是免费额度还是
 // 付费额度」是本通道最要紧的一件事——堆叠能一眼看出付费是否开始被动用。
 const qwChartEl = ref<HTMLElement | null>(null)
-let qwChart: echarts.ECharts | null = null
+let qwChart: ECharts | null = null
 
 function renderQwChart() {
   const rows = qwDaily.value
@@ -3039,7 +3069,7 @@ function renderQwChart() {
   })
 }
 
-function onResize() {
+const onResizeRaw = () => {
   reqChart?.resize()
   tokChart?.resize()
   qwChart?.resize()
@@ -3054,6 +3084,7 @@ function onResize() {
   wbReqChart?.resize()
   wbTokChart?.resize()
 }
+const onResize = throttle(onResizeRaw, 120)
 
 // 主题切换（夜间模式）重绘：ECharts 画在 canvas 上，读不到 CSS 变量，
 // 主题常量由 stores/theme.ts 在广播前改好，这里只管按新值重建 option。
@@ -3093,6 +3124,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
   if (kaTimer) { clearTimeout(kaTimer); kaTimer = null }
   window.removeEventListener('lab:theme', onThemePaint)
+  onResize.cancel()
   if (wbTick) { clearInterval(wbTick); wbTick = null }
   reqChart?.dispose()
   tokChart?.dispose()
@@ -3122,6 +3154,25 @@ onBeforeUnmount(() => {
   width: 100%;
 }
 
+/* 窄屏兜底（≤768px）：仪表盘五通道的统计卡副标题多为长句
+   （「额度查询失败 N 个」「7 天内到期 · 合计 …」等），12 栅格格子
+   在 390px 视口只有约 170px 宽，nowrap 的长句会把卡片横向撑破。
+   允许断行：统计卡数字本身已经用等宽 tabular-nums，断行只影响说明。 */
+@media (max-width: 768px) {
+  .ant-statistic-title,
+  .ant-statistic-content {
+    overflow-wrap: anywhere;
+  }
+  /* 趋势图在 ≤768px 砍到 90px，两张叠一起仍占 180px 而不是 224px，
+     给下面的账号卡留一点首屏空间；canvas 宽度仍 100%，不产生横向滚动。 */
+  .trend-chart {
+    height: 90px;
+  }
+  .qw-chart {
+    height: 200px;
+  }
+}
+
 /* 概览待办条（M2.7）：横向胶囊排布，任务多时自动换行 */
 .wb-todos {
   display: flex;
@@ -3129,6 +3180,6 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 .wb-todo-btn {
-  border-radius: 999px;
+  border-radius: var(--lab-radius-pill);
 }
 </style>
