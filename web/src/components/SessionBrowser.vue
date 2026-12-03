@@ -27,6 +27,7 @@
           :locale="{ emptyText: error ? '会话列表读取失败，见上方横幅' : '没有会话（只读查询，上游空列表是真实结果）' }"
           row-key="id"
           :pagination="{ pageSize: 10, showSizeChanger: false }"
+          :scroll="{ x: 560 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'title'">
@@ -40,10 +41,10 @@
             <template v-else-if="column.key === 'diff'">
               <span v-if="record.summary" class="font-mono text-xs">
                 <span class="text-emerald-600">+{{ record.summary.additions ?? '?' }}</span>
-                <span class="text-slate-300 mx-1">/</span>
+                <span class="text-slate-400 mx-1">/</span>
                 <span class="text-rose-600">-{{ record.summary.deletions ?? '?' }}</span>
               </span>
-              <span v-else class="text-slate-300">—</span>
+              <span v-else class="text-slate-400">—</span>
             </template>
             <template v-else-if="column.key === 'ops'">
               <a-button
@@ -52,7 +53,7 @@
                 size="small"
                 @click="openLocalFiles(record)"
               >文件</a-button>
-              <span v-else class="text-slate-300 text-xs">—</span>
+              <span v-else class="text-slate-400 text-xs">—</span>
             </template>
           </template>
           <template #expandedRowRender="{ record }">
@@ -120,7 +121,9 @@
                   <div v-if="record.remark" class="text-xs text-slate-400">{{ record.remark }}</div>
                 </template>
                 <template v-else-if="column.key === 'status'">
-                  <a-tag :color="record.enabled ? 'green' : 'default'">{{ record.enabled ? '启用' : '停用' }}</a-tag>
+                  <!-- enabled 可为 null（上游没给）——StatusTag 会如实显示「—」，
+                       手写三元会把「不知道」说成「停用」 -->
+                  <StatusTag :value="record.enabled" />
                   <a-tag v-if="record.connectionStatus" class="ml-1">{{ record.connectionStatus }}</a-tag>
                 </template>
                 <template v-else-if="column.key === 'serverUrl'">
@@ -187,12 +190,12 @@
                 v-if="record.is_dir"
                 type="link" size="small" class="px-0"
                 @click="enterLocalDir(record.name)"
-              >📁 {{ record.name }}</a-button>
+              ><FolderOutlined class="mr-1" />{{ record.name }}</a-button>
               <a-button
                 v-else-if="record.readable"
                 type="link" size="small" class="px-0"
                 @click="previewLocalFile(record.name)"
-              >📄 {{ record.name }}</a-button>
+              ><FileTextOutlined class="mr-1" />{{ record.name }}</a-button>
               <span v-else class="text-slate-400">{{ record.name }}</span>
             </template>
             <template v-else-if="column.key === 'size'">
@@ -206,7 +209,9 @@
         <template v-else>
           <div class="flex items-center justify-between mb-2">
             <a-space>
-              <a-button v-if="relStack.length" size="small" @click="backLocalDir">← 上级目录</a-button>
+              <a-button v-if="relStack.length" size="small" @click="backLocalDir">
+                <ArrowLeftOutlined class="mr-1" />上级目录
+              </a-button>
               <a-button size="small" @click="preview = null">返回文件列表</a-button>
             </a-space>
             <span class="font-mono text-xs">{{ preview.name }}</span>
@@ -221,6 +226,8 @@
 <script setup lang="ts">
 import { tableSize } from '@/stores/table'
 import { computed, onMounted, ref } from 'vue'
+import { ArrowLeftOutlined, FileTextOutlined, FolderOutlined } from '@ant-design/icons-vue'
+import StatusTag from '@/components/StatusTag.vue'
 import {
   dumateApi,
   type DumateSession,

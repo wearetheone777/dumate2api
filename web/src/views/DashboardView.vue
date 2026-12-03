@@ -168,7 +168,7 @@
               </a-descriptions-item>
               <a-descriptions-item label="refresh token">
                 <span class="font-mono text-xs">{{ fmtExpire(twInfo?.refreshExpiresAt) }}</span>
-                <a-tag v-if="twInfo?.refreshExpired" color="orange" class="ml-1">已过期</a-tag>
+                <a-tag v-if="twInfo?.refreshExpired" color="red" class="ml-1">已过期</a-tag>
               </a-descriptions-item>
             </a-descriptions>
             <!-- 与千问的关键差异：TRAE 的凭证是我们自己换的，token 到期能自动续 -->
@@ -862,7 +862,7 @@
               </a-descriptions-item>
               <a-descriptions-item label="refresh token">
                 <span class="font-mono text-xs">{{ fmtExpire(qdInfo?.refreshExpiresAt) }}</span>
-                <a-tag v-if="qdInfo?.refreshExpired" color="orange" class="ml-1">已过期</a-tag>
+                <a-tag v-if="qdInfo?.refreshExpired" color="red" class="ml-1">已过期</a-tag>
               </a-descriptions-item>
             </a-descriptions>
             <!-- Qoder 与千问的关键差异写在状态卡里：这是「要不要装客户端」
@@ -1188,7 +1188,7 @@
               </a-descriptions-item>
               <a-descriptions-item label="refresh token">
                 <span class="font-mono text-xs">{{ fmtExpire(qwInfo?.refreshExpiresAt) }}</span>
-                <a-tag v-if="qwInfo?.refreshExpired" color="orange" class="ml-1">已过期</a-tag>
+                <a-tag v-if="qwInfo?.refreshExpired" color="red" class="ml-1">已过期</a-tag>
                 <a-tag v-else-if="qwInfo?.refreshExpiringSoon" color="orange" class="ml-1">临期</a-tag>
               </a-descriptions-item>
               <a-descriptions-item label="ACP 档位">
@@ -1659,6 +1659,12 @@
               {{ status?.upstream.port ?? '—' }}
               <a-tag v-if="status?.upstream.managed" color="blue" class="ml-1">自建</a-tag>
             </a-descriptions-item>
+            <a-descriptions-item v-if="dash && !dash.upstream.gateway_online" label="启动网关">
+              <span class="text-xs">
+                在项目目录执行 <code>npm start</code>（或 <code>start.bat</code>），
+                网关会按需自动拉起上游后端；启动后点右上角「刷新」。
+              </span>
+            </a-descriptions-item>
           </a-descriptions>
         </a-card>
       </a-col>
@@ -1671,7 +1677,7 @@
         <a-tag v-if="dash" color="green" class="ml-2">在线 {{ dash.summary.valid }}</a-tag>
       </template>
       <a-spin v-if="loading && !dash" />
-      <a-empty v-else-if="!(dash?.accounts || []).length" description="还没有添加账号" />
+      <a-empty v-else-if="!(dash?.accounts || []).length" description="还没有添加账号——到「账号管理」添加第一个" />
       <a-row v-else-if="dash" :gutter="[16, 16]">
         <a-col v-for="a in dash.accounts" :key="a.id" :xs="24" :sm="12" :lg="8">
           <div class="account-card">

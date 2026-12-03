@@ -65,7 +65,7 @@
         </div>
       </div>
 
-      <a-alert v-if="twError" type="warning" show-icon class="mt-3" :message="twError" />
+      <a-alert v-if="twError" type="warning" show-icon class="mt-3" :message="withActionHint(twError)" />
 
       <!-- 链路状态（2026-11-06）：三条链路的开关与优先级。开关在环境变量里，
            这里只读展示——排障「请求实际走了哪条链」看这里 -->
@@ -118,7 +118,7 @@
               （{{ twBillingResult.account || '账号未知' }}，Δconsumed {{ twBillingResult.delta ?? '—' }}，tokens {{ twBillingResult.tokens?.total ?? '—' }}，{{ twBillingResult.elapsedMs }}ms）
             </span>
           </template>
-          <template v-else>计费自检失败：{{ twBillingResult.error }}</template>
+          <template v-else>计费自检失败：{{ withActionHint(twBillingResult.error) }}</template>
         </template>
         <template #description>
           <span class="text-xs">{{ twBillingResult.warning || twBillingResult.note || '' }}</span>
@@ -152,9 +152,9 @@
            原先「还没有 TRAE Work 账号」在加载窗口里也会出现，
            会被读成「确认没有账号」——上方元信息行却显示着账号数 -->
       <a-spin v-if="!twCreditsLoaded && !twCreditsError" size="small" />
-      <a-empty v-else-if="!twRows.length && !twCreditsError" description="还没有 TRAE Work 账号" />
+      <a-empty v-else-if="!twRows.length && !twCreditsError" description="还没有 TRAE Work 账号——到「账号管理」添加后这里会显示额度" />
       <a-alert v-else-if="!twRows.length" type="error" show-icon class="mb-3">
-        <template #message>额度查询失败：{{ twCreditsError }}</template>
+        <template #message>额度查询失败：{{ withActionHint(twCreditsError) }}</template>
         <template #description>上方模型表来自通道状态（账号文件仍在），是查询失败不是没有账号——点「刷新」重试。</template>
       </a-alert>
       <template v-else>
@@ -209,8 +209,8 @@
         </a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
       </template>
-      <EmptyState v-if="!qwModels.length" :count="0" :error="qwError"
-        :loading="loading" description="未取到模型列表" />
+      <EmptyState v-if="!qwModels.length" :count="0" :error="withActionHint(qwError)"
+        :loading="loading" description="未取到模型列表——先确认「账号管理」里有可用的千问办公账号，再点「刷新」" />
       <template v-else>
         <!-- 顶部三张并排：账号、套餐、token 状态。
              不放主表里是因为这些是「通道」级别的元信息，不随模型变 -->
@@ -281,7 +281,7 @@
                 付费池 {{ qwBillingResult.pools?.paid ?? '—' }}，{{ qwBillingResult.elapsedMs }}ms）
               </span>
             </template>
-            <template v-else>计费自检失败：{{ qwBillingResult.error }}</template>
+            <template v-else>计费自检失败：{{ withActionHint(qwBillingResult.error) }}</template>
           </template>
           <template #description>
             <span class="text-xs">{{ qwBillingResult.warning || qwBillingResult.note || '' }}</span>
@@ -307,6 +307,7 @@
           :columns="modelColumns"
           row-key="id"
           class="mt-3"
+          :scroll="{ x: 760 }"
           :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
@@ -364,7 +365,7 @@
         </div>
 
         <!-- 三项能力覆盖层：没动过跟随目录，动过标「已改」+ 可撤回 -->
-        <div class="mt-4 border-t border-slate-700 pt-3">
+        <div class="mt-4 border-t border-slate-200 dark:border-slate-700 pt-3">
           <div class="section-title mb-2">能力覆盖 <span class="text-xs text-slate-500 font-normal">（跟随上游目录 · 改后本机生效）</span></div>
           <div v-for="o in qwOverrides" :key="o.key" class="qw-override-row">
             <div class="qw-override-head">
@@ -434,8 +435,8 @@
          与搭子的积分是两套账。放在模型页是因为「这个模型要花什么」
          和「还剩多少」是同一个问题的两面。 -->
     <a-card v-if="isQw" title="千问办公积分" :bordered="false">
-      <EmptyState v-if="!qw?.ok" :count="0" :error="qw?.error || ''"
-        :loading="loading" description="取不到千问积分" />
+      <EmptyState v-if="!qw?.ok" :count="0" :error="withActionHint(qw?.error || '')"
+        :loading="loading" description="取不到千问积分——先确认「账号管理」里有可用的千问办公账号，再点「刷新」" />
       <template v-else>
         <a-row :gutter="[16, 16]">
           <a-col v-for="w in qw.wallets" :key="w.id" :xs="24" :sm="12" :lg="6">
@@ -513,7 +514,7 @@
         </div>
       </div>
 
-      <a-alert v-if="qdError" type="warning" show-icon class="mt-3" :message="qdError" />
+      <a-alert v-if="qdError" type="warning" show-icon class="mt-3" :message="withActionHint(qdError)" />
 
       <!-- 计费自检结果：上游静默改路由的可见性（billed_rate vs 标称倍率）。
            ratio≠1 不一定是改路由——错峰优惠与倍率元数据过期都是合法偏差 -->
@@ -529,7 +530,7 @@
             比值 {{ billingResult.ratio ?? '—' }}
             <span v-if="billingResult.account" class="text-slate-500">（{{ billingResult.account }}，{{ billingResult.elapsedMs }}ms）</span>
           </template>
-          <template v-else>计费自检失败：{{ billingResult.error }}</template>
+          <template v-else>计费自检失败：{{ withActionHint(billingResult.error) }}</template>
         </template>
         <template #description>
           <span class="text-xs">{{ billingResult.note || '比值≈1 正常；≠1 不一定是改路由——错峰优惠与倍率元数据过期都会造成偏差，结合模型页标称值人工判读。' }}</span>
@@ -565,7 +566,7 @@
             <template v-else>测不出（{{ probeResult.verdict }}）——如实记录，不猜</template>
             <span class="text-slate-500">（{{ Math.round((probeResult.elapsedMs || 0) / 1000) }}s，{{ probeResult.steps?.length || 0 }} 档）</span>
           </template>
-          <template v-else>输出上限探测失败：{{ probeResult.error }}</template>
+          <template v-else>输出上限探测失败：{{ withActionHint(probeResult.error) }}</template>
         </template>
         <template #description>
           <span class="text-xs">
@@ -610,9 +611,9 @@
          不能相加——Free 套餐的 userQuota 恒为 0，免费用户实际能用的就是 addOnQuota -->
     <a-card v-if="isQd" title="Qoder 额度" :bordered="false">
       <a-spin v-if="!qdCreditsLoaded && !qdCreditsError" size="small" />
-      <a-empty v-else-if="!qdCredits.length && !qdCreditsError" description="还没有 Qoder 账号" />
+      <a-empty v-else-if="!qdCredits.length && !qdCreditsError" description="还没有 Qoder 账号——到「账号管理」添加并签到领取积分后这里才有额度" />
       <a-alert v-else-if="!qdCredits.length" type="error" show-icon class="mb-3">
-        <template #message>额度查询失败：{{ qdCreditsError }}</template>
+        <template #message>额度查询失败：{{ withActionHint(qdCreditsError) }}</template>
         <template #description>是查询失败不是没有账号——点「刷新」重试。</template>
       </a-alert>
       <template v-else>
@@ -677,12 +678,13 @@
         </div>
       </div>
 
-      <a-alert v-if="wbError" type="warning" show-icon class="mt-3" :message="wbError" />
+      <a-alert v-if="wbError" type="warning" show-icon class="mt-3" :message="withActionHint(wbError)" />
 
       <a-spin v-if="loading && !wbModels.length" size="small" />
-      <a-empty v-else-if="!wbModels.length" :description="wbError || '未取到模型列表'" />
+      <a-empty v-else-if="!wbModels.length" :description="withActionHint(wbError) || '未取到模型列表——先确认「账号管理」里有该区域的 WorkBuddy 账号'" />
       <a-table v-else :size="tableSize()" :data-source="wbModels" :columns="wbColumns" row-key="id"
         :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }"
+        :scroll="{ x: 760 }"
         :sticky="{ offsetHeader: 58 }">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
@@ -730,9 +732,9 @@
     <!-- WorkBuddy 额度：billing 域的套餐包（签到仅国内版） -->
     <a-card v-if="isWb" title="WorkBuddy 额度" :bordered="false">
       <a-spin v-if="!wbCreditsLoaded && !wbCreditsError" size="small" />
-      <a-empty v-else-if="!wbCredits.length && !wbCreditsError" description="还没有 WorkBuddy 账号" />
+      <a-empty v-else-if="!wbCredits.length && !wbCreditsError" description="还没有 WorkBuddy 账号——到「账号管理」添加后这里会显示套餐额度" />
       <a-alert v-else-if="!wbCredits.length" type="error" show-icon class="mb-3">
-        <template #message>额度查询失败：{{ wbCreditsError }}</template>
+        <template #message>额度查询失败：{{ withActionHint(wbCreditsError) }}</template>
         <template #description>是查询失败不是没有账号——点「刷新」重试。</template>
       </a-alert>
       <template v-else>
@@ -853,7 +855,7 @@
             </template>
             <span class="text-slate-500">· {{ dmBillingResult.elapsedMs }}ms</span>
           </template>
-          <template v-else>计费自检失败：{{ dmBillingResult.error }}</template>
+          <template v-else>计费自检失败：{{ withActionHint(dmBillingResult.error) }}</template>
         </template>
       </a-alert>
     </a-card>
@@ -867,10 +869,10 @@
         <a-button size="small" class="ghost-btn" :loading="rgLoading" @click="loadRouteGroups">刷新</a-button>
       </template>
       <a-alert v-if="rgError" type="error" show-icon :message="rgError" class="mb-2" />
-      <a-empty v-else-if="!rgLoading && !rgGroups.length" description="未配置路由组（data/route-groups.json）" />
+      <a-empty v-else-if="!rgLoading && !rgGroups.length" description="未配置路由组——在 data/route-groups.json 里添加组定义（改完网关按 mtime 热读，无需重启）" />
       <div v-else class="space-y-3">
         <div v-for="g in rgGroups" :key="g.name">
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
             <span class="font-mono">{{ g.name }}</span>
             <a-tag :color="g.chosen ? 'green' : 'red'">
               {{ g.chosen ? `此刻走第 ${g.chosen.index} 个：${g.chosen.model}` : '此刻全部不可用（请求会回 503 并逐条说明）' }}
@@ -896,7 +898,7 @@
          与千问的三池、TRAE 的 credits 是三套账，数字不能相加 -->
     <a-card title="搭子积分" :bordered="false">
       <EmptyState v-if="!dumatePoints" :count="0" :loading="loading"
-        description="取不到搭子积分" />
+        description="取不到搭子积分——确认网关在线，且「账号管理」里有可用的搭子网页账号" />
       <template v-else>
         <!-- 数据来源与账号：网页凭证链路下这是**单个账号**的额度，与仪表盘
              「积分余额」卡（多账号合计）口径不同，必须说清否则会被当成合计 -->
@@ -981,6 +983,7 @@
         :data-source="rows"
         :columns="columns"
         row-key="name"
+        :scroll="{ x: 680 }"
       >
         <template #bodyCell="{ column, record, index }">
           <template v-if="column.key === 'name'">
@@ -1109,6 +1112,7 @@
         :columns="capsColumns"
         row-key="model"
         :pagination="false"
+        :scroll="{ x: 560 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'cap'">
@@ -1122,7 +1126,7 @@
           <template v-else-if="column.key === 'learned_at'">
             <span v-if="record.expired" class="text-slate-400">已过期</span>
             <span v-else-if="record.learned_at" class="num">{{ fmtTime(record.learned_at) }}</span>
-            <span v-else class="text-slate-300">—</span>
+            <span v-else class="text-slate-400">—</span>
           </template>
         </template>
       </a-table>
@@ -1195,6 +1199,7 @@ import { modelInfoApi, type ModelInfoRow } from '@/api/modelinfo'
 import ModelInfoTable from '@/components/ModelInfoTable.vue'
 import { isAdmin } from '@/stores/auth'
 import { fmtTimeShort, fmtQw, fmtInt } from '@/utils/format'
+import { withActionHint } from '@/utils/errText'
 
 // viewer 只读：计费自检 / 输出上限探测 / 测免费模型都是 POST 且真实消耗积分，
 // 映射编辑整个是运维配置——对 viewer 一律不给入口（服务端本就 403）

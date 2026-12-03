@@ -132,9 +132,13 @@
               <a-popconfirm v-if="!readonly" title="确定用掉一次抽奖机会？" @confirm="draw(a)">
                 <a-button size="small" :loading="busy[a.id]" :disabled="!a.lottery.remaining">抽奖</a-button>
               </a-popconfirm>
-              <a-button v-if="!readonly" size="small" type="link" @click="openProxy(a)">
-                代理{{ a.proxy ? '✓' : '' }}
-              </a-button>
+              <a-button
+                v-if="!readonly"
+                size="small"
+                type="link"
+                :title="a.proxy ? '已配置出站代理，点击修改' : '未配置出站代理，点击设置'"
+                @click="openProxy(a)"
+              >代理{{ a.proxy ? '（已配置）' : '' }}</a-button>
               <a-button size="small" type="link" @click="openDetail(a)">详情</a-button>
               <a-popconfirm v-if="!readonly" title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
                 <a-button size="small" type="link" danger>删除</a-button>
@@ -175,8 +179,13 @@
         <a-space wrap>
           <a-button size="small" :loading="loadingTasks" @click="refreshTasks">刷新</a-button>
           <a-button v-if="!readonly" size="small" :loading="runningTasks" @click="runTasks">跑任务</a-button>
-          <a-popconfirm v-if="!readonly" title="用掉所有账号的抽奖次数？抽奖不可撤回。" @confirm="drawAll">
-            <a-button type="primary" size="small" :loading="drawing">一键抽奖</a-button>
+          <a-popconfirm
+            v-if="!readonly"
+            :title="drawableCount ? `用掉 ${drawableCount} 个账号的抽奖次数？抽奖不可撤回。` : '当前没有可用的抽奖次数'"
+            :description="drawableCount ? `只影响有剩余次数的 ${drawableCount} 个账号（共 ${accounts.length} 个），抽完即扣。` : '先跑任务赚次数，或检查账号抽奖状态是否已刷新。'"
+            @confirm="drawAll"
+          >
+            <a-button type="primary" size="small" :loading="drawing" :disabled="!drawableCount">一键抽奖</a-button>
           </a-popconfirm>
         </a-space>
       </div>
@@ -278,8 +287,11 @@
           </template>
           <template v-else-if="column.key === 'tasks'">
             <div v-for="t in record.tasks" :key="t.task_id" class="text-xs leading-5">
-              <span :class="t.done ? 'text-green-700' : 'text-slate-400'">
-                {{ t.done ? '✓' : '○' }}
+              <!-- 用 AntD 图标而不是 ✓/○ 文本符号：符号字形随平台字体漂移，
+                   emoji/符号在 Windows 与 Linux 上观感不一致 -->
+              <span :class="t.done ? 'text-green-700' : 'text-slate-400'" class="inline-flex items-center">
+                <CheckCircleOutlined v-if="t.done" />
+                <ClockCircleOutlined v-else />
               </span>
               <span class="ml-1">{{ t.title }}</span>
               <a-tag
@@ -620,6 +632,7 @@
 <script setup lang="ts">
 import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
+import { CheckCircleOutlined, ClockCircleOutlined } from '@ant-design/icons-vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -785,6 +798,8 @@ const poolColumns = [
 ]
 
 const enabledCount = computed(() => accounts.value.filter((a) => a.enabled).length)
+// 「一键抽奖」的实际影响范围：只有剩余次数 > 0 的账号会被扣次数
+const drawableCount = computed(() => accounts.value.filter((a) => (a.lottery.remaining ?? 0) > 0).length)
 
 // 本月日历：把 sign_in_days 里的日期映射到 1..今天
 const monthDays = computed(() => {
@@ -805,7 +820,9 @@ function checkinText(r: string) {
   return r === 'claimed' ? '已签到' : r === 'already' ? '今日已签' : r === 'failed' ? '签到失败' : '未签到'
 }
 function checkinColor(r: string) {
-  return r === 'claimed' || r === 'already' ? 'green' : r === 'failed' ? 'red' : 'default'
+  // 「未签到」与 Qoder/TRAE/WorkBuddy 账号卡同用橙色（待办提醒），
+  // 不要落成灰色——灰色在本站表示「未知/不适用」。
+  return r === 'claimed' || r === 'already' ? 'green' : r === 'failed' ? 'red' : 'orange'
 }
 
 // 自动刷新挂的 load() 走 quietError 去重；手动点刷新必须先清键，否则连续失败
@@ -948,7 +965,12 @@ async function drawAll() {
     } else {
       const won: string[] = []
       data.results.forEach((r: any) => (r.won || []).forEach((w: any) => won.push(w.name)))
+      // 逐账号失败必须留在结果里：只报总次数会把失败账号藏进「抽了 N 次」
+      const failed = (data.results || []).filter((r: any) => r.ok === false)
       lastRun.value = `抽了 ${data.drawn_count} 次` + (won.length ? `，抽到：${won.join('、')}` : '')
+        + (failed.length
+          ? `；${failed.length} 个账号失败：${failed.slice(0, 3).map((r: any) => `${r.name || '#' + r.id}（${r.error || '未说明'}）`).join('、')}${failed.length > 3 ? ' 等' : ''}`
+          : '')
     }
     await loadTasks()
   } catch (e: any) {
@@ -1188,6 +1210,9 @@ async function checkin(a: WebAccount) {
     if (data.ok) message.success(data.already ? `${a.name} 今日已签到` : `${a.name} 签到成功`)
     else message.error(`${a.name} 签到失败：${data.error}`)
     await load()
+  } catch (e: any) {
+    // 网络断/接口 500 也要有回执，不能只在按钮转圈结束后什么都没发生
+    message.error(`${a.name} 签到失败：${e?.response?.data?.error || e?.message || '请求失败'}`)
   } finally {
     busy[a.id] = false
   }
@@ -1198,6 +1223,12 @@ async function checkinAll() {
   try {
     const { data } = await client.post('/web-accounts/checkin-all')
     const { ok_count, fail_count } = data
+    // 0 个账号不是「全部签到成功（0 个账号）」——先说清没得签，再谈成败
+    if (!(data.results || []).length) {
+      checkinDetail.value = []
+      message.info('没有可签到的账号（可能全部停用，或还没添加账号）')
+      return
+    }
     // 原来的 toast 只给 ok/fail 计数：失败账号名、错误原因、「今日已签」
     // 全部丢失。逐条结果写进批量卡的可展开明细，与 runTasks 同口径
     checkinDetail.value = (data.results || []).map((r: any) =>
@@ -1218,6 +1249,8 @@ async function draw(a: WebAccount) {
     if (r?.ok) message.success('抽奖完成，详情里可看结果')
     else message.error(r?.error || '抽奖失败')
     await load()
+  } catch (e: any) {
+    message.error(`抽奖失败：${e?.response?.data?.error || e?.message || '请求失败'}`)
   } finally {
     busy[a.id] = false
   }
@@ -1229,6 +1262,8 @@ async function refreshStatus(a: WebAccount) {
     await client.get(`/web-accounts/${a.id}/status`)
     message.success('已刷新')
     await load()
+  } catch (e: any) {
+    message.error(`刷新失败：${e?.response?.data?.error || e?.message || '请求失败'}`)
   } finally {
     busy[a.id] = false
   }

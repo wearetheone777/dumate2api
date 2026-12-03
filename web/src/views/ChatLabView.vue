@@ -206,7 +206,7 @@ import { onBeforeUnmount, computed, nextTick, onMounted, ref, watch } from 'vue'
 import {
   ReloadOutlined, DeleteOutlined, UserOutlined, RobotOutlined,
   SendOutlined, LoadingOutlined, BulbOutlined, DownOutlined,
-  ExclamationCircleOutlined, CommentOutlined,
+  ExclamationCircleOutlined, CommentOutlined, ThunderboltOutlined,
 } from '@ant-design/icons-vue'
 import client from '@/api/client'
 import { agentSetupApi } from '@/api/agentsetup'
@@ -216,6 +216,7 @@ import { channelStore, CHANNELS, isDirectChannel } from '@/stores/channel'
 import { qwenworkApi as qwenApi } from '@/api/qwenwork'
 import { traeworkApi } from '@/api/traework'
 import { qoderApi } from '@/api/qoder'
+import { errText, withActionHint } from '@/utils/errText'
 import type { ChatLabModels } from '@/api/chatlab'
 
 const labTab = ref('chat')
@@ -331,7 +332,7 @@ async function loadWbModels() {
   } catch (e: any) {
     // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
     // 写错前判通道：旧通道的慢失败不能把新通道的横幅挂错
-    if (labChannel.value === 'workbuddy') modelsError.value = e?.response?.data?.error || e?.message || '加载WorkBuddy模型表失败'
+    if (labChannel.value === 'workbuddy') modelsError.value = withActionHint(e?.response?.data?.error || e?.message || '加载WorkBuddy模型表失败')
   } finally {
     wbModelsLoading.value = false
   }
@@ -373,7 +374,7 @@ async function loadQdModels() {
   } catch (e: any) {
     // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
     // 写错前判通道：旧通道的慢失败不能把新通道的横幅挂错
-    if (labChannel.value === 'qoder') modelsError.value = e?.response?.data?.error || e?.message || '加载Qoder模型表失败'
+    if (labChannel.value === 'qoder') modelsError.value = withActionHint(e?.response?.data?.error || e?.message || '加载Qoder模型表失败')
   } finally {
     qdModelsLoading.value = false
   }
@@ -413,7 +414,7 @@ async function loadTwModels() {
   } catch (e: any) {
     // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
     // 写错前判通道：旧通道的慢失败不能把新通道的横幅挂错
-    if (labChannel.value === 'traework') modelsError.value = e?.response?.data?.error || e?.message || '加载TRAE模型表失败'
+    if (labChannel.value === 'traework') modelsError.value = withActionHint(e?.response?.data?.error || e?.message || '加载TRAE模型表失败')
   } finally {
     twModelsLoading.value = false
   }
@@ -437,7 +438,7 @@ async function loadQwModels() {
   } catch (e: any) {
     // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
     // 写错前判通道：旧通道的慢失败不能把新通道的横幅挂错
-    if (labChannel.value === 'qwenwork') modelsError.value = e?.response?.data?.error || e?.message || '加载千问模型表失败'
+    if (labChannel.value === 'qwenwork') modelsError.value = withActionHint(e?.response?.data?.error || e?.message || '加载千问模型表失败')
   } finally {
     qwModelsLoading.value = false
   }
@@ -559,7 +560,7 @@ async function loadModels() {
   } catch (e: any) {
     // 原实现无 catch：失败只剩 console（游离 rejection）。模型表是本页
     // 一切操作的前提，失败要在页面里明示，不能让用户对着空下拉猜
-    modelsError.value = e?.response?.data?.error || '加载模型表失败'
+    modelsError.value = withActionHint(errText(e, '加载模型表失败'))
   } finally {
     modelsLoading.value = false
   }
@@ -667,6 +668,7 @@ async function send() {
       const j = await resp.json().catch(() => ({}))
       throw new Error(j.error || `HTTP ${resp.status}`)
     }
+
     const reader = resp.body!.getReader()
     const decoder = new TextDecoder()
     let buf = ''
@@ -689,7 +691,7 @@ async function send() {
         }
         else if (evt.type === 'meta') { target.account = evt.account }
         else if (evt.type === 'usage') { target.usage = evt.usage }
-        else if (evt.type === 'error') { target.error = evt.error }
+        else if (evt.type === 'error') { target.error = withActionHint(evt.error || '请求失败') }
         else if (evt.type === 'done') {
           target.usage = evt.usage
           target.account = evt.account || target.account
@@ -708,7 +710,9 @@ async function send() {
       target.streaming = false
       target.interrupted = true
     } else {
-      target.error = e?.message || '请求失败'
+      // 非流式路径的 axios 失败只有一句「Request failed with status code 503」，
+      // 后端 error 字段丢了；这里统一走 errText + 下一步指引，别让用户对着状态码猜
+      target.error = withActionHint(streamMode.value === 'plain' ? errText(e, '请求失败') : (e?.message || '请求失败'))
       target.streaming = false
     }
   } finally {
@@ -743,6 +747,10 @@ onMounted(async () => {
    上下各留 20px 余量给内容区的 margin 与页面 gap。 */
 .chatlab {
   height: calc(100vh - var(--lab-header-h, 58px) - 40px);
+  /* 手机软键盘弹出时 100vh 不随视觉视口收缩，输入区会被顶到屏幕外。
+     支持 dvh 的浏览器（现代移动端）改用动态视口高度，键盘一弹高度跟着缩，
+     发送键始终留在可视区内；不支持的老浏览器保留上面的 vh 兜底。 */
+  height: calc(100dvh - var(--lab-header-h, 58px) - 40px);
   min-height: 480px;
 }
 
@@ -1202,6 +1210,14 @@ onMounted(async () => {
     width: 44px;
     height: 44px;
     font-size: 17px;
+  }
+  /* 输入区的三个下拉也是高频触控目标：AntD small 只有 24px，手指易点错 */
+  .bar-left :deep(.ant-select-single .ant-select-selector) {
+    height: 44px !important;
+  }
+  .bar-left :deep(.ant-select-selection-item),
+  .bar-left :deep(.ant-select-selection-placeholder) {
+    line-height: 42px !important;
   }
 }
 

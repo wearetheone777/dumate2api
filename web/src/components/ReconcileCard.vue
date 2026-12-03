@@ -33,7 +33,7 @@
                 {{ fmtRate(record.rate_median) }}
                 <span class="text-xs text-slate-400">（{{ fmtRate(record.rate_min) }} ~ {{ fmtRate(record.rate_max) }}，{{ record.rate_samples }} 样本）</span>
               </span>
-              <span v-else class="text-slate-300 text-xs">—</span>
+              <span v-else class="text-slate-400 text-xs">—</span>
             </template>
             <template v-else-if="column.key === 'exact'">
               <span class="text-xs">

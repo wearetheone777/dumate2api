@@ -308,6 +308,14 @@ body::before {
   padding: 10px 12px !important;
   transition: background 0.15s ease;
 }
+/* 表格行密度（stores/table.ts）：上面的全站基线把 th/td 的 padding 钉成
+   10px 12px !important，会盖掉 a-table size="small" 自带的 8px——两档只剩
+   字号差、行高几乎一样，密度切换等于没生效（轮次 18 交叉回归发现）。
+   紧凑档补回 AntD small 的 8px；默认档保持现有 10/12 基线不变。 */
+.ant-table-small .ant-table-thead > tr > th,
+.ant-table-small .ant-table-tbody > tr > td {
+  padding: 8px 8px !important;
+}
 .ant-table-tbody > tr:nth-child(even) > td {
   /* 字面量：极淡 slate 底，只此一处用 rgba 字面值，归属 token 体系的 slate 底层（slate-900 按 1.2% 透明度） */
   background: var(--lab-zebra);
@@ -480,6 +488,122 @@ html.dark .ant-tag[role='button']:hover {
 }
 .ant-modal-header {
   border-bottom: 1px solid var(--lab-border);
+}
+
+/* ---------- 窄屏/触屏：真实交互基线（轮次 15） ----------
+   24~32px 的小号按钮、开关、下拉在手指下点不准，尤其页头工具条与弹窗底部
+   这些「必须点中」的位置。这里只放大主要操作区的命中高度，表格行内按钮
+   保持紧凑（表格在 ≤768px 本就是横向滚动，不靠拉高行来解决可达性）。 */
+@media (max-width: 768px), (pointer: coarse) {
+  .page-head .actions .ant-btn,
+  .card-head-row .ant-btn,
+  .ant-card-extra .ant-btn,
+  .ant-card-body > .flex-wrap .ant-btn,
+  .ant-modal-footer .ant-btn,
+  .ant-modal-confirm-btns .ant-btn,
+  .ant-drawer-footer .ant-btn,
+  .ant-popconfirm-buttons .ant-btn,
+  .lab-header .ant-btn {
+    height: auto;
+    min-height: 44px;
+    line-height: 44px;
+    padding-block: 0;
+  }
+  .page-head .actions .ant-select-single .ant-select-selector,
+  .card-head-row .ant-select-single .ant-select-selector,
+  .ant-card-extra .ant-select-single .ant-select-selector,
+  .ant-card-body > .flex-wrap .ant-select-single .ant-select-selector,
+  .lab-header .ant-select-single .ant-select-selector {
+    height: 44px !important;
+  }
+  .page-head .actions .ant-select-selection-item,
+  .page-head .actions .ant-select-selection-placeholder,
+  .card-head-row .ant-select-selection-item,
+  .card-head-row .ant-select-selection-placeholder,
+  .ant-card-extra .ant-select-selection-item,
+  .ant-card-extra .ant-select-selection-placeholder,
+  .ant-card-body > .flex-wrap .ant-select-selection-item,
+  .ant-card-body > .flex-wrap .ant-select-selection-placeholder,
+  .lab-header .ant-select-selection-item,
+  .lab-header .ant-select-selection-placeholder {
+    line-height: 42px !important;
+  }
+  /* 下拉浮层同样按手指尺寸：选项 32px 高在手机上很容易点错相邻项 */
+  .ant-select-item-option {
+    min-height: 40px;
+    line-height: 40px;
+  }
+  .ant-dropdown-menu-item {
+    min-height: 40px;
+    line-height: 40px;
+  }
+  /* 开关本体只有 22px 高，但不适合直接拉高外观。用透明的伪元素把命中区
+     扩到 44×44——视觉不变，指尖点得中；相邻开关之间本身有 8px+ 间距。 */
+  .ant-switch {
+    position: relative;
+  }
+  .ant-switch::after {
+    content: '';
+    position: absolute;
+    inset: -11px -8px;
+  }
+}
+
+/* 手机弹窗：长表单（API Key 编辑、账户创建等）必须在键盘弹出后仍能
+   滚到「确定」。把内容区做成纵向 flex，body 独立滚动、footer 固定在
+   弹窗底部，提交按钮不会被软键盘顶出屏幕。 */
+@media (max-width: 768px) {
+  .ant-modal {
+    max-width: calc(100vw - 16px);
+    margin: 8px auto;
+    /* AntD 的 CSS-in-JS 在全局样式之后注入，同权重会盖掉静态样式 */
+    top: 16px !important;
+  }
+  .ant-modal-content {
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+    display: flex;
+    flex-direction: column;
+  }
+  .ant-modal-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .ant-modal-header,
+  .ant-modal-footer {
+    flex: none;
+  }
+  /* 卡片头：标题 + extra 在窄屏并排时，extra 的长说明文字会把标题挤没
+     （积分明细多张卡的「最近 N 条 · 合计…」）。允许换行，extra 独占下一行。 */
+  .ant-card-head-wrapper {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .ant-card-extra {
+    max-width: 100%;
+  }
+  /* 分页条：页码 + 每页条数 + 总数在 390px 一行放不下，AntD 默认不换行，
+     右侧「下一页」会被裁出屏幕。允许折行并右对齐。 */
+  .ant-pagination {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    justify-content: flex-end;
+  }
+  .ant-modal-footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .ant-modal-footer .ant-btn {
+    margin-inline-start: 0 !important;
+  }
+  .ant-drawer-close,
+  .ant-modal-close {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 
 /* ---------- Alert 提示条 ---------- */
@@ -983,15 +1107,24 @@ button:focus-visible,
 }
 
 /* Radio 按钮组：选中态走信号色底，与主按钮一致。
-   积分明细页的「查看账号」切换器在用 */
+   积分明细页的「查看账号」切换器在用。
+   注意要分两种形态：
+   • 默认（outline）选中态是白底 + 信号色文字，文字用 --lab-primary；
+   • button-style="solid" 的选中态**底色本身就是 --lab-primary**，文字必须用
+     压在上面的反色 --lab-on-primary-dark。若统一写成 --lab-primary，文字和
+     底色同色（浅色 #0891b2 / 深色 #22d3ee 都是 1:1）——CcSwitchDialog 的
+     通道/应用两组 solid 切换器实测标签完全看不见。 */
 .ant-radio-button-wrapper:first-child {
   border-radius: var(--lab-radius-sm) 0 0 var(--lab-radius-sm);
 }
 .ant-radio-button-wrapper:last-child {
   border-radius: 0 var(--lab-radius-sm) var(--lab-radius-sm) 0;
 }
-.ant-radio-button-wrapper-checked:not(.ant-radio-button-wrapper-disabled) {
+.ant-radio-group:not(.ant-radio-group-solid) .ant-radio-button-wrapper-checked:not(.ant-radio-button-wrapper-disabled) {
   color: var(--lab-primary) !important;
+}
+.ant-radio-group-solid .ant-radio-button-wrapper-checked:not(.ant-radio-button-wrapper-disabled) {
+  color: var(--lab-on-primary-dark) !important;
 }
 
 /* 描述列表的 label 单元格宽度更紧凑 */

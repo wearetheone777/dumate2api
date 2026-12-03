@@ -30,7 +30,7 @@
           本页的 key 与白名单已生效保存，但只有开启鉴权后才会被校验。
           升级网关到最新版后鉴权自动强制开启。
         </span>
-        <span v-else>网关进程未启动或不可达，启动后刷新本页。</span>
+        <span v-else>网关进程未启动或不可达——在终端执行 <code>npm start</code>（或 <code>start.bat</code>）后刷新本页。</span>
       </template>
     </a-alert>
 
@@ -203,7 +203,10 @@
            data 为 null（读取中/读取失败）时不能说「还没有」——那是不知道，
            不是真没有；加载中由表格 :loading 表达，失败由页头横幅表达 -->
       <div v-if="data && !data.keys.length" class="hint-text mt-2">
-        还没有 API Key。{{ isAdmin ? '点右上角「新建 Key」签发第一把。' : '请联系管理员创建。' }}
+        <template v-if="isAdmin">
+          还没有 API Key。点右上角「新建 Key」签发第一把，再用上方「配置示例」接入客户端；cc-switch 可直接用「配置到 cc-switch」。
+        </template>
+        <template v-else>还没有 API Key。请联系管理员创建。</template>
       </div>
     </a-card>
 

@@ -59,6 +59,7 @@
           :columns="activeColumns"
           :data-source="actionable"
           row-key="id"
+          :scroll="{ x: 860 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'level'">

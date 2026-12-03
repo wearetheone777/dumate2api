@@ -126,6 +126,14 @@
             网关鉴权已强制开启，<span class="font-medium">留空会写入 nokey 占位，该客户端请求将被 401 拒绝</span>。
             只有明文已保存的 Key 能在这里选到。
           </div>
+          <!-- 首次使用引导：下拉为空既可能是「还没有 Key」，也可能是
+               旧 Key 明文未存。不说明的话用户会以为下拉坏了。 -->
+          <div v-if="keysLoaded && keyLoadErr" class="text-xs text-red-500 mt-1">
+            Key 列表读取失败（{{ keyLoadErr }}）——可直接在上面的输入框手填 token，或刷新页面重试。
+          </div>
+          <div v-else-if="keysLoaded && !keyOptions.length" class="text-xs text-amber-600 mt-1">
+            还没有可选的 Key（明文未存的老 Key 不会出现在这里）——先到「API Key」页签新建一把，或直接在上面的输入框手填 token。
+          </div>
         </a-form-item>
       </a-form>
       <!-- 写入前预览（P2-10）：这套东西直接改本机配置文件，合并规则（深合并 /
@@ -215,6 +223,10 @@ const channelOptions = [
 ]
 
 const keyOptions = ref<Array<{ label: string; value: number }>>([])
+// 「Key 是否已经查过」：空下拉既可能是加载中、读取失败，也可能是真没有——
+// 只有加载完成后才提示，失败与「还没有」分开说
+const keysLoaded = ref(false)
+const keyLoadErr = ref('')
 const keyPlain = new Map<number, string>()
 
 function onPickKey(v: number | undefined) {
@@ -249,8 +261,12 @@ async function loadKeys() {
       .map((k) => ({ label: k.name, value: k.id }))
     keyPlain.clear()
     for (const k of list) if (k.plain) keyPlain.set(k.id, k.plain)
-  } catch (e) {
-    /* Key 列表拉不到不影响手填 token */
+    keyLoadErr.value = ''
+  } catch (e: any) {
+    // Key 列表拉不到不影响手填 token，但空下拉不能冒充「还没有 Key」
+    keyLoadErr.value = e?.response?.data?.error || e?.message || '读取 Key 列表失败'
+  } finally {
+    keysLoaded.value = true
   }
 }
 

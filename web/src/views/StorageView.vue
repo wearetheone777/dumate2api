@@ -2,7 +2,7 @@
   <div class="page">
     <PageHeader title="存储管理" sub="data/ 目录体量四类视图：凭证与配置只读，流水与缓存先预览再清理">
       <template #actions>
-        <a-space>
+        <a-space wrap>
           <span v-if="snap" class="text-xs text-slate-400">
             {{ snap.cached ? `缓存于 ${fmtTime(snap.generatedAt)}（${Math.round(snap.ttlMs / 1000)}s 内切页不重扫）` : `扫描于 ${fmtTime(snap.generatedAt)}` }}
           </span>
@@ -15,6 +15,8 @@
     <a-alert v-if="scanErr" type="error" show-icon class="mb-3" :message="scanErr"
       description="扫描失败时下方数字是上一次成功扫描的快照，不代表当前目录状态。" />
     <a-alert v-if="cleanupErr" type="error" show-icon class="mb-3" :message="cleanupErr" />
+    <!-- 清理的部分成功：toast 会消失，删了哪些/哪些失败必须能回看 -->
+    <a-alert v-if="cleanupNote" :type="cleanupNoteType" show-icon class="mb-3" :message="cleanupNote" />
 
     <a-alert type="info" show-icon>
       <template #message>这里是「回收空间」的入口，不是「删配置」的入口</template>
@@ -50,9 +52,9 @@
 
       <!-- 清理条：只收可清理项 -->
       <a-card size="small" :bordered="true">
-        <div class="flex items-center justify-between mb-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
           <span class="section-title">条目明细</span>
-          <a-space>
+          <a-space wrap>
             <span class="text-xs text-slate-400">
               已选 <span class="num" style="color: var(--lab-text)">{{ selectedNames.length }}</span> 项 /
               <span class="num">{{ fmtBytes(selectedBytes) }}</span>
@@ -193,6 +195,9 @@ const { message } = App.useApp()
 const loading = ref(false)
 const scanErr = ref('')
 const cleanupErr = ref('')
+// 上次清理的持久结论（部分失败时不能只靠 toast 播报一个成功数字）
+const cleanupNote = ref('')
+const cleanupNoteType = ref<'success' | 'warning' | 'info'>('success')
 const snap = ref<StorageSnapshot | null>(null)
 const selected = ref<string[]>([])
 const catFilter = ref<'' | StorageCategoryId>('')
@@ -285,11 +290,25 @@ async function openPreview() {
 
 async function doCleanup() {
   cleaning.value = true
+  cleanupNote.value = ''
   try {
     const r = (await storageApi.cleanup(selected.value)).data
     previewOpen.value = false
-    if (r.removed.length) message.success(`已清理 ${r.removed.length} 个文件，释放 ${fmtBytes(r.freedBytes)}`)
-    for (const f of r.failed) message.error(`${f.name}：${f.reason}`)
+    const failed = r.failed || []
+    if (failed.length) {
+      cleanupNote.value = `清理完成：删除 ${r.removed.length} 个文件，释放 ${fmtBytes(r.freedBytes)}；`
+        + `${failed.length} 个失败（${failed.slice(0, 5).map((f) => `${f.name}：${f.reason}`).join('；')}${failed.length > 5 ? ' 等' : ''}）`
+      cleanupNoteType.value = 'warning'
+      message.warning(`已清理 ${r.removed.length} 个文件，${failed.length} 个失败（明细见页面顶部）`)
+    } else if (r.removed.length) {
+      cleanupNote.value = `清理完成：删除 ${r.removed.length} 个文件，释放 ${fmtBytes(r.freedBytes)}`
+      cleanupNoteType.value = 'success'
+      message.success(cleanupNote.value)
+    } else {
+      cleanupNote.value = '没有文件被删除（所选条目可能已不存在或被保护）'
+      cleanupNoteType.value = 'info'
+      message.info(cleanupNote.value)
+    }
     selected.value = []
     await load(true)
   } catch (e: unknown) {

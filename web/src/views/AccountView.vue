@@ -34,7 +34,8 @@
       <a-alert type="info" show-icon message="自持凭证账号池">
         <template #description>
           千问办公已改为自持凭证（data/qwenwork-accounts.json），不再读官方客户端的 auth-v2.dat。
-          可通过设备授权添加账号，也可导入从客户端解出的登录态；单号可换指纹排查风控。
+          添加账号：到「账号管理」页走设备授权；或在这里导入从客户端解出的登录态（本页只做导入与换指纹）。
+          单号可换指纹排查风控。
         </template>
       </a-alert>
 
@@ -170,7 +171,7 @@
                 show-icon
                 class="mt-3"
                 message="refresh token 已过期"
-                description="access token 到期后将无法自动续期，请重开千问办公客户端重新登录。"
+                description="access token 到期后将无法自动续期，请到「账号管理」删除后重新登录这个账号（不需要打开千问办公客户端）。"
               />
             </a-card>
           </a-col>

@@ -1,15 +1,17 @@
 <template>
-  <a-layout class="min-h-screen lab-shell" :class="{ 'reading-mode': readingMode }">
+  <a-layout class="min-h-screen lab-shell" :class="{ 'reading-mode': readingMode, 'nav-open': mobileNavOpen }">
     <a-layout-sider
+      id="lab-sider"
       v-model:collapsed="siderCollapsed"
       :collapsible="!readingMode"
       :width="216"
       breakpoint="md"
       class="lab-sider"
+      :class="{ 'mobile-open': mobileNavOpen }"
     >
       <div class="lab-logo">
         <span class="logo-mark"><AppLogo :size="19" /></span>
-        <span v-if="!collapsed" class="logo-text">DuMate<span class="logo-accent">控制台</span></span>
+        <span v-if="!siderCollapsed" class="logo-text">DuMate<span class="logo-accent">控制台</span></span>
       </div>
       <a-menu theme="light" mode="inline" :selected-keys="selectedKeys" @click="onMenu">
         <!-- 侧栏平铺不折叠（2026-11-29 用户要求「不要折叠，精简合并」）。演进：
@@ -93,7 +95,9 @@
         <!-- 运维 = 运行日志 + 告警与指标 合并页；logs tab 按角色隐藏（viewer 只看告警）。
              角标沿用原「运维告警」项的未恢复告警数（actionable 口径） -->
         <a-menu-item key="ops">
-          <template #icon><CodeOutlined /></template>
+          <!-- 运维页 = 运行日志 + 告警与指标；CodeOutlined（</>）会被读成「代码」，
+               与页面内容冲突，用监控屏图标 -->
+          <template #icon><MonitorOutlined /></template>
           <a-badge :count="activeAlertCount" :show-zero="false" :offset="[10, 0]" :number-style="badgeStyle">
             <span>运维</span>
           </a-badge>
@@ -109,17 +113,35 @@
           <span>账户管理</span>
         </a-menu-item>
       </a-menu>
-      <div v-if="!collapsed" class="lab-sider-foot">
+      <div v-if="!siderCollapsed" class="lab-sider-foot">
         <span class="dot" />
         <span>网关控制台 · v1.1</span>
       </div>
     </a-layout-sider>
+    <!-- 移动端导航遮罩：侧栏在 ≤768px 被移出视口，没有这个遮罩时
+         菜单打开后既不能点击别处关闭、也说不清当前是浮层还是页面。 -->
+    <div v-if="mobileNavOpen" class="lab-nav-mask" @click="closeMobileNav" />
     <a-layout>
       <a-layout-header :ref="setHeaderEl" class="lab-header">
         <!-- 顶栏放面包屑而不是重复页名：页内已有大标题（PageHeader），
              两处都写会并排出现两个同名标题；写成「控制台 / 页面」则读作
              导航位置，同时补上侧边栏折叠后丢失的上下文 -->
         <div class="lab-left">
+          <!-- 移动端菜单入口：≤768px 侧栏整个移出视口（见下面的媒体查询），
+               没有这个按钮时手机用户只能在落地页打转——所有其它页面都没有
+               入口。桌面端隐藏（display:none），不改变原有布局。 -->
+          <button
+            ref="mobileNavBtn"
+            type="button"
+            class="mobile-nav-btn"
+            :aria-label="mobileNavOpen ? '关闭导航菜单' : '打开导航菜单'"
+            aria-controls="lab-sider"
+            :aria-expanded="mobileNavOpen"
+            @click="toggleMobileNav"
+          >
+            <MenuOutlined v-if="!mobileNavOpen" />
+            <CloseOutlined v-else />
+          </button>
           <!-- 通道切换器放顶栏而不是侧栏：侧栏可折叠，折叠后它会消失，
                而「当前在看哪个通道」是全局上下文，任何时候都不该丢。
                顶栏是 sticky 的，滚动时始终可见。 -->
@@ -228,9 +250,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { DashboardOutlined, DeploymentUnitOutlined, KeyOutlined, UserOutlined, WalletOutlined, TeamOutlined, BarChartOutlined, CommentOutlined, UsergroupAddOutlined, ControlOutlined, CodeOutlined, SafetyCertificateOutlined, BlockOutlined, DatabaseOutlined, PictureOutlined } from '@ant-design/icons-vue'
+import { DashboardOutlined, DeploymentUnitOutlined, KeyOutlined, UserOutlined, WalletOutlined, TeamOutlined, BarChartOutlined, CommentOutlined, UsergroupAddOutlined, ControlOutlined, MonitorOutlined, SafetyCertificateOutlined, BlockOutlined, DatabaseOutlined, PictureOutlined, MenuOutlined, CloseOutlined } from '@ant-design/icons-vue'
 import AppLogo from '@/components/AppLogo.vue'
 import PageNav from '@/components/PageNav.vue'
 import LabSelect from '@/components/LabSelect.vue'
@@ -242,6 +264,34 @@ import { isDark, themeMode, setThemeMode, type ThemeMode } from '@/stores/theme'
 import { autoRefreshMs, readingMode, refreshingCount, REFRESH_OPTIONS } from '@/stores/ui'
 
 const collapsed = ref(false)
+// ---------- 移动端导航（≤768px） ----------
+// 侧栏在该断点被移出视口（CSS 见文末媒体查询）。没有菜单入口时，手机用户
+// 只能停留在落地页——所有其它页面都不可达。这里用顶栏按钮把同一份侧栏
+// 作为浮层拉回；关闭时 CSS 置 visibility:hidden，避免键盘 Tab 进入屏幕外的菜单。
+const mobileNavOpen = ref(false)
+const mobileNavBtn = ref<HTMLElement | null>(null)
+let mobileMq: MediaQueryList | null = null
+function onMobileMqChange(e: MediaQueryListEvent) { if (!e.matches) mobileNavOpen.value = false }
+function onGlobalKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && mobileNavOpen.value) closeMobileNav()
+}
+function toggleMobileNav() {
+  if (mobileNavOpen.value) { closeMobileNav(); return }
+  mobileNavOpen.value = true
+  // 打开后把焦点送进菜单，键盘/读屏用户不用再猜下一个焦点在哪
+  nextTick(() => {
+    const first = document.querySelector('#lab-sider .ant-menu-item') as HTMLElement | null
+    first?.focus()
+  })
+}
+function closeMobileNav() {
+  mobileNavOpen.value = false
+  nextTick(() => mobileNavBtn.value?.focus())
+}
+watch(mobileNavOpen, (open) => {
+  // 浮层打开时锁住背景滚动：390px 下菜单本身可滚，背景跟着滚会把人转晕
+  document.body.style.overflow = open ? 'hidden' : ''
+})
 // ---------- 顶栏高度实测 → CSS 变量 --lab-header-h ----------
 // 顶栏高度不是常量：桌面 58px，≤1366px 换行后会变成两行（更高），
 // 窄屏下右侧控件组再折一次行（更高）。聊天测试台原先写死
@@ -285,7 +335,9 @@ function applyHeaderHeight() {
 
 // 自动刷新与阅读模式（P2-12）：状态在 stores/ui.ts，跨页持久化
 const siderCollapsed = computed({
-  get: () => readingMode.value || collapsed.value,
+  // 移动端浮层打开时强制展开（否则 breakpoint="md" 会把侧栏压成 80px 图标条，
+  // 菜单文字全部看不到）；关闭时恢复 readingMode / 手动折叠的原状态。
+  get: () => (mobileNavOpen.value ? false : readingMode.value || collapsed.value),
   // 阅读模式下禁用折叠按钮，这个 setter 只在普通模式生效
   set: (v: boolean) => { collapsed.value = v },
 })
@@ -379,6 +431,7 @@ function dotClass(id: string): string {
 function onMenu({ key }: { key: string }) {
   // 兜底守卫：菜单 key 应该都是路由 key；防将来键名撞车（如分组 key）误跳转
   if (key.startsWith('sub-')) return
+  if (mobileNavOpen.value) closeMobileNav()
   router.push(key === 'dashboard' ? '/' : `/${key}`)
 }
 
@@ -419,6 +472,9 @@ onMounted(() => {
   loadAccountAlerts()
   loadAlertCount()
   applyHeaderHeight()
+  mobileMq = window.matchMedia('(max-width: 768px)')
+  mobileMq.addEventListener?.('change', onMobileMqChange)
+  window.addEventListener('keydown', onGlobalKeydown)
 })
 // 顶栏高度实测：换行/折叠/窗口缩放都会改高度，ResizeObserver 全覆盖
 // （比 window.resize 可靠——顶栏高度由内容决定，窗口没变也可能变高，
@@ -426,9 +482,15 @@ onMounted(() => {
 onBeforeUnmount(() => {
   headerObserver?.disconnect()
   headerObserver = null
+  mobileMq?.removeEventListener?.('change', onMobileMqChange)
+  mobileMq = null
+  window.removeEventListener('keydown', onGlobalKeydown)
+  document.body.style.overflow = ''
 })
 // 切通道时角标跟着换（TRAE 之外恒 0），切区域时 TRAE 账号集合也会变
 watch(() => channelStore.current, () => { loadAccountAlerts() })
+// 路由一旦变化，移动端浮层必须收起（含浏览器后退/前进与程序内跳转）
+watch(() => route.path, () => { if (mobileNavOpen.value) mobileNavOpen.value = false })
 // 区域切换（顶栏国内版/国际版）：通道状态卡按区域重报（accounts 数与当前
 // 账号都按区域过滤），不重拉会显示上一个区域的数字
 watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts() })
@@ -567,6 +629,13 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   align-items: center;
   gap: 18px;
   min-width: 0;
+}
+/* 移动端菜单入口：只在 ≤768px 出现（桌面侧栏常驻，不需要第二个入口） */
+.mobile-nav-btn {
+  display: none;
+}
+.lab-nav-mask {
+  display: none;
 }
 .ch-switch {
   display: flex;
@@ -793,18 +862,29 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
     min-width: 0;
   }
   /* 手机宽度：侧栏即使折叠也还占 80px，内容只剩 310px——而且那 80px 里
-     只有一个图标，值不回本。直接移出视口（保留 DOM 与焦点顺序，
-     不用 display:none，那会把菜单里的项移出无障碍树）。
-     导航改由顶栏的通道/面包屑承担，桌面端行为不变。 */
+     只有一个图标，值不回本。直接移出视口（保留 DOM 与聚焦顺序，
+     不用 display:none，那会把菜单里的项移出无障碍树），再由顶栏的
+     菜单按钮按需拉回成浮层。
+     visibility:hidden 是必须的：不加的话键盘 Tab 会依次进入屏幕外
+     那串菜单项，用户只能盲按；打开浮层时再恢复可见。 */
   .lab-sider {
     position: fixed !important;
     left: -216px;
     top: 0;
     z-index: 20;
     box-shadow: var(--lab-shadow-hover);
+    visibility: hidden;
+    transition: left 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.22s;
   }
   .lab-sider.ant-layout-sider-collapsed {
     left: -80px;
+  }
+  /* 浮层打开态：left 归零，并把负 margin 一起清掉——margin-left 对
+     position:fixed 的盒子同样生效，只在 left 上做文章会被它再拖回屏幕外。 */
+  .lab-sider.mobile-open {
+    left: 0 !important;
+    margin-left: 0 !important;
+    visibility: visible;
   }
   /* 侧栏移出视口后，它仍是 .lab-shell 的 flex 项，会占掉布局宽度；
      负 margin 把那份宽度还回去。折叠态同样处理（80px）。 */
@@ -813,6 +893,60 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   }
   .lab-shell > .ant-layout-sider.ant-layout-sider-collapsed {
     margin-left: -80px;
+  }
+  .mobile-nav-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    flex: none;
+    padding: 0;
+    border: 1px solid var(--lab-border);
+    border-radius: var(--lab-radius-sm);
+    background: var(--lab-surface);
+    color: var(--lab-text-sub);
+    cursor: pointer;
+    font-size: 16px;
+  }
+  .mobile-nav-btn:active {
+    background: var(--lab-surface-hover);
+  }
+  .lab-nav-mask {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 19;
+    background: rgba(var(--lab-ink-base-rgb), 0.45);
+    backdrop-filter: blur(2px);
+  }
+  /* 菜单项在触屏上的命中高度：40px 是桌面密度，手机上补到 44px */
+  .lab-sider :deep(.ant-menu-item) {
+    height: 44px;
+    line-height: 44px;
+  }
+  /* 浮层模式下折叠触发器没有意义（折叠会变成 80px 图标条且立即被拉回），
+     留着只会让用户点了没反应 */
+  .lab-sider :deep(.ant-layout-sider-trigger) {
+    display: none;
+  }
+  /* 顶栏通道切换按钮同样按触屏命中区放大 */
+  .ch-btn {
+    height: 44px;
+  }
+  .region-btn {
+    height: 38px;
+  }
+  /* 长用户名不能把顶栏撑出横向滚动条 */
+  .user-tag {
+    max-width: 110px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* 页内浮动的「返回顶部」z-index 60 高于遮罩，会浮在菜单浮层上被误点 */
+  .lab-shell.nav-open :deep(.pn-top) {
+    display: none;
   }
 }
 

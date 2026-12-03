@@ -153,7 +153,11 @@ onMounted(() => load())
   background: rgba(var(--lab-primary-bright-rgb), 0.06);
 }
 .cb-row:focus-visible {
-  outline: 1px solid rgba(var(--lab-primary-bright-rgb), 0.5);
+  /* 浅色下亮青 (#22d3ee) 在白底上对比约 1.3:1，焦点环几乎不可见；
+     改用与全站 focus 环一致的 --lab-primary（浅色 #0891b2 / 深色 #22d3ee），
+     并保持 2px 宽度。 */
+  outline: 2px solid var(--lab-primary);
+  outline-offset: 1px;
 }
 .cb-row:last-of-type {
   border-bottom: none;

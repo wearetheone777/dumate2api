@@ -577,10 +577,14 @@ async function restoreBackup(file: File) {
   }
   // 恢复会覆盖本机全部配置文件——与 BackupView 的「预览 → 确认 → 写入」对齐：
   // 至少给一次明确确认，说清覆盖范围与当前态会被备份
+  const files = payload && payload.config && typeof payload.config === 'object'
+    ? Object.keys(payload.config)
+    : []
   const ok = await new Promise<boolean>((resolve) => {
     modal.confirm({
       title: '恢复配置备份？',
-      content: '将写入备份中的 model-map / keys / 用户等配置文件，覆盖本机当前值（当前态会先自动备份）。账本本体不在此操作范围内。',
+      content: `备份包含 ${files.length} 个配置文件${files.length ? `（${files.join(' / ')}）` : ''}，`
+        + '将覆盖本机当前同名配置（当前态会先自动备份）。账本本体与账号凭证不在此操作范围内。',
       okText: '恢复',
       okType: 'danger',
       cancelText: '取消',

@@ -73,7 +73,7 @@
           <a-switch aria-label="把国际版账号也纳入" :checked="auto.include_intl" :disabled="!isAdmin || togglingAuto" :loading="togglingAuto" @change="(v: boolean) => toggleAuto(undefined, v)" />
         </div>
 
-        <div v-if="isAdmin" class="flex items-center gap-2">
+        <div v-if="isAdmin" class="flex flex-wrap items-center gap-2">
           <a-button size="small" :loading="saving" @click="saveAuto">保存签到配置</a-button>
           <span class="text-xs text-slate-400">
             状态：{{ auto.running ? '进行中' : (auto.enabled ? '已启用' : '已关闭') }}
@@ -106,6 +106,7 @@
           row-key="rowKey"
           :data-source="autoRows"
           :columns="autoColumns"
+          :scroll="{ x: 720 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'action'">
@@ -117,7 +118,7 @@
             <template v-else-if="column.key === 'error'">
               <span v-if="record.error" class="text-xs text-red-600">{{ record.error }}</span>
               <span v-else-if="record.note" class="text-xs text-slate-400">{{ record.note }}</span>
-              <span v-else class="text-xs text-slate-300">—</span>
+              <span v-else class="text-xs text-slate-400">—</span>
             </template>
           </template>
         </a-table>
@@ -135,6 +136,7 @@
       </div>
       <a-table :size="tableSize()" :pagination="false" row-key="id" :data-source="credentialRows"
         :loading="credentialsLoading"
+        :scroll="{ x: 860 }"
         :columns="[
           { title: '账号', dataIndex: 'nickname', key: 'nickname' },
           { title: '区域', key: 'region', width: 90 },
@@ -404,6 +406,7 @@
           :data-source="modelLocks.models"
           :columns="lockColumns"
           row-key="model"
+          :scroll="{ x: 720 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'model'">
@@ -438,7 +441,7 @@
       <div class="text-xs text-slate-400 mt-2">{{ modelLocks.note }}</div>
     </a-card>
 
-    <div v-if="isAdmin" class="flex items-center gap-2">
+    <div v-if="isAdmin" class="flex flex-wrap items-center gap-2">
       <a-button type="primary" size="small" :loading="saving" @click="saveRuntime">保存配置</a-button>
       <a-popconfirm title="删除面板配置，全部字段回落到环境变量默认值？" @confirm="resetRuntime">
         <a-button size="small" danger :loading="saving" :disabled="saving">回落 env 默认</a-button>
@@ -610,8 +613,10 @@ function actionText(a: string) {
   } as Record<string, string>)[a] || a
 }
 function actionColor(a: string) {
+  // 「已领取 / 今日已签」= 成功，与账号卡、批量签到结果同用绿色；
+  // 早先分别用 cyan / default，同一结果在不同页面颜色不一致。
   return ({
-    claim: 'cyan', already: 'default', skipped: 'default',
+    claim: 'green', already: 'green', skipped: 'default',
     unknown: 'orange', backoff: 'blue', refresh: 'red',
   } as Record<string, string>)[a] || 'default'
 }

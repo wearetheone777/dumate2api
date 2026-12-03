@@ -48,6 +48,17 @@
       </a-form>
 
       <p class="foot">仅限本机访问 · 会话由 admin.secret 签名</p>
+      <!-- 首次使用引导：初始密码只在管理端第一次启动的日志里出现一次，
+           日志被清掉就没有其它入口。这里给出唯一可本地自救的重置命令，
+           否则用户会卡在登录页反复猜密码。 -->
+      <div class="foot-help">
+        <div>首次使用：初始密码见管理端首次启动的日志。</div>
+        <div>
+          忘记密码可在终端执行
+          <code>node src/admin/server.js --reset-admin --password=新密码</code>
+          （会强制该账户重新登录）。
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -323,6 +334,42 @@ async function onSubmit() {
   color: var(--lab-text-mute);
   letter-spacing: 0.4px;
   opacity: 0.8;
+}
+.foot-help {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--lab-border);
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.8;
+  color: var(--lab-text-mute);
+}
+.foot-help code {
+  font-family: var(--lab-mono);
+  font-size: 10.5px;
+  color: var(--lab-text-sub);
+  word-break: break-all;
+}
+
+/* 手机/软键盘：登录卡在 390px 下约 500px 高，键盘弹出后可视高度只剩
+   一半。原实现 overflow:hidden 且只按 100vh 居中，键盘一弹提交按钮被
+   裁掉且页面无滚动余量。改为可纵向滚动 + dvh，并让辉光固定定位，
+   不参与滚动高度计算（否则装饰元素会把页面撑出几百 px 的空白）。 */
+@media (max-width: 768px) {
+  .login-wrap {
+    min-height: 100vh;
+    min-height: 100dvh;
+    align-items: flex-start;
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding-top: 32px;
+  }
+  .glow {
+    position: fixed;
+  }
+  .login-card {
+    padding: 28px 22px 24px;
+  }
 }
 
 /* 夜间模式：卡片底、辉光强度、投影按深色重算。

@@ -559,7 +559,7 @@ export const workbuddyApi = {
   tasksSweep: (opts: { id?: number; group?: string } = {}) =>
     client.post<{
       ok: boolean
-      results?: Array<{ id: number; nickname?: string; region?: string; ok?: boolean; claimed?: string[]; unverified?: number; skipped?: string[]; error?: string }>
+      results?: Array<{ id: number; nickname?: string; region?: string; ok?: boolean; claimed?: string[]; unverified?: string[]; skipped?: string[]; error?: string }>
       skippedEnterprise?: number
       error?: string
     }>('/workbuddy/tasks/sweep', opts),

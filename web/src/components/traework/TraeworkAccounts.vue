@@ -56,6 +56,7 @@
       type="warning"
       show-icon
       :message="status.error || '通道不可用'"
+      description="先看下方账号卡：被停用的打开「启用」；refresh token 过期或收到 401 的账号，删除后重新登录。"
     />
 
     <a-card :bordered="false">
@@ -253,6 +254,9 @@
       </template>
     </a-alert>
 
+    <!-- 批量运维结果：toast 只报一句汇总，逐账号失败原因要能回看 -->
+    <a-alert v-if="batchNote" :type="batchNoteType" show-icon class="mt-4" :message="batchNote" />
+
     <!-- 登录：两条路并存（2026-11-16 P0-2a）。
          主路是**回环自动回调**：发起时在 127.0.0.1 起临时监听，授权页自己跳回来
          就完成入库；退路是手动粘贴（浏览器与网关不同机 / 容器部署 / 端口被占用）。 -->
@@ -274,6 +278,9 @@
             它们会与这次登录的账号绑定。
           </template>
         </a-alert>
+        <!-- 生成链接失败（含回环降级失败）原本只写 loginError，
+             错误框要等到粘贴步骤才渲染——停在第一步按下按钮看起来毫无反应 -->
+        <a-alert v-if="loginError" type="error" show-icon class="mb-3" :message="loginError" />
         <a-button type="primary" block :loading="urlLoading" @click="genLoginUrl">
           生成登录链接
         </a-button>
@@ -293,6 +300,7 @@
           </template>
         </a-alert>
 
+        <a-alert v-if="loginError" type="warning" show-icon class="mb-2" :message="loginError" />
         <div class="flex items-center justify-between mb-2">
           <span class="text-xs text-slate-500">
             <template v-if="!loginSessionId">手动粘贴模式（未启用本机回调）</template>
@@ -312,7 +320,7 @@
 
         <div class="text-xs text-slate-400 mb-2">登录链接（如按钮失效可手动复制）</div>
         <a-textarea :value="loginUrl" aria-label="登录授权链接" :rows="3" readonly class="font-mono text-xs" />
-        <div class="mt-3 flex gap-2">
+        <div class="mt-3 flex flex-wrap gap-2">
           <a-button @click="closeLogin">关闭</a-button>
           <a-button v-if="loginSessionId" danger :loading="cancelLoading" @click="cancelLogin">取消这次登录</a-button>
           <a-button type="primary" @click="gotoPaste">收不到回调？手动粘贴</a-button>
@@ -431,16 +439,21 @@ function toggleSelect(id: number, checked: boolean) {
  * 批量动作。逐条隔离由服务端保证（每条结果单独给 ok/error），
  * 所以这里只负责把「哪几条成功、哪几条为什么失败」如实摊出来。
  */
+const BATCH_LABEL: Record<string, string> = { checkin: '批量签到', probe: '探活', pause: '暂停', resume: '恢复', export: '导出' }
 async function runBatch(action: 'checkin' | 'probe' | 'pause' | 'resume' | 'export') {
   if (!selectedIds.value.length) return
   batchBusy.value = true
+  batchNote.value = ''
   try {
     const { data } = await traeworkApi.batchAccounts(selectedIds.value, action)
     if (!data.ok) {
-      message.error(data.error || '批量操作失败')
+      batchNote.value = data.error || '批量操作失败'
+      batchNoteType.value = 'error'
+      message.error(batchNote.value)
       return
     }
     const failed = data.results.filter((r) => !r.ok)
+    const label = BATCH_LABEL[action] || action
     if (action === 'export') {
       // 导出：把脱敏后的账号直接下成 JSON，不写进剪贴板（避免误粘贴到聊天窗口）
       const blob = new Blob([JSON.stringify(data.results.map((r: any) => r.account).filter(Boolean), null, 2)], { type: 'application/json' })
@@ -450,15 +463,24 @@ async function runBatch(action: 'checkin' | 'probe' | 'pause' | 'resume' | 'expo
       a.download = `traework-accounts-${new Date().toISOString().slice(0, 10)}.json`
       a.click()
       URL.revokeObjectURL(url)
-      message.success(`已导出 ${data.succeeded} 个账号（脱敏，不含 token）`)
+      batchNote.value = `已导出 ${data.succeeded} 个账号（脱敏，不含 token）`
+      batchNoteType.value = 'success'
+      message.success(batchNote.value)
     } else if (failed.length) {
-      message.warning(`${data.succeeded} 成功，${failed.length} 失败：${failed.slice(0, 2).map((f) => `#${f.id} ${f.error}`).join('；')}`)
+      batchNote.value = `${label}：成功 ${data.succeeded} · 失败 ${failed.length}；`
+        + failed.map((f) => `#${f.id} ${f.error || '未说明原因'}`).join('；')
+      batchNoteType.value = 'warning'
+      message.warning(`${label}：成功 ${data.succeeded}，失败 ${failed.length}（明细见页面下方）`)
     } else {
-      message.success(`${data.succeeded} 个账号处理完成`)
+      batchNote.value = `${label}：${data.succeeded} 个账号处理完成`
+      batchNoteType.value = 'success'
+      message.success(batchNote.value)
     }
     if (action !== 'export' && action !== 'probe') await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '批量操作失败')
+    batchNote.value = e?.response?.data?.error || '批量操作失败'
+    batchNoteType.value = 'error'
+    message.error(batchNote.value)
   } finally {
     batchBusy.value = false
   }
@@ -493,6 +515,9 @@ const deviceIds = reactive({ deviceId: '', machineId: '' })
 const checkinMsg = ref('')
 const checkinMsgType = ref<'success' | 'warning' | 'error'>('success')
 const checkinDetail = ref<string[]>([])
+// 批量运维结果（持久展示，失败账号与原因不能只活在 toast 里）
+const batchNote = ref('')
+const batchNoteType = ref<'success' | 'warning' | 'error'>('success')
 
 const subText = computed(() => {
   const r = isIntlRegion() ? '国际版' : '国内版'
@@ -526,7 +551,10 @@ function checkinColor(a: TraeworkAccount) {
   // 9074 退避中是「等自动重试」，不是故障也不是可签到——单独一档橙色
   if (backoffLeft(a) > 0) return 'orange'
   const c = creditOf(a.id)
-  if (!c || c.checkedIn == null) return 'default'
+  if (!c) return 'default'
+  // 「查询失败」是警告不是未知：橙色（灰色留给「没有数据」）
+  if (c.error) return 'orange'
+  if (c.checkedIn == null) return 'default'
   return c.checkedIn ? 'green' : 'orange'
 }
 function checkinText(a: TraeworkAccount) {
@@ -663,7 +691,21 @@ async function checkinAll() {
  * 时还会出现「签到成功但余额没变」，被读成「显示的是旧积分」）。
  */
 function reportCheckin(data: any) {
+  // 后端明确失败（没有可用账号等）时不能落到 list=[] 的「全部完成」分支——
+  // 那会把一次失败播报成绿色的成功
+  if (data && data.ok === false) {
+    checkinDetail.value = [data.error || '签到失败']
+    checkinMsgType.value = 'error'
+    checkinMsg.value = '签到失败'
+    return
+  }
   const list = data?.results ?? []
+  if (!list.length) {
+    checkinDetail.value = []
+    checkinMsgType.value = 'warning'
+    checkinMsg.value = '没有可签到的账号'
+    return
+  }
   checkinDetail.value = list.map((r: any) => {
     const name = r.nickname || r.id
     if (!r.ok) return `${name}：失败 — ${r.error || '未知错误'}`

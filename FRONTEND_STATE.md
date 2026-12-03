@@ -8,31 +8,180 @@
 - 调度方式：当前会话调度，每轮通过 `claude -p "<子会话提示词>"` 拉起全新子会话执行实际改动
 
 ## 当前进度
-- 已完成轮次：13（初始 12 轮 + 续轮 13 表格与数据展示体验）
-- 提交状态：13 轮改动已提交至 develop（commit 8c7dea9，68 文件）
-- 状态：**继续推进续轮**（用户要求继续执行未完成任务）
-- 当前轮次：14（浅色主题完整走查）
+- 已完成轮次：18（初始 12 轮 + 续轮 13 表格与数据展示体验 + 续轮 14 浅色主题完整走查 + 续轮 15 移动端真实交互走查 + 续轮 16 引导与提示体验 + 续轮 17 图标与视觉一致性 + 续轮 18 最终回归与总结）
+- 提交状态：13 轮改动已提交至 develop（commit 8c7dea9，68 文件）；续轮 14、15、16、17、18 改动留在工作区（未提交，待用户授权）
+- 状态：**全部 18 轮已完成，无待办**
+- 当前轮次：18（最终回归与总结，已完成）
 
 ## 续轮规划（13+，新方向，不重复前 12 轮）
 1. **表格与数据展示体验**：✅ 已完成（续轮 13）
-2. **浅色主题完整走查**：进行中（续轮 14）
-3. **移动端真实交互走查**：待执行（续轮 15）
-4. **引导与提示体验**：待执行（续轮 16）
-5. **图标与视觉一致性**：待执行（续轮 17）
-6. **续轮最终回归与总结**：待执行（续轮 18）
+2. **浅色主题完整走查**：✅ 已完成（续轮 14）
+3. **移动端真实交互走查**：✅ 已完成（续轮 15）
+4. **引导与提示体验**：✅ 已完成（续轮 16）
+5. **图标与视觉一致性**：✅ 已完成（续轮 17）
+6. **续轮最终回归与总结**：✅ 已完成（续轮 18）
 
 ## 待办清单（按顺序执行）
 
-1. **浅色主题完整走查**（续轮 14）
-2. **移动端真实交互走查**（续轮 15）
-3. **引导与提示体验**（续轮 16）
-4. **图标与视觉一致性**（续轮 17）
-5. **续轮最终回归与总结**（续轮 18）
+1. ✅ **移动端真实交互走查**（续轮 15，已完成）
+2. ✅ **引导与提示体验**（续轮 16，已完成）
+3. ✅ **图标与视觉一致性**（续轮 17，已完成）
+4. ✅ **续轮最终回归与总结**（续轮 18，已完成）
 
 ## 下一步
-启动续轮第 14 轮子会话：浅色主题完整走查。
+无——全部 18 轮已完成。续轮 14~18 的改动留在工作区，等待用户授权后再提交。
 
 > 前 12 轮的最终报告与成效见文末「最终报告（12 轮汇总）」节，交付基线：构建全绿、六条线无已知回归。续轮在此基础上继续发掘。
+
+### 轮次 18 — 最终回归与总结（2026-12-03）
+
+**复核方法**：纯静态交叉审计（playwriter MCP 连接超时不可用，按要求不启动/重启任何后端服务，不做真流量验证）。先读 `FRONTEND_STATE.md` 续轮规划与轮次 13~17 记录、`git diff --stat` / `git diff`、`web/src/stores/table.ts`、`utils/exportCsv.ts`、`utils/errText.ts`、`EmptyState` / `ErrorBanner`，再按四条指定交叉线逐条核对：①表格密度切换 × 窄屏布局；②浅色主题 × 新增图标/提示；③引导文案 × 空态容器；④CSV 导出 × 表格列类型/排序。另把 `a-table` 全量（71 处）与 `:size="tableSize()"`、`tableSize` 的 store 接线逐一比对，并核对新增状态色在 `html.dark` 的重映射清单。
+
+**发现并修复（5 个 web/src 文件）**：
+
+1. **表格密度切换被全站基线的 `!important` 行内边距压平（轮次 13 功能回归）**
+   - `web/src/style.css`：`.ant-table-thead > tr > th` 与 `.ant-table-tbody > tr > td` 都把 padding 钉成 `10px 12px !important`，而 AntD `size="small"` 的紧凑档只有 `8px 8px`——`!important` 让它永远赢不了，`TableDensitySwitch` 的「紧凑/默认」实际只剩字号差（12 vs 13px），行高几乎不变，密度开关等于半失效。
+   - 修法：保留默认档现有 10/12 基线不变，只给 `.ant-table-small` 的 th/td 补回 `8px 8px !important`。默认档外观不漂移，紧凑档真正变密；全站 71 个 `a-table` 的 `:size="tableSize()"` 接线已核对无漏。
+2. **WorkBuddy 成长任务补领：全部账号失败时逐账号明细被抹成一句「补领失败」（轮次 16 反馈回归）**
+   - `web/src/components/workbuddy/WorkBuddyAccounts.vue`：后端 `/workbuddy/tasks/sweep` 的 `ok` 是聚合值（`results.some(r => r.ok)`）；当所有账号都失败时顶层 `ok=false` 但没有 `data.error`，每个失败原因都在 `results[]` 里。轮次 16 把任何 `ok===false` 都当整体失败并提前 return，恰好把最需要展示的逐条原因丢掉。
+   - 修法：只有 `ok===false && data.error`（没有可跑账号/整批被拒）才按整体失败处理；`results` 存在时照常汇总，且全部账号失败时用 error 色/`message.error`，不再用 warning 淡化。同文件「未验证」展示原把空数组当 truthy、每条成功记录都追加空的「，未验证」，改按长度渲染；对应 `web/src/api/workbuddy.ts` 的 `unverified` 类型由 `number` 校正为后端实际的 `string[]`。
+3. **UsageView 仍保留第二份 CSV 实现（轮次 13 共享设施未彻底收敛）**
+   - `web/src/views/UsageView.vue`：本地 `csvCellOf` + 手写 Blob/BOM/下载与 `utils/exportCsv` 重复；已改为 `exportRowsCsv`。导出的表头/行仍取原始值（不做富渲染），与表列的 `string|number` 类型逐列核对一致；`exportMonthly` 仍走服务端 Blob（服务端自带 BOM，不是客户端 CSV），保留。
+4. **PointsView 残留本地日期格式化（轮次 13 `fmtDate` 未彻底迁移）**
+   - `web/src/views/PointsView.vue`：`dateText` 仍是 `new Date(ts).toLocaleDateString('zh-CN')` 的本地拷贝；改为共享 `fmtDate`（空值/非法值统一显示 `—`，与轮次 13 的口径一致）。
+
+**交叉复核明确无冲突的部分**：
+- **表格密度 × 窄屏**：18 个数据页均挂了 `TableDensitySwitch`，71 个 `a-table` 均走 `tableSize()`；轮次 15 的 44px 触控基线覆盖 `.page-head .actions` 内的密度选择器，无尺寸打架；本轮只修掉 padding 压平。
+- **浅色主题 × 新图标/提示**：轮次 17 新增的 `CheckCircleOutlined` / `ClockCircleOutlined` / `FolderOutlined` / `FileTextOutlined` / `GlobalOutlined` / `TagsOutlined` / `MonitorOutlined` 全部本地 import 无缺失；新增状态色 `text-green-700` / `text-amber-600` / `text-emerald-600` / `text-red-500` / `text-red-600` 在 `html.dark` 均有映射；全站已无 `text-slate-300`，两处 `border-slate-700` 均为 `border-slate-200 dark:border-slate-700` 配对。
+- **引导文案 × 空态容器**：`EmptyState` 的 error > loading > narrow > 空数据优先级正确；轮次 16 新增的长引导文案均放在 description/error 位，不与 `a-empty` 自带「暂无数据」叠加；「还没有账号」类提示只出现在非账号管理页。
+- **CSV × 列类型**：`ReqLogsView` / `PointsView` / `KeysView` / `UsageView` 的 `rowOf` 均取原始类型（数字/字符串/null 兜底空串），无对象/富 DOM 值混入；`exportRowsCsv` 泛型保留行类型，公式注入防护与 BOM 单一来源。
+
+**续轮 13~18 每轮成果与涉及文件数**：
+- 续轮 13（表格与数据展示体验）：表格行密度、CSV 导出、数值列排序、长文本截断、分页统计与 `fmtDate` 落地；约 **31 个文件**（24 个表格接线 + 3 个新增共享设施 + 4 个格式化/类型迁移）。
+- 续轮 14（浅色主题完整走查）：修复 solid radio 选中文字同色、深色专属边框、`text-slate-300` 占位符、`ChannelBalanceCard` 焦点环；**8 个文件**。
+- 续轮 15（移动端真实交互走查）：移动端导航浮层、44px 触控命中区、软键盘弹窗、窄屏行内控件与长表横滚；**13 个文件**。
+- 续轮 16（引导与提示体验）：首次使用引导、操作后持久反馈、错误行动提示 `withActionHint`、危险操作确认与表单约束；**22 个文件**。
+- 续轮 17（图标与视觉一致性）：补齐缺失图标、emoji/文本符号换 AntD 图标、同图标语义拆分与状态色统一；**9 个文件**。
+- 续轮 18（最终回归与总结）：四条交叉线复核；修复密度切换 padding、WorkBuddy 补领明细与 `unverified` 类型、CSV/日期共享设施残留；**5 个 web/src 文件**（另更新本状态文档）。
+
+**验证**：`cd web && npm run build`（`vue-tsc --noEmit && vite build`）最终通过，无类型错误；仅既存的大 chunk 体积告警（antd 989.03 kB / echarts 572.62 kB 等，与本轮无关）。`git diff --check` 退出码 0（无空白错误）。`web/package.json` 无 test 脚本；补跑唯一读 `web/dist` 的离线套件 `node --test test/unit/admin-security-headers.test.js`，11/11 通过（含 dist/index.html 的 CSP 内联脚本 hash 与「前端无 v-html」断言）。按要求未启动/重启任何后端服务、未提交代码，轮次 14~17 的未提交改动全部保留，未回退、未覆盖。
+
+**未修问题清单**：无。所有本轮发现的真实回归均已修复；`UsageView` 的月度账单导出仍走服务端 Blob 属既定口径（服务端自带 BOM，不适用客户端 `exportRowsCsv`），不是遗留缺陷。
+
+### 轮次 17 — 图标与视觉一致性（2026-12-03）
+
+**走查方法**：纯静态审计（playwriter MCP 连接超时不可用，按要求不启动/重启任何后端服务，只做源码审计 + `npm run build` 验证）。先读轮次 8/11/12/13/14/15/16 摘要、`components/antd.ts`、`style.css` 的 `--lab-*` 状态色与 `StatusTag.vue`，再全量 grep `@ant-design/icons-vue`、`<XxxOutlined/Filled>`、`<template #icon>`、emoji/符号字符、inline SVG 与 `aria-label`/`title`，只查图标/符号/状态标记的视觉一致性问题，不重复样式 token 迁移。
+
+**发现并修复（9 个文件，按五类）**：
+
+1. **运行时空白图标（1 处，高危）**
+   - `views/ChatLabView.vue`：消息元信息里的消耗 chip 用了 `<ThunderboltOutlined />`，但 `@ant-design/icons-vue` 的 import 清单没有它——Vue 把未知组件静默渲染成空标签，每条回答的「积分」前都没有闪电图标（不报错、不提示）。补上 import。**全项目图标是各 SFC 本地 import，不走 `antd.ts` 全局注册表**；逐个核对全部图标标签与 import 清单后，这是唯一漏项。
+
+2. **emoji/文本符号与 AntD 图标混用（2 个文件）**
+   - `components/SessionBrowser.vue`：工作目录列表用 📁 / 📄 emoji 当文件类型图标，跨平台（Windows 彩色 emoji / Linux 字体缺失）字形不一致且不跟随深浅主题颜色；改为 `FolderOutlined` / `FileTextOutlined`（`mr-1` 统一间距），「← 上级目录」的文本箭头改为 `ArrowLeftOutlined`。
+   - `views/WebAccountsView.vue`：任务清单用 `✓` / `○` 文本符号表示完成/未完成；改为 `CheckCircleOutlined` / `ClockCircleOutlined`（绿色/灰色继承既有状态色）。「代理✓」这种半符号按钮改为「代理（已配置）」并补 title，未配置时也有明确可点文案。
+
+3. **同图标表达不同含义（1 个文件）**
+   - `components/workbuddy/WorkBuddyAccounts.vue`：同一张账号卡上「改名」「配置代理」「配置分组」三个按钮都用 `EditOutlined` 铅笔图标，只能靠旁边小字区分。改为「改名=EditOutlined / 配置代理=GlobalOutlined / 配置分组=TagsOutlined」，aria-label 与 title 保持原样。
+
+4. **图标与文字语义冲突（1 个文件）**
+   - `layouts/MainLayout.vue`：侧栏「运维」页（运行日志 + 告警与指标）用 `CodeOutlined`（`</>`），会被读成「代码」而非运维监控；改为 `MonitorOutlined`。
+
+5. **同一状态不同颜色语义（5 个文件）**
+   - `views/DashboardView.vue`：三个通道状态卡里的 `refreshExpired`「已过期」标签原为橙色——与紧邻的「临期」同色，且与 `TokenExpiryTag` / `ModelsView` 登录态表的「已过期=红」相反；统一改红（橙色只留「临期」）。
+   - `views/QoderRuntimeView.vue`：自动签到结果表把「已领取」标 cyan、「今日已签」标 default，与账号卡/批量签到结果的「成功=绿」不一致；统一改绿。
+   - `views/WebAccountsView.vue`：`checkinColor` 把「未签到」落成 default 灰，而 Qoder/TRAE/WorkBuddy 账号卡与积分明细的「未签到」都是橙色（待办提醒）；改橙。
+   - `components/qoder/QoderAccounts.vue`、`components/traework/TraeworkAccounts.vue`、`components/workbuddy/WorkBuddyAccounts.vue`：签到状态查询失败时标签落 `default` 灰（Qoder 文案还是「状态未查询」），与页面里橙色的「查询失败」警告横幅语义不一致；统一为橙色「查询失败」标签（灰色只留给真正未知/不适用）。
+
+6. **状态标签的 null 语义（1 处，归入图标/状态标记一致性）**
+   - `components/SessionBrowser.vue`：MCP connector 的 `enabled` 类型是 `boolean | null`，手写 `record.enabled ? 'green' : 'default'` 把上游没给的 null 说成「停用」；改用共享 `StatusTag`（null 如实显示「—」），同时消掉一份手写启停标签。
+
+**复核明确未改**：AntD 内置图标（`a-alert show-icon`、`a-steps`、Select 箭头等）由组件自身提供，不纳入本地图标清单；`ModelsView` 的「已过期」自学习条目用灰色正文（是数据单元格里的陈旧注记，不是操作状态 badge，保留弱化）；`AgentSetupView` 的 `+/−` diff 前缀是刻意的主判据（颜色辅助，色觉差异可用）；登录链接「点此打开登录页 →」等文案箭头属于正文排版，不改；`AccountTransferCard` 导入结果里的橙色「N 个凭证已过期」是成功导入内的部分警告，不是状态列；通道标签颜色（Qoder orange / WorkBuddy geekblue 等）是实体标识不是状态语义，本轮不改。
+
+**验证**：`cd web && npm run build`（`vue-tsc --noEmit && vite build`）改动过程中多次执行、最终通过，无类型错误；仅既存的大 chunk 体积告警。按要求未启动/重启任何服务、未提交代码；轮次 14、15、16 的未提交改动全部保留，未回退、未覆盖。
+
+### 轮次 16 — 引导与提示体验（2026-12-03）
+
+**走查方法**：纯静态审计（playwriter MCP 本会话连接超时不可用，按要求不启动/重启任何后端服务，只做源码审计 + `npm run build` 验证）。先读 `ErrorBanner` / `EmptyState` / `utils/errText.ts` / `utils/quietToast.ts` 与轮次 3、6、8、10、13、14、15 摘要，避开已完成的空态容器、状态色与响应式设施；本轮只查「第一次进来不知道下一步、操作后不知道为什么、失败后不知道怎么恢复」的引导与提示文案/位置问题。
+
+**发现并修复（22 个文件，按五类）**：
+
+1. **首次使用引导（8 处）**
+   - `views/LoginView.vue`：登录页只提示「初始密码见启动日志」，日志丢失后没有出口。页脚补「首次使用」说明与唯一本地自救命令 `node src/admin/server.js --reset-admin --password=新密码`（会强制该账户重新登录）。
+   - `views/KeysView.vue`：网关离线提示补启动命令 `npm start` / `start.bat`；无 Key 空态补「新建 Key → 用配置示例接入客户端 → cc-switch 用配置到 cc-switch」的顺序。
+   - `views/ModelsView.vue`：TRAE / Qoder / WorkBuddy 额度空态补「到账号管理添加」；千问模型空态补「先确认账号管理里有可用千问账号再刷新」；搭子积分/路由组空态补数据缺口与 `data/route-groups.json` 的下一步；千问余额空态补账号管理指引。
+   - `views/PointsView.vue`、`views/UsageView.vue`、`views/DashboardView.vue`、`components/CheckinDetailCard.vue`：所有「还没有 X 账号」空态补「到『账号管理』添加」；Dashboard 上游状态在网关未启动时补启动命令与刷新提示。
+   - `views/AgentSetupView.vue`：Key 下拉为空时明确「可能是还没有 Key 或旧 Key 明文未存」，并给出先到 API Key 页新建或手填 token 的下一步（带 `keysLoaded`，加载中不误报）。
+   - `views/AccountView.vue`：千问登录态页说明补「到账号管理走设备授权」；修正 refresh token 过期时仍提示「重开千问办公客户端」的过时文案（改为账号管理删除后重新登录，无需开客户端）。
+
+2. **操作后反馈（7 处）**
+   - `components/workbuddy/WorkBuddyAccounts.vue`：成长任务补领原来无论结果如何都 `message.success`，失败行也被绿色成功遮住。改为按失败/未完成数用 warning，并把逐账号「领 N / 未验证 / 跳过企业号 / 失败原因」持久展示在页面（不进 toast 即消失）；补领确认框带当前分组下可用账号数。签到单号误把 `{ok,results}` 信封当一条结果（会显示「undefined：失败」）修正；批量签到补 `ok:false` 与空结果守卫。
+   - `components/CheckinDetailCard.vue`：签到补签原来只有逐账号明细、没有结论。补「检查完成：待补 X（已签 Y、停用 Z）」与「补签完成：尝试 X · 到账 Y · 今日已签 Z · 失败 W」；修正后端 `summary.ok` 已包含 `already` 导致重复计数。
+   - `components/qoder/QoderAccounts.vue`：批量签到新增逐账号持久明细（到账/已签/响应成功但到账 0/同人已领/拦截/失败），不再只报第一行；`ok:false` 与空结果不再被当成成功。
+   - `components/traework/TraeworkAccounts.vue`：批量运维新增持久结果条，列出全部失败账号与原因（原来 toast 只列前 2 个）；签到结果补 `ok:false`/空列表守卫，避免「全部完成」假成功。
+   - `views/WebAccountsView.vue`：单账号签到/抽奖/刷新补 catch 与错误 toast（原来网络失败只剩按钮转圈）；一键抽奖失败账号逐条写进结果条；批量签到 0 个账号时不再播报「全部签到成功（0 个账号）」。
+   - `views/StorageView.vue`：清理的部分失败原本只有一条成功 toast + 多条瞬时错误，补页面常驻「删除 N / 释放 X / 失败 M（逐条原因）」结论。
+   - `views/UsageView.vue`：用量聚合的三个 CSV 导出原来完全无反馈，补成功 toast（含行数）与空维度 warning；月度账单 toast 补当前月份。
+
+3. **错误提示可行动性（共享设施 + 5 个页面）**
+   - `utils/errText.ts`：新增 `withActionHint()`，只把语义明确的高频失败翻译成下一步：没有可用账号 → 去「账号管理」添加/启用；refresh/access token 过期 → 重新登录；额度/积分不足 → 去「积分明细」核对并签到；限流/排队 → 稍后重试或看「通道风控」。已自带指引的文案不重复追加；`errText` 的 502/503 从「服务内部错误」改成「服务暂不可用——确认网关进程在运行后重试」。
+   - `views/ModelsView.vue`：模型表/额度/计费自检/输出上限探测的错误统一过 `withActionHint`；`views/ChatLabView.vue`：流式与非流式错误都走 `errText + withActionHint`（非流式不再只显示 `Request failed with status code 503`）；`views/MediaView.vue`：生图/TTS/视频/搜索的接口错误统一加下一步；`views/PointsView.vue`、`views/UsageView.vue` 的额度空态同步接入。
+   - `components/traework|workbuddy|qoder|qwenwork/*Accounts.vue`：通道不可用/读取失败横幅补「先看账号卡：启用/删除后重新登录/refresh token 过期处理」的可行动说明。
+   - 三通道登录弹窗（Traework / Qwenwork / Qoder）：生成登录链接失败时 `loginError` 原来只在最后一步渲染，用户停在第一步点按钮没有任何反馈；第一步补错误框（TRAE 另补回环降级原因在第二步可见）。
+   - `components/qwenwork/QwenworkAccounts.vue`：`count=0` 时原代码把正常空列表写成 `err='没有千问账号'`，页面同时显示「读取千问办公账号失败」横幅与空态，首次进入会被误读为故障；改为只有后端明确 `error` 才算失败。
+
+4. **危险操作确认（5 处）**
+   - `components/TrashDrawer.vue`：清空回收站确认补「共 N 条连同凭据立即销毁」。
+   - `components/AccountTransferCard.vue`：导入确认的「记录数」原按顶层键数算（标准信封会显示 4 条），改为按 `channels[].accounts` 实际条数；通道列也改为文件内实际通道（导出全部通道时不再写当前通道）；文件选择提示补「本工具导出的账号 JSON」。
+   - `views/WebAccountsView.vue`：一键抽奖确认补「N 个有次数账号（共 M 个）」与无可抽时禁用。
+   - `components/workbuddy/WorkBuddyAccounts.vue`：成长任务补领确认补当前分组可用账号数。
+   - `views/UsersView.vue`：恢复配置备份确认补备份内配置文件数量与文件名清单；`views/BackupView.vue` 冲突策略改动后立即作废旧预览并提示重新预览（原来会按旧策略计数去执行新策略导入）。
+
+5. **表单约束提示（2 处）**
+   - `views/MediaView.vue`：生图数量补「张（1–4）」、图搜结果数补「个（1–10）」。
+   - `components/workbuddy/WorkBuddyAccounts.vue`：手动 token 导入补「accessToken/refreshToken 必填，uid/昵称可选」的输入前说明。
+
+**复核明确未改**：`ErrorBanner` / `EmptyState` / `quietToast` 的既有四态语义和状态色不改；`LoginView` 移动端 `100dvh` 与 `CheckinDetailCard` 浅色边框属于轮次 14/15 工作区改动，原样保留；所有空态容器与已有成功 toast 均不重写；未改后端、接口、构建配置、`package.json`。
+
+**验证**：`cd web && npm run build`（`vue-tsc --noEmit && vite build`）在改动过程中多次执行，最终通过，无类型错误；仅既存的大 chunk 体积告警。按要求未启动/重启任何服务、未浏览器实测（playwriter 连接超时），只做静态审计 + 构建验证；轮次 14、15 的未提交改动全部保留，未回退、未提交。
+
+### 轮次 15 — 移动端真实交互走查（2026-12-03）
+
+**走查方法**：纯静态审计（playwriter MCP 本会话连接超时不可用，按要求不启动/重启任何后端服务，只做源码审计 + `npm run build` 验证）。先读轮次 1/7/8/12/13/14 的响应式与交互改动面避免重复，再通读 `MainLayout.vue`、`style.css` 的 ≤1366/≤1024/≤768 断点块、`PageHeader.vue`、`TableDensitySwitch.vue` 与全部 `a-modal`/`a-drawer`、长表、工具条。重点只查「窄屏下操作能不能完成」，不改桌面断点与既有 token 体系。
+
+**发现并修复（13 个文件）**：
+
+1. **手机端导航完全不可达（高危）** — `MainLayout.vue` 的侧栏在 ≤768px 被 `left:-216px` 整个移出视口，且顶栏没有任何菜单入口：手机用户只能停留在落地页，账户管理/模型/积分等所有其它页面都进不去。新增顶栏「菜单」按钮（≤768px 显示，44×44）+ 半透明遮罩，复用同一份侧栏作为浮层拉回；打开时强制展开（避免 `breakpoint="md"` 把侧栏压成 80px 图标条）、清掉 `position:fixed` 下的负 margin、隐藏无意义的折叠触发器；关闭态 `visibility:hidden` 防 Tab 进入屏幕外菜单；支持遮罩/Esc/路由变化关闭、背景滚动锁定、焦点移入与归还。同步把侧栏菜单项高度在手机档补到 44px、右上用户标签限宽省略。
+2. **触屏命中区不足（中危）** — 轮次 13 新增的 `TableDensitySwitch`（AntD small Select 仅 24px 高）与各页「导出 CSV / 导出明细」等 small 按钮，在手机上很难点中。`style.css` 新增 `(max-width:768px), (pointer:coarse)` 基线：页头操作区、卡片头/extra、卡片工具条、弹窗底部/确认框/气泡确认、顶栏的按钮与下拉统一 44px；下拉选项与菜单项 40px；开关用透明伪元素把命中区扩到 44×44（不改变视觉）；弹窗/抽屉关闭键 44px。
+3. **长弹窗 + 软键盘够不到「确定」（中危）** — `style.css` 给手机弹窗加 `max-height: calc(100dvh - 32px)` 的纵向 flex：header/footer 固定、body 独立滚动，弹窗底部按钮换行不溢出；`LoginView.vue` 改为 `100dvh` + 可纵向滚动（原 `overflow:hidden` 会把键盘弹起后的登录按钮裁掉）、手机收窄卡片内边距、装饰辉光改 fixed 不参与滚动高度；`ChatLabView.vue` 对话区高度从 `100vh` 升级为 `100dvh`，输入区与发送键不再被软键盘顶出屏幕；输入区的通道/模型/模式三个 small 下拉在触屏下补到 44px。
+4. **窄屏行内控件溢出（中危）** — `MediaView.vue` 图搜行（输入框+数字+搜索键）补 `flex-wrap` 与输入 `min-w-0 flex-1`；`QoderRuntimeView.vue` 两处「保存签到配置 / 保存配置」操作行补 `flex-wrap`；`ModelsView.vue` 路由组名称+长状态标签行补 `flex-wrap`；`StorageView.vue` 页头与「条目明细」工具条改用 `a-space wrap` / `flex-wrap`；`TraeworkAccounts.vue` 登录三步弹窗的「关闭 / 取消这次登录 / 手动粘贴」三键行补 `flex-wrap`（390px 下原本溢出弹窗）。
+5. **长表在窄屏没有横向滚动（中危）** — 给缺少 `:scroll` 的多列表补最小宽度：`PointsView.vue` 12 张表（TRAE 按账号额度 8 列 900px、TRAE 逐笔 760、千问逐笔 640、Qoder 账号/用量/逐笔、WorkBuddy、配额账号、来源、逐笔发放、操作流水等）；`ModelsView.vue` 4 张表（千问模型、WorkBuddy 模型、别名映射、max_tokens 自学习）；`QoderRuntimeView.vue` 3 张表（自动签到结果、凭证健康、模型锁池）；`OpsAlertsView.vue` 活跃告警表；`SessionBrowser.vue` 会话表；`TrashDrawer.vue` 回收站表。`style.css` 另补手机分页条 `flex-wrap` 与卡片头 `flex-wrap`（长 extra 文案不再挤掉标题）。**粘性表头复核**：全站均沿用现有 `≤1366px` 全局关闭规则，无本地覆盖，不改。
+
+**复核明确未改**：全部 `a-modal`/`a-drawer` 宽度均已为 `min(Npx, calc(100vw - 32px))`（ReqLogs 详情抽屉按视口 100%），无新增固定宽；顶部通道切换器 ≤768px 的横向滚动是既有正确实现（本轮只补按钮高度）；`PageNav` 在 ≤1100px 已隐藏 chip 仅留返回顶部，无遮挡；4~5 列的短表保留自适应布局，不为了统一强行加横向滚动。
+
+**验证**：`cd web && npm run build`（`vue-tsc --noEmit && vite build`）改动过程中多次执行、最终通过，无类型错误；仅既有的大 chunk 体积告警。**未做真机/浏览器断言**：playwriter MCP 连接超时（`CONNECT_TIMEOUT`）不可用，按要求不启动/重启服务，只完成静态审计与构建验证；轮次 14 的未提交改动全部保留，未回退、未提交。
+
+### 轮次 14 — 浅色主题完整走查（2026-12-03，续轮第二轮）
+
+**走查方法**：本轮只查浅色主题（`themeMode='light'` / `html` 无 `.dark`）独有问题，不复用前 13 轮的响应式/空态/表格设施；先做全量静态扫描，再对可静态判定的改动跑构建；浏览器用 `vite preview`（静态前端）+ 路由 mock 抽查，不启动/重启后端。
+
+- **`--lab-*` 变量对照**：`grep var(--lab-` 得到 83 个实际引用，与 `style.css` `:root` 的 83 个声明逐一比对——无未声明、无拼写差异；`html.dark` 覆盖的 42 个变量在 `:root` 全部有浅色基线，不存在「只在深色定义、浅色无值」的变量。
+- **白/黑硬编码**：扫描 `web/src` 全部 `.vue`/`.ts`/`.css` 的 `#fff`/`#000`/`rgba(255,…)`/`rgba(0,…)` 与 `white`/`black` 关键字——除主题 token 本身（`App.vue` 浅色 seed、`chartTheme` 浅色面、`LoginView` 的 mask `#000`、`logo.svg` 白描边）外，无页面级白底/黑底专用硬编码。
+- **`dark:` 配对**：全站仅 4 处 `dark:` 工具类（`McpAccessCard`/`SessionBrowser` 的 pre、`ModelInfoTable`/`ServerLogsView` 的跟随态），均有浅色兜底类，`darkMode:'class'` 与 `html.dark` 一致。
+- **AntD 浅色 token**：`LIGHT_THEME` 与 `DARK_THEME` 的 `components` 键集合一致（Table/Menu/Tabs/Dropdown）；`colorPrimary` 浅色 `#0891b2`，Select/Modal/Message/Tooltip 等浮层由 token + `style.css` 统一承接，未发现「只覆盖深色、浅色回默认蓝/反色」的浮层。
+- **图表**：`chartTheme.ts` 浅色色板对白底对比为 SERIES `#0284c7/#d97706/#059669/#db2777` = 4.1/3.19/3.77/4.6:1（满足图形 3:1），INK.primary 14.6:1、secondary 5.4:1、muted 2.89:1；四个图表页均有 `lab:theme` 监听并重绘全部实例（Dashboard 10、Usage 2、Points 1、BalanceTrend 1），无漏网。
+- **`index.html`**：`theme-color` 默认 `#f2f4f8` 与浅色 `--lab-bg` 一致，内联脚本按 localStorage/系统偏好改写深色 `#0b111c`；`color-scheme` 的根内联值与 `theme.ts`、`style.css` 三处一致，浅色下正确。
+
+**发现并修复（4 项，8 个文件）**：
+
+1. **solid radio 选中态文字与底色同色（不可见）** — `style.css` 全局 `.ant-radio-button-wrapper-checked:not(...) { color: var(--lab-primary) !important }` 原本只考虑 outline 选中态（白底 + 青字）；`CcSwitchDialog` 的通道/应用两组 `button-style="solid"` 切换器选中态底色本身就是 `--lab-primary`，被这条 `!important` 压成同色（浅色 `#0891b2` on `#0891b2`、深色 `#22d3ee` on `#22d3ee`，均为 1:1），选中标签完全看不见。拆成两条规则：outline 组保持 `--lab-primary`；solid 组改用 `--lab-on-primary-dark`（浅色 `#06232c` on `#0891b2` ≈4.44:1，深色 `#04222b` on `#22d3ee` ≈9.16:1）。`PointsView` 账号按钮原有同值 scoped 覆盖不受影响。
+2. **深色专用边框在浅色下变成近黑线** — `CheckinDetailCard` 的 TRAE 今日补签块 `border-slate-700/60`、`ModelsView` 千问能力覆盖区 `border-t border-slate-700`：深色下是合理的浅灰分隔线，浅色白卡上则是 `#334155` 近黑描边，与全站 `--lab-border` 体系不一致。改为 `border-slate-200 dark:border-slate-700(/60)`（浅色 `#e2e8f0` ≈ `--lab-border`，深色保持原值）。
+3. **`text-slate-300` 占位符/分隔符在浅色下近乎不可见** — 7 处（`ReconcileCard` 1、`SessionBrowser` 3、`QoderRuntimeView` 1、`PointsView` 1、`ModelsView` 1）渲染「—」「/」「#」：slate-300 `#cbd5e1` 在白底对比仅 1.48:1（约等于消失）。按既有约定（占位与装饰用 slate-400）统一升到 `text-slate-400`（`#94a3b8`，2.56:1；深色 remap `#93a6bf` 仍清晰）。
+4. **`ChannelBalanceCard` 行焦点环在浅色下不可见** — `outline: 1px solid rgba(--lab-primary-bright-rgb, .5)` 的亮青 `#22d3ee` 在白底合成后对比约 1.3:1，键盘焦点几乎看不到。改为全站统一的 `2px solid var(--lab-primary)` + `outline-offset: 1px`（浅色 `#0891b2` 3.68:1，深色亮青 9.16:1）。
+
+**复核明确未改**：`--lab-*` 变量无缺失；`App.vue` / `chartTheme.ts` / `LoginView` 的固定色均为 token 或遮罩/画布专用；4 处 `dark:` 均有浅色兜底；AntD 浮层 token 浅深两套键一致；四张图表的 `lab:theme` 重绘覆盖完整；`index.html` 的 `theme-color`/`color-scheme` 正确。`text-slate-400` 全站大量用于辅助文字属于既有浅色基线，不按 WCAG 逐条升级（避免为了统一而改语义等价写法）。
+
+**验证**：`cd web && npm run build`（`vue-tsc --noEmit && vite build`）改动前后各跑一次、最终通过，无类型错误；仅既存的大 chunk 体积告警。浏览器用 `vite preview` 托管构建产物（静态前端，**未启动/重启后端**）+ Windows Edge：① `tools/ui-shot.js` 强制 `localStorage['dumate.admin.theme']='light'` 实测登录页（1600×1000），白底深字/输入框/主按钮/卡片描边正常；② 临时 Playwright 脚本路由拦截 `/api/admin/**`（空数据 mock）抽查 Models / Points / ChatLab 三页，浅色渲染无白底白字、无失效浮层；Keys 页点开「配置到 cc-switch」弹窗，用 `getComputedStyle` 断言 solid 选中 radio 为 `color rgb(6,35,44)` / `background rgb(8,145,178)`（#06232c on #0891b2，修复前同色不可见），页面无 pageerror。Dashboard 的 mock 数据形状不完整未作视觉结论（属 mock 限制，非主题）；真实数据页与后端按指令未启动、不做真机。按要求未提交，改动留在工作区。
 
 ### 轮次 13 — 表格与数据展示体验（2026-12-03，续轮第一轮）
 

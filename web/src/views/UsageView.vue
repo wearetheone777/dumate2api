@@ -440,7 +440,7 @@
          千问的积分在 qwenwork.cn 的付费池里（每日免费额度上游已停发） -->
     <a-card v-if="isQw" title="千问办公积分" :bordered="false">
       <a-spin v-if="loading && !qw" size="small" />
-      <a-empty v-else-if="!qw || !qw.ok" :description="qw?.error || '取不到千问积分'" />
+      <a-empty v-else-if="!qw || !qw.ok" :description="withActionHint(qw?.error) || '取不到千问积分——先确认「账号管理」里有可用的千问办公账号'" />
       <template v-else>
         <a-row :gutter="[16, 16]">
           <a-col v-for="w in qw.wallets" :key="w.id" :xs="24" :sm="8" :span="6">
@@ -497,7 +497,7 @@
       <a-spin v-if="loading && !twLoaded" size="small" />
       <!-- 三态：读取中 / 读取失败（twLoaded 还是 false） / 真没账号——
            网络故障被读成「没有账号」正是 TRAE 段踩过的坑 -->
-      <a-empty v-else-if="!twRows.length" :description="twLoaded ? '还没有 TRAE Work 账号' : `读取 TRAE 额度失败：${twCreditErr || '未知原因'}，可点右上角「刷新」重试`" />
+      <a-empty v-else-if="!twRows.length" :description="twLoaded ? '还没有 TRAE Work 账号——到「账号管理」添加后这里会显示额度' : `读取 TRAE 额度失败：${withActionHint(twCreditErr) || '未知原因'}，可点右上角「刷新」重试`" />
       <template v-else>
         <a-table
           :size="tableSize()"
@@ -547,7 +547,7 @@
       <a-spin v-if="loading && !wbLoaded" size="small" />
       <a-empty
         v-else-if="!wbRows.length"
-        :description="wbLoaded ? `还没有${isIntlRegion() ? '国际' : '国内'}版账号` : `读取 WorkBuddy 额度失败：${wbCreditErr || '未知原因'}，可点右上角「刷新」重试`"
+        :description="wbLoaded ? `还没有${isIntlRegion() ? '国际' : '国内'}版账号——到「账号管理」添加后这里会显示额度` : `读取 WorkBuddy 额度失败：${withActionHint(wbCreditErr) || '未知原因'}，可点右上角「刷新」重试`"
       />
       <template v-else>
         <a-table
@@ -652,7 +652,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatCard from '@/components/StatCard.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
-import { errText } from '@/utils/errText'
+import { errText, withActionHint } from '@/utils/errText'
 import client from '@/api/client'
 import { smartPrecision } from '@/utils/statPrecision'
 import { channelStore, CHANNELS, isTraework, isQwenwork, isWorkBuddy, channelParam } from '@/stores/channel'
@@ -680,6 +680,7 @@ import { quietError, clearQuietError } from '@/utils/quietToast'
 import { useAutoRefresh } from '@/stores/ui'
 import { fmtMs, compact, fmtQw, fmtInt, fmtTime, fmtTimeShort, fmtClock } from '@/utils/format'
 import { throttle } from '@/utils/debounce'
+import { exportRowsCsv } from '@/utils/exportCsv'
 
 const data = ref<UsageOverview | null>(null)
 const loading = ref(false)
@@ -715,7 +716,7 @@ async function exportMonthly() {
     a.download = `dumate2api-billing-${billMonth.value || 'all'}.csv`
     a.click()
     URL.revokeObjectURL(url)
-    message.success('账单已导出（UTF-8 BOM）')
+    message.success(`账单已导出：${billMonth.value || '全部月份'}（UTF-8 BOM）`)
   } catch (e: any) {
     message.error(e?.response?.data?.error || '导出失败')
   } finally {
@@ -724,17 +725,12 @@ async function exportMonthly() {
 }
 
 // ---- 用量聚合表 CSV（批次二十，客户端生成）----
-// 公式注入防护与月度账单（monthly-billing.js csvCell）同款：前导单引号把
-// 公式变文本；含逗号/引号/换行的单元格加引号转义
-function csvCellOf(v: unknown): string {
-  let s = String(v == null ? '' : v)
-  if (/^\s*[=+\-@]/.test(s)) s = `'${s}`
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
-}
-
+// 公式注入防护 / BOM / 下载逻辑统一走 utils/exportCsv（轮次 13 建的共享设施，
+// 本页是最后一份本地实现——两套拷贝迟早漂移）
 function exportCsvMenu({ key }: { key: string | number }) {
   const d = data.value as any
   if (!d) { message.warning('还没有数据，先刷新一次'); return }
+  const label = key === 'daily' ? '按天聚合' : key === 'model' ? '按模型' : '按密钥'
   let head: string[]
   let rows: (string | number)[][]
   if (key === 'daily') {
@@ -747,14 +743,15 @@ function exportCsvMenu({ key }: { key: string | number }) {
     head = ['密钥', '请求数', '输入 Token', '输出 Token', '总 Token', '失败数', '平均耗时ms']
     rows = (d.by_key || []).map((r: any) => [r.name, r.requests, r.input_tokens, r.output_tokens, r.total_tokens, r.failed, r.avg_ms])
   }
-  const csv = '\uFEFF' + [head.join(','), ...rows.map((r) => r.map(csvCellOf).join(','))].join('\r\n')
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `dumate2api-usage-${key}-${d.days ?? days.value}d.csv`
-  a.click()
-  URL.revokeObjectURL(url)
+  // 空表只导出一行表头会被读成「导出坏了」；如实说这一维度没有行
+  if (!rows.length) { message.warning(`「${label}」当前窗口没有可导出的行`); return }
+  exportRowsCsv(
+    `dumate2api-usage-${key}-${d.days ?? days.value}d.csv`,
+    head,
+    rows,
+    (r) => r,
+  )
+  message.success(`已导出「${label}」${rows.length} 行（UTF-8 BOM）`)
 }
 
 // 全价请求洞察（/usage/agg 的 full_price 段）：与 overview 同窗口（days 天）。

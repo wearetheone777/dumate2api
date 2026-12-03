@@ -29,7 +29,8 @@
       </template>
     </a-alert>
 
-    <a-alert v-if="err" type="warning" show-icon class="mt-4" :message="err" />
+    <a-alert v-if="err" type="warning" show-icon class="mt-4" :message="err"
+      description="可点右上「刷新」重试；若提示凭证失效/token 过期，删除该账号后重新走 device flow 登录。" />
     <a-alert v-if="proQueryErr" type="warning" show-icon class="mt-4" :message="proQueryErr" />
 
     <a-card :bordered="false">
@@ -243,6 +244,16 @@
       </a-row>
     </a-card>
 
+    <!-- 批量签到结果：toast 只报汇总，逐账号的「到账/已签/未成功/失败」要能回看 -->
+    <a-alert v-if="checkinDetail.length" :type="checkinMsgType" show-icon class="mt-4"
+      :message="`批量签到：${checkinMsg}`">
+      <template #description>
+        <ul class="pl-4 mb-0 text-xs">
+          <li v-for="(l, i) in checkinDetail" :key="i">{{ l }}</li>
+        </ul>
+      </template>
+    </a-alert>
+
     <!-- ============ 添加账号（device flow）============ -->
     <a-modal v-model:open="loginOpen" title="添加 Qoder 账号" :footer="null" width="min(640px, calc(100vw - 32px))">
       <a-steps :current="loginStep" size="small" class="mb-4">
@@ -261,6 +272,9 @@
             两套账号不通用。
           </template>
         </a-alert>
+        <!-- 生成链接失败原本只写 loginError、但错误框只在第三步渲染，
+             用户停在第一步只看到按钮转完圈没有任何反馈 -->
+        <a-alert v-if="loginError" type="error" show-icon class="mb-3" :message="loginError" />
         <a-button type="primary" block :loading="urlLoading" @click="genLoginUrl">
           生成登录链接
         </a-button>
@@ -331,6 +345,10 @@ const err = ref('')
 const loading = ref(false)
 const checkinLoading = ref(false)
 const checkinBusy = reactive<Record<number, boolean>>({})
+// 批量签到逐账号结果（持久展示，避免「零到账」被一句成功遮住）
+const checkinMsg = ref('')
+const checkinMsgType = ref<'success' | 'warning' | 'error'>('success')
+const checkinDetail = ref<string[]>([])
 // 账号级写操作（启停/设主/删除）的在途标记：与签到 busy 分开，
 // 免得开关转圈时签到按钮也跟着转
 const busy = reactive<Record<number, boolean>>({})
@@ -416,12 +434,17 @@ function verifyColor(v: string) {
 // 「未签到」等于用一个没查到的事实下结论。
 function checkinColor(a: QoderAccount) {
   const c = creditOf(a.id)
-  if (!c || c.checkedIn == null) return 'default'
+  if (!c) return 'default'
+  // 签到状态查询失败与额度查询失败一样是「警告」：橙色，
+  // 不要落成灰色——灰色在本站表示「没有数据/不适用」，不是失败
+  if (c.checkinError) return 'orange'
+  if (c.checkedIn == null) return 'default'
   return c.checkedIn ? 'green' : 'orange'
 }
 function checkinText(a: QoderAccount) {
   const c = creditOf(a.id)
   if (!c) return '—'
+  if (c.checkinError) return '查询失败'
   if (c.checkedIn == null) return '状态未查询'
   if (c.checkedIn) return '今日已签'
   // 有明确待领额度时说出来：「还能领 100」比「未签到」更可执行
@@ -608,6 +631,10 @@ async function checkinOne(a: QoderAccount) {
   checkinBusy[a.id] = true
   try {
     const { data } = await qoderApi.checkin(a.id)
+    if (data?.ok === false) {
+      message.error(data.error || '签到失败')
+      return
+    }
     const r = (data.results || [])[0] || {}
     const name = a.nickname || a.id
     // P0-5：领取响应成功 ≠ 积分到账；outcome 由后端按「响应 + 实测差值」判定。
@@ -664,9 +691,23 @@ async function claimPro(a: QoderAccount) {
 
 async function checkinAll() {
   checkinLoading.value = true
+  checkinMsg.value = ''
+  checkinDetail.value = []
   try {
     const { data } = await qoderApi.checkin()
+    if (data && data.ok === false) {
+      checkinMsg.value = data.error || '签到失败'
+      checkinMsgType.value = 'error'
+      message.error(checkinMsg.value)
+      return
+    }
     const results = (data.results || []) as Array<{ nickname: string; ok?: boolean; outcome?: string; gained?: number; error?: string }>
+    if (!results.length) {
+      checkinMsg.value = '没有可签到的账号'
+      checkinMsgType.value = 'warning'
+      message.info('没有可签到的账号')
+      return
+    }
     // P0-5：claimed 才算真签成；already 单列；none_available 等「响应成功但没到账」
     // 既不算成功也不混入失败——它们要明确可见，否则零到账会被读成成功。
     const succeeded = results.filter((r) => r.outcome ? r.outcome === 'claimed' : r.ok === true && (r.gained || 0) > 0)
@@ -674,15 +715,30 @@ async function checkinAll() {
     const failed = results.filter((r) => r.ok === false || (r.outcome && !['claimed', 'already'].includes(r.outcome)))
     const vacant = results.filter((r) => !r.ok && !r.outcome)
     const total = succeeded.reduce((s, r) => s + (r.gained || 0), 0)
+    // 逐账号明细：每种 outcome 说明白，零到账/同人/拦截都不能混入「成功」
+    checkinDetail.value = results.map((r) => {
+      const name = r.nickname || '账号'
+      if (r.outcome === 'claimed') return `${name}：到账 ${r.gained != null ? r.gained : '（上游未回报）'}`
+      if (r.outcome === 'already') return `${name}：今日已签`
+      if (r.outcome === 'none_available') return `${name}：响应成功但到账 0（未记为成功）`
+      if (r.outcome === 'same_person') return `${name}：额度被同一人的另一账号领取`
+      if (r.outcome === 'exhausted' || r.outcome === 'blocked') return `${name}：无可领积分或上游拦截（${r.outcome}）`
+      if (r.ok === false) return `${name}：失败 — ${r.error || '未知错误'}`
+      return `${name}：完成（上游未回报到账数量）`
+    })
+    // failed 与 vacant 会重叠（ok:false 且没有 outcome 的账号两边都命中），
+    // 直接相加会把同一个账号数两遍；按结果对象去重。
+    const bad = new Set([...failed, ...vacant]).size
+    checkinMsgType.value = bad ? (bad === results.length ? 'error' : 'warning') : 'success'
+    checkinMsg.value = `到账 ${succeeded.length} · 已签 ${already.length} · 未成功 ${bad}（共 ${results.length} 个账号）`
     // 部分失败也必须说出来：一律报 success 会把失败账号藏在成功里
-    if (failed.length || vacant.length) {
+    if (bad) {
       const first = failed[0] || vacant[0]
       message.warning(
-        `签到完成：到账 ${succeeded.length}/${results.length}（已签 ${already.length}），合计 ${total.toFixed(4)} credits；` +
-        `${first.nickname || ''} ${first.error || first.outcome || '未回报'}`,
+        `${checkinMsg.value}；${first.nickname || ''} ${first.error || first.outcome || '未回报'}`,
       )
     } else {
-      message.success(`签到完成：到账 ${succeeded.length} 个账号（已签 ${already.length}），合计 ${total.toFixed(4)} credits`)
+      message.success(`${checkinMsg.value}，合计 ${total.toFixed(4)} credits`)
     }
     await load()
   } catch (e: any) {

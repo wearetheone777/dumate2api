@@ -36,7 +36,7 @@
     <!-- 今日补签（2026-11-16 P1-8）：只对 TRAE 显示。回答的是「今天还差谁」，
          而不是「现在给所有人签一次」——后者正是它要修掉的毛病。
          国际版没有签到接口，补签在国际视图没有意义，整块隐藏 -->
-    <div v-if="channel === 'traework' && !isIntl" class="mb-4 rounded-md border border-slate-700/60 p-3">
+    <div v-if="channel === 'traework' && !isIntl" class="mb-4 rounded-md border border-slate-200 dark:border-slate-700/60 p-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="text-xs text-slate-400">
           今日补签
@@ -61,6 +61,10 @@
         </a-space>
       </div>
       <div v-if="mkError" class="mt-2 text-xs text-red-600">{{ mkError }}</div>
+      <div v-if="mkNote" class="mt-1 text-xs"
+        :class="mkNoteType === 'success' ? 'text-emerald-600' : mkNoteType === 'warning' ? 'text-amber-600' : 'text-red-600'">
+        {{ mkNote }}
+      </div>
       <div v-if="mk && mk.due.length" class="mt-2 text-xs text-slate-400">
         待补：<span v-for="(d, i) in mk.due" :key="d.id">{{ i ? '、' : '' }}{{ d.name }}</span>
       </div>
@@ -87,7 +91,7 @@
       <!-- 三态：首次加载中（spinner）/ 读取失败（上方 error 横幅）/ 真没账号。
            原先「还没有账号」在接口失败时也会出现，把「不知道」说成「没有」 -->
       <a-spin v-if="loading && !data" size="small" />
-      <a-empty v-else-if="!accounts.length" :description="error ? `读取签到记录失败：${error}` : '还没有账号'" />
+      <a-empty v-else-if="!accounts.length" :description="error ? `读取签到记录失败：${error}` : '还没有账号——先到「账号管理」添加账号'" />
       <div v-for="a in accounts" :key="a.id" class="mb-4">
         <div class="mb-1.5 flex items-center justify-between">
           <div class="flex flex-wrap items-center gap-2">
@@ -169,11 +173,15 @@ const mkRan = ref<Array<{ id: number; name: string; ok: boolean; already?: boole
 const mkLoading = ref(false)
 const mkRunning = ref(false)
 const mkError = ref('')
+// 本轮补签的汇总（成功/已签/失败计数）——逐条结果之外还要有一句结论
+const mkNote = ref('')
+const mkNoteType = ref<'success' | 'warning' | 'error'>('success')
 
 /** 只问「今天还差谁」，不动手（默认 dryRun） */
 async function previewMakeup() {
   mkLoading.value = true
   mkError.value = ''
+  mkNote.value = ''
   mkRan.value = []
   // 上一次的检查结果不能留到新一轮：请求期间还显示旧的缺口名单，
   // 会被读成「已经查完了」
@@ -182,6 +190,13 @@ async function previewMakeup() {
     const { data } = await traeworkApi.checkinMakeup({ dryRun: true })
     mk.value = data
     if (!data.ok && data.error) mkError.value = data.error
+    else if (data.counts) {
+      const due = data.counts.due ?? 0
+      mkNote.value = due
+        ? `检查完成：待补 ${due} 个账号（今日已签 ${data.counts.signed ?? 0}、停用 ${data.counts.disabled ?? 0}）`
+        : '检查完成：今天没有缺口，无需补签'
+      mkNoteType.value = due ? 'warning' : 'success'
+    }
   } catch (e: any) {
     mkError.value = e?.response?.data?.error || '检查失败'
   } finally {
@@ -193,12 +208,31 @@ async function previewMakeup() {
 async function runMakeup() {
   mkRunning.value = true
   mkError.value = ''
+  mkNote.value = ''
   try {
     const { data } = await traeworkApi.checkinMakeup({ dryRun: false })
     mk.value = data
     mkRan.value = data.ran || []
-    if (data.summary && data.summary.failed) {
-      mkError.value = `${data.summary.failed} 个账号补签失败（原因见下方逐条）`
+    const s = data.summary
+    if (s) {
+      const failed = s.failed || 0
+      // 后端的 summary.ok 把 already 也算进 ok（checkinAndSave 对已签返回 ok=true），
+      // 这里拆开显示，否则「成功」与「今日已签」会把同一批账号数两遍。
+      const attempted = s.due ?? ((s.ok || 0) + failed)
+      const okOnly = Math.max(0, (s.ok || 0) - (s.already || 0))
+      if (!attempted) {
+        mkNote.value = '没有需要补签的账号'
+        mkNoteType.value = 'success'
+      } else {
+        mkNote.value = `补签完成：尝试 ${attempted} 个 · 到账 ${okOnly} · 今日已签 ${s.already || 0} · 失败 ${failed}`
+        mkNoteType.value = failed ? 'warning' : 'success'
+      }
+    } else {
+      // 旧后端没有 summary 时，用逐条结果兜底算一遍，别让用户只看到名单没有结论
+      const ran = data.ran || []
+      const failed = ran.filter((r: any) => !r.ok).length
+      mkNote.value = `补签完成：尝试 ${ran.length} 个 · 失败 ${failed}`
+      mkNoteType.value = failed ? 'warning' : 'success'
     }
     // 补完刷新日历，让「今日已签」立刻反映出来
     await load()
@@ -320,6 +354,7 @@ function clearMakeup() {
   mk.value = null
   mkRan.value = []
   mkError.value = ''
+  mkNote.value = ''
 }
 watch(() => channelStore.current, () => { clearMakeup(); load() })
 // 区域切换（顶栏国内版/国际版）：TRAE / Qoder / WorkBuddy 的账号集合按区域变

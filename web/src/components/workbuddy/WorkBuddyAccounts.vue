@@ -28,8 +28,8 @@
         <!-- 成长任务补领（/tasks/sweep）：accept 幂等报名 + claim 完成未领 +
              连登兑换。后端 /tasks/* 一直在、界面此前没有入口（2026-11-29 补）。
              按结果提示要带「企业号跳过」——那是后端闸门，不是失败。 -->
-        <a-popconfirm v-if="!isIntl" title="一次性报名并领取全部可领奖励（不可撤回）？" @confirm="sweepTasks">
-          <a-button size="small" class="ghost-btn" :loading="tasksSweepLoading">成长任务补领</a-button>
+        <a-popconfirm v-if="!isIntl" :title="`一次性对 ${enabledCount} 个可用账号报名并领取全部可领奖励（不可撤回）？`" @confirm="sweepTasks">
+          <a-button size="small" class="ghost-btn" :loading="tasksSweepLoading" :disabled="!enabledCount">成长任务补领</a-button>
         </a-popconfirm>
         <TrashButton channel="workbuddy" @restored="load" />
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
@@ -68,6 +68,7 @@
       type="warning"
       show-icon
       :message="status.error || '通道不可用'"
+      description="先看下方账号卡：被停用的打开「启用」；refresh token 过期需重新登录（浏览器 OAuth / 客户端导入 / 手动 token 任选）。"
     />
 
     <a-alert v-if="oauthUrl" type="warning" show-icon class="mb-3" message="授权页被浏览器拦截">
@@ -219,7 +220,7 @@
               </a-tag>
               <span v-else class="text-slate-400">直连</span>
               <a-button type="text" size="small" class="wb-icon-btn" aria-label="配置代理" title="配置代理" @click="openProxy(a)">
-                <EditOutlined />
+                <GlobalOutlined />
               </a-button>
             </div>
             <!-- 分组（M2.4）：未分组也给出入口——批量操作的前提是先圈组 -->
@@ -228,7 +229,7 @@
               <span v-if="a.group" class="text-slate-500">{{ a.group }}</span>
               <span v-else class="text-slate-400">未分组</span>
               <a-button type="text" size="small" class="wb-icon-btn" aria-label="配置分组" title="配置分组" @click="openGroup(a)">
-                <EditOutlined />
+                <TagsOutlined />
               </a-button>
             </div>
           </a-card>
@@ -285,6 +286,7 @@
             <a-input v-model:value="tokenForm.nickname" placeholder="nickname" />
           </a-form-item>
         </div>
+        <div class="text-xs text-slate-400 mb-2">accessToken 与 refreshToken 都必填；uid / 昵称可选（不填 uid 会用 token 尾做占位）。</div>
         <a-button block :loading="tokenLoading" @click="doImportToken">导入</a-button>
       </a-form>
       <a-alert v-if="importError" type="error" show-icon class="mt-3" :message="importError" />
@@ -747,13 +749,22 @@
         </ul>
       </template>
     </a-alert>
+
+    <!-- 成长任务补领结果：toast 会消失，失败/跳过明细必须能在页面上回看 -->
+    <a-alert v-if="sweepMsg" :type="sweepMsgType" show-icon :message="sweepMsg" class="mt-4">
+      <template v-if="sweepDetail.length" #description>
+        <ul class="pl-4 mb-0 text-xs">
+          <li v-for="(l, i) in sweepDetail" :key="i">{{ l }}</li>
+        </ul>
+      </template>
+    </a-alert>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { App } from '@/components/antd'
-import { EditOutlined } from '@ant-design/icons-vue'
+import { EditOutlined, GlobalOutlined, TagsOutlined } from '@ant-design/icons-vue'
 import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
@@ -861,6 +872,10 @@ const tokenForm = reactive({ accessToken: '', refreshToken: '', uid: '', nicknam
 const checkinMsg = ref('')
 const checkinMsgType = ref<'success' | 'warning' | 'error'>('success')
 const checkinDetail = ref<string[]>([])
+// 成长任务补领的持久结果（toast 一消就看不到失败/跳过明细）
+const sweepMsg = ref('')
+const sweepMsgType = ref<'success' | 'warning' | 'error'>('success')
+const sweepDetail = ref<string[]>([])
 
 const subText = computed(() => {
   const r = isIntl.value ? '国际版' : '国内版'
@@ -885,7 +900,10 @@ const fmtCredit = (n: number | null | undefined) => fmtNum(n)
 
 function checkinColor(a: WorkBuddyAccount) {
   const c = creditOf(a.id)
-  if (!c || c.checkedIn == null) return 'default'
+  if (!c) return 'default'
+  // 「查询失败」是警告不是未知：橙色（灰色留给「没有数据」）
+  if (c.error) return 'orange'
+  if (c.checkedIn == null) return 'default'
   return c.checkedIn ? 'green' : 'orange'
 }
 function checkinText(a: WorkBuddyAccount) {
@@ -1380,7 +1398,17 @@ async function checkin(a: WorkBuddyAccount) {
   busy[a.id] = true
   try {
     const { data } = await workbuddyApi.checkin(a.id)
-    reportCheckin([data])
+    // /workbuddy/checkin 即使单号也回 `{ok, results:[...]}` 信封；
+    // 原实现把整个信封当一条结果塞进 reportCheckin([data])，界面会显示
+    // 「undefined：失败 — 未知错误」。这里取真正的逐账号行。
+    if (data?.ok === false) {
+      checkinDetail.value = [data.error || '签到失败']
+      checkinMsgType.value = 'error'
+      checkinMsg.value = '签到失败'
+      message.error(data.error || '签到失败')
+      return
+    }
+    reportCheckin(data?.results || [])
     await load()
   } catch (e: any) {
     message.error(e?.response?.data?.error || '签到失败')
@@ -1394,8 +1422,21 @@ async function checkinAll() {
   try {
     // 选中分组时只签该组（M2.4）；不选中 = 全部可用账号
     const { data } = await workbuddyApi.checkin(undefined, groupFilter.value || undefined)
+    if (data && data.ok === false) {
+      checkinDetail.value = [data.error || '签到失败']
+      checkinMsgType.value = 'error'
+      checkinMsg.value = '签到失败'
+      message.error(data.error || '签到失败')
+      return
+    }
+    if (!(data?.results || []).length) {
+      checkinDetail.value = []
+      checkinMsgType.value = 'warning'
+      checkinMsg.value = '没有可签到的账号'
+      message.info('没有可签到的账号（所选分组内没有启用账号）')
+      return
+    }
     reportCheckin(data?.results || [])
-    if (data && data.ok === false && data.error) message.warning(data.error)
     await load()
   } catch (e: any) {
     message.error(e?.response?.data?.error || '签到失败')
@@ -1405,6 +1446,12 @@ async function checkinAll() {
 }
 
 function reportCheckin(list: any[]) {
+  if (!list.length) {
+    checkinDetail.value = []
+    checkinMsgType.value = 'warning'
+    checkinMsg.value = '没有可签到的账号'
+    return
+  }
   checkinDetail.value = list.map((r: any) => {
     const name = r.nickname || r.id
     if (r.unsupported) return `${name}：该版本暂不支持自动签到`
@@ -1423,24 +1470,55 @@ function reportCheckin(list: any[]) {
 const tasksSweepLoading = ref(false)
 async function sweepTasks() {
   tasksSweepLoading.value = true
+  sweepMsg.value = ''
+  sweepDetail.value = []
   try {
     const { data } = await workbuddyApi.tasksSweep(groupFilter.value ? { group: groupFilter.value } : {})
-    if (data && data.ok === false) {
-      message.error(data.error || '补领失败')
+    // 后端 ok 是聚合值（results.some(r => r.ok)）：全部账号都失败时 ok=false，
+    // 但 results 里带着每个账号的失败原因——不能在这一步把它抹成一句「补领失败」。
+    // 只有顶层 error（没有可跑账号 / 整批被拒）才是真正的整体失败。
+    if (data && data.ok === false && data.error) {
+      sweepMsg.value = data.error
+      sweepMsgType.value = 'error'
+      message.error(sweepMsg.value)
       return
     }
     const results = data?.results || []
+    const failed = results.filter((r) => r.error)
+    const incomplete = results.filter((r) => !r.error && !r.ok)
+    const bad = failed.length + incomplete.length
+    const claimedTotal = results.reduce((n, r) => n + ((r.claimed || []).length), 0)
     const lines = results.map((r) => {
       const name = r.nickname || `#${r.id}`
       if (r.error) return `${name}：失败 — ${r.error}`
       if (!r.ok) return `${name}：没有完成（${(r.skipped || []).length} 个跳过）`
       const claimed = (r.claimed || []).length
-      return `${name}：领 ${claimed}${r.unverified ? `，未验证 ${r.unverified}` : ''}`
+      // 后端 unverified 是 string[]：空数组在 JS 里是 truthy，直接三元会
+      // 给每条成功记录都追加一个空的「，未验证 」。按长度判。
+      const unverified = Array.isArray(r.unverified) ? r.unverified : []
+      return `${name}：领 ${claimed}${unverified.length ? `，未验证 ${unverified.join('、')}` : ''}`
     })
     if (data?.skippedEnterprise) lines.push(`跳过 ${data.skippedEnterprise} 个企业号（后端闸门）`)
-    message.success(lines.length ? lines.join('；') : '没有需要补领的账号')
+    sweepDetail.value = lines
+    if (!results.length) {
+      // 没有账号可跑不是失败，但也不能只弹一个「成功」让人以为领到了东西
+      sweepMsg.value = '没有需要补领的账号'
+      sweepMsgType.value = 'success'
+      message.info('没有需要补领的账号')
+      return
+    }
+    // 全部账号都没跑成是「整体失败」，不能只给黄色 warning
+    sweepMsgType.value = bad === results.length ? 'error' : bad ? 'warning' : 'success'
+    sweepMsg.value = `补领完成：${results.length} 个账号 · 合计领取 ${claimedTotal} 项`
+      + (failed.length ? ` · ${failed.length} 个失败（明细见下方）` : '')
+      + (incomplete.length ? ` · ${incomplete.length} 个未完成（明细见下方）` : '')
+    if (bad === results.length) message.error(`${sweepMsg.value}`)
+    else if (bad) message.warning(`${sweepMsg.value}`)
+    else message.success(`${sweepMsg.value}`)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '补领失败')
+    sweepMsg.value = e?.response?.data?.error || '补领失败'
+    sweepMsgType.value = 'error'
+    message.error(sweepMsg.value)
   } finally {
     tasksSweepLoading.value = false
   }

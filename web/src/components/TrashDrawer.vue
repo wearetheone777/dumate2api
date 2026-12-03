@@ -28,7 +28,7 @@
           共 {{ entries.length }} 条
         </span>
         <a-popconfirm
-          title="清空回收站？全部条目立即销毁，不可恢复。"
+          :title="`清空回收站？共 ${entries.length} 条将连同凭据立即销毁，不可恢复。`"
           ok-text="清空"
           cancel-text="取消"
           :ok-button-props="{ danger: true }"
@@ -52,6 +52,7 @@
         row-key="key"
         :size="tableSize()"
         :pagination="false"
+        :scroll="{ x: 520 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">

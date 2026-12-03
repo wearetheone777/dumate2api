@@ -41,9 +41,9 @@
     <template v-if="isTw">
       <EmptyState v-if="!twRows.length" :count="0" :loading="twStatus == null"
         :error="twStatus && !twStatus.ready
-          ? (twStatus.error || '通道不可用')
-          : (twCreditErr || '')"
-        description="还没有 TRAE Work 账号" />
+          ? withActionHint(twStatus.error || '通道不可用')
+          : withActionHint(twCreditErr || '')"
+        description="还没有 TRAE Work 账号——到「账号管理」添加后，这里会显示按账号的额度与签到" />
       <template v-else>
         <a-row :gutter="[16, 16]">
           <a-col :xs="24" :sm="12" :md="8">
@@ -79,6 +79,7 @@
             :data-source="twRows"
             :columns="twColumns"
             row-key="id"
+            :scroll="{ x: 900 }"
           >
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'name'">
@@ -163,6 +164,7 @@
             :columns="twRecordColumns"
             row-key="req_id"
             :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }"
+            :scroll="{ x: 760 }"
             :sticky="{ offsetHeader: 58 }"
           >
             <template #bodyCell="{ column, record }">
@@ -191,7 +193,7 @@
                 </a-tooltip>
                 <!-- turn_id：逐轮账单键，排障时可拿它手工查 get_session_usage 对账 -->
                 <a-tooltip v-if="record.turn_id" :title="`账单键 ${record.turn_id}（可手工查 get_session_usage 对账）`">
-                  <span class="text-xs text-slate-300 ml-1 font-mono cursor-help">#</span>
+                  <span class="text-xs text-slate-400 ml-1 font-mono cursor-help">#</span>
                 </a-tooltip>
               </template>
               <template v-else-if="column.key === 'cache'">
@@ -315,6 +317,7 @@
           :columns="qwRecordColumns"
           row-key="req_id"
           :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }"
+          :scroll="{ x: 640 }"
           :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
@@ -348,8 +351,8 @@
 
     <!-- ============ Qoder：两份额度（不可相加）+ 逐笔消耗 ============ -->
     <template v-else-if="isQd">
-      <EmptyState v-if="!qdRows.length" :count="0" :loading="!qdLoaded" :error="qdError || ''"
-        description="还没有 Qoder 账号" />
+      <EmptyState v-if="!qdRows.length" :count="0" :loading="!qdLoaded" :error="withActionHint(qdError || '')"
+        description="还没有 Qoder 账号——到「账号管理」添加并签到领取积分后，这里才有额度数据" />
       <template v-else>
         <!-- 真实消耗放最上面：这三个数字是上游 quota/usage 直接给的累积值，
              含客户端直连对话，是「这个账号到底花了多少」的唯一真值。 -->
@@ -446,6 +449,7 @@
             :data-source="qdRows"
             :columns="qdColumns"
             row-key="id"
+            :scroll="{ x: 720 }"
           >
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'name'">
@@ -577,6 +581,7 @@
               :data-source="qdUsage.byAccount"
               :columns="qdUsageAccountColumns"
               row-key="key"
+              :scroll="{ x: 680 }"
             >
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'name'">
@@ -604,6 +609,7 @@
               :data-source="qdUsage.byModel.slice(0, 8)"
               :columns="qdUsageModelColumns"
               row-key="key"
+              :scroll="{ x: 640 }"
             >
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'credits'">
@@ -684,6 +690,7 @@
             :columns="qdRecordColumns"
             row-key="req_id"
             :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }"
+            :scroll="{ x: 640 }"
             :sticky="{ offsetHeader: 58 }"
           >
             <template #bodyCell="{ column, record }">
@@ -1030,6 +1037,7 @@
             :data-source="wbRows"
             :columns="wbColumns"
             row-key="id"
+            :scroll="{ x: 640 }"
             :expand-row-by-click="true"
           >
             <template #expandedRowRender="{ record }">
@@ -1136,6 +1144,7 @@
           :data-source="allPoints.accounts"
           :columns="acctColumns"
           row-key="id"
+          :scroll="{ x: 640 }"
           :sticky="{ offsetHeader: 58 }"
           :row-class-name="rowClass"
           :custom-row="customRow"
@@ -1279,6 +1288,7 @@
         :data-source="current?.sources ?? []"
         :columns="sourceColumns"
         row-key="source"
+        :scroll="{ x: 760 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'source'">
@@ -1324,6 +1334,7 @@
         :columns="pkgColumns"
         row-key="rowKey"
         :pagination="{ pageSize: 15, size: 'small', showSizeChanger: false }"
+        :scroll="{ x: 800 }"
         :sticky="{ offsetHeader: 58 }"
       >
         <template #bodyCell="{ column, record }">
@@ -1418,6 +1429,7 @@
         :columns="opColumns"
         row-key="rowKey"
         :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }"
+        :scroll="{ x: 640 }"
         :sticky="{ offsetHeader: 58 }"
       >
         <template #bodyCell="{ column, record }">
@@ -1527,6 +1539,7 @@ import { remainText } from '@/utils/remain'
 import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { exportRowsCsv } from '@/utils/exportCsv'
+import { withActionHint } from '@/utils/errText'
 
 // message 走 App.useApp() 的上下文实例（App.vue 已包 <a-app>）
 const { message } = App.useApp()
@@ -2388,8 +2401,9 @@ const fmtReset = (iso?: string | null) => {
   const t = Date.parse(iso || '')
   return Number.isFinite(t) ? fmtTime(t) : '—'
 }
-const dateText = (ts: number | null) =>
-  ts ? new Date(ts).toLocaleDateString('zh-CN') : '—'
+// 纯日期统一走共享 fmtDate（轮次 13 已建，本页残留了最后一份本地拷贝——
+// 空值/非法值口径与其它页保持一致，不再各写一份 toLocaleDateString）
+const dateText = fmtDate
 // 发放/到期时间精确到秒：同一天会发多笔（实测一天 61 笔），只到日期的话
 // 逐笔记录里几十行显示完全一样，分不出先后顺序
 const dateTimeText = (ts: number | null) => fmtTime(ts)

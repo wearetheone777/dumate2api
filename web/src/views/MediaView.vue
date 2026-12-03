@@ -38,6 +38,7 @@
                 :options="sizeOptions" :disabled="imageBusy" />
               <a-input-number aria-label="生图数量" v-model:value="imageForm.n" size="small" :min="1" :max="4" style="width: 90px"
                 :disabled="imageBusy" />
+              <span class="text-xs text-slate-500">张（1–4）</span>
               <a-button size="small" type="primary" :loading="imageBusy" :disabled="!imageForm.prompt.trim()"
                 @click="runImage">生成</a-button>
               <span v-if="imageWaited" class="text-xs text-slate-400 num">{{ imageWaited }}</span>
@@ -103,11 +104,12 @@
       <a-col :xs="24" :lg="12" class="mb-3">
         <a-card :bordered="false" title="图片搜索 · 千问办公" class="h-full">
           <div class="flex flex-col gap-2">
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <a-input v-model:value="imgSearchForm.query" aria-label="图搜关键词" placeholder="图搜关键词" @press-enter="runImageSearch"
-                :disabled="imgSearchBusy" />
+                :disabled="imgSearchBusy" class="min-w-0 flex-1" />
               <a-input-number aria-label="图搜结果数" v-model:value="imgSearchForm.count" size="small" :min="1" :max="10" style="width: 90px"
                 :disabled="imgSearchBusy" />
+              <span class="text-xs text-slate-500">个（1–10）</span>
               <a-button size="small" type="primary" :loading="imgSearchBusy"
                 :disabled="!imgSearchForm.query.trim()" @click="runImageSearch">搜索</a-button>
             </div>
@@ -162,7 +164,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import { mediaApi } from '@/api/media'
 import type { MediaMeta, MediaSearchItem, MediaImageSearchItem } from '@/api/media'
 import { fmtMs } from '@/utils/format'
-import { errText } from '@/utils/errText'
+import { errText, withActionHint } from '@/utils/errText'
 
 const loadingMeta = ref(false)
 const metaError = ref('')
@@ -295,7 +297,7 @@ async function runImage() {
       n: imageForm.n,
     }, ctl.signal)
     if (!r.ok) {
-      imageError.value = r.error || '生成失败'
+      imageError.value = withActionHint(r.error || '生成失败')
       return
     }
     imageUrls.value = (r.data || []).map((x) => x.url || '').filter(Boolean)
@@ -326,7 +328,7 @@ async function runTts() {
       format: ttsForm.format || undefined,
     }, ctl.signal)
     if (!r.ok) {
-      ttsError.value = r.error || '合成失败'
+      ttsError.value = withActionHint(r.error || '合成失败')
       return
     }
     ttsDataUri.value = `data:${r.contentType || 'audio/mpeg'};base64,${r.audio_base64}`
@@ -350,7 +352,7 @@ async function runVideo() {
   try {
     const r = await mediaApi.video({ prompt: videoForm.prompt.trim(), model: videoForm.model || undefined }, ctl.signal)
     if (!r.ok) {
-      videoError.value = r.error || '生成失败'
+      videoError.value = withActionHint(r.error || '生成失败')
       return
     }
     videoUrls.value = (r.data || []).map((x) => x.url).filter(Boolean)
@@ -382,7 +384,7 @@ async function runSearch() {
   try {
     const r = await mediaApi.search({ query: searchForm.query.trim() })
     if (!r.ok) {
-      searchError.value = r.error || '搜索失败'
+      searchError.value = withActionHint(r.error || '搜索失败')
       return
     }
     searchItems.value = r.items || []
@@ -407,7 +409,7 @@ async function runImageSearch() {
       count: imgSearchForm.count,
     })
     if (!r.ok) {
-      imgSearchError.value = r.error || '搜索失败'
+      imgSearchError.value = withActionHint(r.error || '搜索失败')
       return
     }
     imgSearchItems.value = r.items || []
@@ -423,7 +425,7 @@ function errMsg(e: unknown): string {
   const ax = e as { name?: string; response?: { data?: { error?: string } }; message?: string }
   // 离开页面主动取消不算失败（axios 的取消错误名是 CanceledError）
   if (ax?.name === 'AbortError' || ax?.name === 'CanceledError') return ''
-  return errText(e, '请求失败')
+  return withActionHint(errText(e, '请求失败'))
 }
 
 onMounted(loadMeta)

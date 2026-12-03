@@ -51,6 +51,7 @@
       show-icon
       class="mt-4"
       :message="err"
+      description="可点右上「刷新」重试；若提示登录态/refresh token 过期，删除该账号后重新走设备授权登录。"
     />
 
     <a-card :bordered="false">
@@ -212,6 +213,9 @@
             每次登录会生成一组新的 nonce 与机器码，它们会与这次登录的账号绑定。
           </template>
         </a-alert>
+        <!-- 生成链接失败（上游/网络/凭证）原本只落在 loginError 里，而错误框只在
+             第三步渲染——用户停在第一步点按钮，页面上什么都不会变。 -->
+        <a-alert v-if="loginError" type="error" show-icon class="mb-3" :message="loginError" />
         <a-button type="primary" block :loading="urlLoading" @click="genLoginUrl">
           生成登录链接
         </a-button>
@@ -354,7 +358,10 @@ async function load() {
     const { data } = await qwenworkApi.accounts()
     if (seq !== loadSeq) return
     rows.value = data.accounts || []
-    err.value = data.count ? '' : (data.error || '没有千问账号')
+    // 空列表是正常态，不是错误——只有后端明确给了 error 才算读取失败。
+    // 原实现把 count=0 写成 err='没有千问账号'，顶部横幅与空态都把它说成
+    // 「读取千问办公账号失败」，第一次进来的人会以为系统坏了。
+    err.value = data.error || ''
   } catch (e: any) {
     if (seq !== loadSeq) return
     rows.value = []

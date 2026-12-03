@@ -86,6 +86,7 @@
             <a-radio value="overwrite">覆盖本地（备份里的值赢了）</a-radio>
             <a-radio value="keepBoth">保留两者（命中的追加为分身）</a-radio>
           </a-radio-group>
+          <span class="text-xs text-slate-400">改策略会让已有预览失效，需要重新预览后再执行。</span>
         </div>
 
         <a-space>
@@ -96,6 +97,7 @@
             @click="importOpen = true"
           >执行导入</a-button>
         </a-space>
+        <div v-if="previewStale" class="text-xs text-amber-600">{{ previewStale }}</div>
         <div class="text-xs text-slate-400">预览是纯内存计算、不碰任何文件；执行导入才落盘。</div>
 
         <a-alert v-if="ignored.length" type="warning" show-icon class="mt-2"
@@ -196,7 +198,7 @@
 // 本页不维护任何分区清单副本，一切以 GET /sections 返回为准。
 import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { App } from '@/components/antd'
 
 const { message } = App.useApp()
@@ -309,6 +311,15 @@ const previewResult = ref<Record<string, BackupSectionResult> | null>(null)
 const ignored = ref<string[]>([])
 const importOpen = ref(false)
 const lastAction = ref('')
+// 预览是在某个冲突策略下算出来的；策略改了还沿用旧计数就成了
+// 「按 A 策略预览、按 B 策略写入」——确认框里的新增/覆盖/跳过全是假的。
+const previewStale = ref('')
+watch(policy, () => {
+  if (!previewResult.value) return
+  previewResult.value = null
+  lastAction.value = ''
+  previewStale.value = '冲突策略已更改——刚才的预览计数已作废，请重新「预览合并」再执行导入。'
+})
 
 const policyLabel = computed(() =>
   policy.value === 'overwrite' ? '覆盖本地' : policy.value === 'keepBoth' ? '保留两者' : '保留本地',
@@ -330,6 +341,7 @@ function onFile(ev: Event) {
       previewResult.value = null
       ignored.value = []
       lastAction.value = ''
+      previewStale.value = ''
       message.success('备份文件已加载，先预览合并')
     } catch {
       message.error('文件不是合法 JSON')
@@ -353,6 +365,7 @@ async function doPreview() {
   if (!envelope.value) return
   previewing.value = true
   lastAction.value = ''
+  previewStale.value = ''
   try {
     const { data } = await backupApi.preview(envelope.value, policy.value)
     previewResult.value = data.results || {}
