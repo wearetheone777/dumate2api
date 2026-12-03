@@ -67,3 +67,15 @@ release/
 
 # --- Archify 生成的图（本地产物，单文件 HTML，不属项目资产）---
 .archify/
+
+# --- 内部工作文档（调研/计划/检查点/状态，属工作产物，不入库）---
+FRONTEND_STATE.md
+CODE_REVIEW.md
+QODER_HANDOFF.md
+CHANGES-*.md
+docs/*RESEARCH*.md
+docs/*PLAN*.md
+docs/*CHECKLIST*.md
+docs/*CHECKPOINT*.md
+docs/FRONTEND-OPT-*.md
+docs/FUSION-BACKLOG-*.md
