@@ -533,7 +533,10 @@ const routes = [
       try { r = await web.api.userInfo(cookie, { agent: web.agentFor(null) }); } catch (e) {
         return sendJSON(res, 502, { ok: false, error: e.message });
       }
-      return sendJSON(res, r.ok ? 200 : 401, r.ok
+      // 401 是管理端会话失效的专用信号（前端拦截器据此跳登录页）。这里校验
+      // 的是「提交的搭子 Cookie」这一业务凭据，无效时是请求内容问题而不是
+      // 管理员未登录——回 400 并把 error/expired 交给弹窗就地展示。
+      return sendJSON(res, r.ok ? 200 : 400, r.ok
         ? { ok: true, uid: r.uid, nickname: r.nickname }
         : { ok: false, error: r.error, expired: !!r.expired });
     },
