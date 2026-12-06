@@ -114,7 +114,7 @@
               <span class="text-xs">{{ record.account }}</span>
             </template>
             <template v-else-if="column.key === 'name'">
-              <a-tag :color="remainColor(record.expireAt)">{{ record.name }}</a-tag>
+              <a-tag :color="remainColor(record.expireAt)" class="max-w-full truncate align-bottom" :title="record.name">{{ record.name }}</a-tag>
             </template>
             <template v-else-if="column.key === 'remain'">
               <span class="font-medium text-amber-700 num">{{ fmt(record.remain) }}</span>
@@ -485,7 +485,7 @@
               <span class="text-xs">{{ record.account }}</span>
             </template>
             <template v-else-if="column.key === 'name'">
-              <a-tag :color="remainColor(record.expireAt)">{{ record.name }}</a-tag>
+              <a-tag :color="remainColor(record.expireAt)" class="max-w-full truncate align-bottom" :title="record.name">{{ record.name }}</a-tag>
             </template>
             <template v-else-if="column.key === 'remain'">
               <span class="font-medium text-amber-700 num">{{ fmt(record.remain) }}</span>
@@ -1061,7 +1061,7 @@
               <span class="text-xs">{{ record.account }}</span>
             </template>
             <template v-else-if="column.key === 'name'">
-              <a-tag :color="remainColor(record.expireAt)">{{ record.name }}</a-tag>
+              <a-tag :color="remainColor(record.expireAt)" class="max-w-full truncate align-bottom" :title="record.name">{{ record.name }}</a-tag>
             </template>
             <template v-else-if="column.key === 'remain'">
               <span class="font-medium text-amber-700 num">{{ fmtQw(record.remain) }}</span>
@@ -1591,8 +1591,10 @@
             <span class="font-medium text-amber-700 num">{{ fmt(record.points) }}</span>
             <span class="text-xs text-slate-400 ml-1">（{{ record.count }} 个包）</span>
           </template>
+          <!-- 来源是上游标识，不保证短：封顶在单元格宽度内省略（保持 nowrap，
+               表内标签开换行会把列压扁），否则一个超长值就把整页撑出横向滚动 -->
           <template v-else-if="column.key === 'sources'">
-            <a-tag v-for="s in record.sources" :key="s" class="mr-1">{{ sourceText(s) }}</a-tag>
+            <a-tag v-for="s in record.sources" :key="s" class="mr-1 max-w-full truncate align-bottom" :title="sourceText(s)">{{ sourceText(s) }}</a-tag>
           </template>
           <template v-else-if="column.key === 'daysLeft'">
             <a-tag :color="remainColor(record.latest)">{{ remainText(record.latest) }}</a-tag>
