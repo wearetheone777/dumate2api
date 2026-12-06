@@ -34,7 +34,7 @@
           上游没有模型列表接口；真实后端与上限来自真机实测（{{ rows.length }} 个）
         </template>
       </div>
-      <a-space v-if="channel === 'traework' || hasRate">
+      <a-space v-if="channel === 'traework' || hasRate" wrap>
         <!-- 小尺寸 a-switch 不渲染 checked-children 文字（CLAUDE.md 纪律），
              状态写在外部标签上 -->
         <label
@@ -45,20 +45,20 @@
           <span class="text-xs whitespace-nowrap" :class="visibleOnly ? 'text-cyan-600 dark:text-cyan-400' : 'text-slate-500'">
             {{ visibleOnly ? '仅可见' : '全部' }}
           </span>
-          <a-switch v-model:checked="visibleOnly" size="small" />
+          <a-switch v-model:checked="visibleOnly" size="small" aria-label="只看已启用模型" />
         </label>
         <!-- 清缓存重取：换了会员等级 / 新加账号后不必等 TTL 到期 -->
-        <a-button v-if="channel === 'traework'" size="small" @click="emit('clear-cache')">
+        <a-button v-if="channel === 'traework'" size="small" :loading="clearCacheLoading" :disabled="clearCacheLoading" @click="emit('clear-cache')">
           清缓存重取
         </a-button>
         <!-- 排序：只要有倍率数据就给下拉。早先写死「TRAE / Qoder 才有」，
              结果搭子拿到 22 个实测倍率后反而没法排序（2026-11-15 用户反馈） -->
-        <LabSelect v-if="hasRate" label="模型排序方式" v-model:value="sort" size="small" style="width: 130px" :options="sortOptions" />
+        <LabSelect v-if="hasRate" label="模型排序方式" v-model:value="sort" size="small" style="width: 130px; max-width: 100%" :options="sortOptions" />
       </a-space>
     </div>
 
     <a-table
-      size="small"
+      :size="tableSize()"
       :loading="loading"
       :scroll="{ x: 860 }"
       :sticky="{ offsetHeader: 58 }"
@@ -268,6 +268,7 @@
 </template>
 
 <script setup lang="ts">
+import { tableSize } from '@/stores/table'
 import { computed, onMounted, ref, watch } from 'vue'
 import client from '@/api/client'
 import { compactNum } from '@/utils/chartTheme'
@@ -291,6 +292,8 @@ const props = defineProps<{
   cached?: boolean
   /** 行是由多个账号作用域合并出来的（能力取宽、上限取窄） */
   merged?: boolean
+  /** 清缓存请求在途：父组件传入，防重复点击 */
+  clearCacheLoading?: boolean
 }>()
 
 const emit = defineEmits<{ (e: 'clear-cache'): void }>()
@@ -412,7 +415,7 @@ watch(() => [props.channel, props.preloaded], load)
 .src-tag {
   display: inline-block;
   padding: 0 5px;
-  border-radius: 5px;
+  border-radius: var(--lab-radius-xs);
   background: var(--lab-surface-3);
   color: var(--lab-text-mute);
   font-size: 10.5px;
@@ -430,7 +433,7 @@ watch(() => [props.channel, props.preloaded], load)
   min-width: 22px;
   height: 22px;
   padding: 0 6px;
-  border-radius: 7px;
+  border-radius: var(--lab-radius-xs);
   background: var(--lab-surface-3);
   color: var(--lab-text-sub);
   font-family: var(--lab-mono);

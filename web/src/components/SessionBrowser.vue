@@ -20,12 +20,14 @@
       <!-- ============ 会话：主表，行展开看元数据 ============ -->
       <a-tab-pane key="sessions" :tab="`会话（${sessions.length}）`">
         <a-table
-          size="small"
+          :size="tableSize()"
           :data-source="sessions"
           :columns="sessionColumns"
           :loading="loading"
+          :locale="{ emptyText: error ? '会话列表读取失败，见上方横幅' : '没有会话（只读查询，上游空列表是真实结果）' }"
           row-key="id"
           :pagination="{ pageSize: 10, showSizeChanger: false }"
+          :scroll="{ x: 560 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'title'">
@@ -39,10 +41,10 @@
             <template v-else-if="column.key === 'diff'">
               <span v-if="record.summary" class="font-mono text-xs">
                 <span class="text-emerald-600">+{{ record.summary.additions ?? '?' }}</span>
-                <span class="text-slate-300 mx-1">/</span>
+                <span class="text-slate-400 mx-1">/</span>
                 <span class="text-rose-600">-{{ record.summary.deletions ?? '?' }}</span>
               </span>
-              <span v-else class="text-slate-300">—</span>
+              <span v-else class="text-slate-400">—</span>
             </template>
             <template v-else-if="column.key === 'ops'">
               <a-button
@@ -51,7 +53,7 @@
                 size="small"
                 @click="openLocalFiles(record)"
               >文件</a-button>
-              <span v-else class="text-slate-300 text-xs">—</span>
+              <span v-else class="text-slate-400 text-xs">—</span>
             </template>
           </template>
           <template #expandedRowRender="{ record }">
@@ -78,10 +80,13 @@
 
       <!-- ============ 项目：多数账号为空数组，空是真实结果 ============ -->
       <a-tab-pane key="projects" :tab="`项目（${projects.length}）`">
-        <a-empty v-if="!projects.length" :description="error ? '项目列表读取失败' : '没有项目（空列表是上游真实返回）'" />
+        <!-- 加载中 / 失败 / 真空三态；原先加载窗口里就说「没有项目（空列表是
+             上游真实返回）」，而实际只是请求还没回来 -->
+        <a-spin v-if="loading && !loaded" size="small" />
+        <a-empty v-else-if="!projects.length" :description="error ? `项目列表读取失败：${error}` : '没有项目（空列表是上游真实返回）'" />
         <a-table
           v-else
-          size="small"
+          :size="tableSize()"
           :data-source="projects"
           :columns="genericColumns"
           row-key="__i"
@@ -97,12 +102,14 @@
 
       <!-- ============ MCP connector：已装 + 官方模板 ============ -->
       <a-tab-pane key="connectors" :tab="`Connector（已装 ${connectors.length} / 模板 ${templates.length}）`">
-        <a-empty v-if="!connectors.length && !templates.length" :description="error ? 'Connector 数据读取失败' : '没有 connector 数据'" />
+        <a-spin v-if="loading && !loaded" size="small" />
+        <a-empty v-else-if="!connectors.length && !templates.length"
+          :description="error ? `Connector 数据读取失败：${error}` : '没有 connector 数据'" />
         <template v-else>
           <div v-if="connectors.length" class="mb-4">
             <div class="text-sm font-medium mb-2">已安装</div>
             <a-table
-              size="small"
+              :size="tableSize()"
               :data-source="connectors"
               :columns="connectorColumns"
               row-key="id"
@@ -114,7 +121,9 @@
                   <div v-if="record.remark" class="text-xs text-slate-400">{{ record.remark }}</div>
                 </template>
                 <template v-else-if="column.key === 'status'">
-                  <a-tag :color="record.enabled ? 'green' : 'default'">{{ record.enabled ? '启用' : '停用' }}</a-tag>
+                  <!-- enabled 可为 null（上游没给）——StatusTag 会如实显示「—」，
+                       手写三元会把「不知道」说成「停用」 -->
+                  <StatusTag :value="record.enabled" />
                   <a-tag v-if="record.connectionStatus" class="ml-1">{{ record.connectionStatus }}</a-tag>
                 </template>
                 <template v-else-if="column.key === 'serverUrl'">
@@ -126,7 +135,7 @@
           <div v-if="templates.length">
             <div class="text-sm font-medium mb-2">官方模板（<span class="text-slate-400">{{ templates.length }} 个，接入方式在备注里）</span></div>
             <a-table
-              size="small"
+              :size="tableSize()"
               :data-source="templates"
               :columns="connectorColumns"
               row-key="id"
@@ -156,7 +165,7 @@
     <a-drawer
       v-model:open="localOpen"
       :title="`工作目录：${localSession?.title || ''}`"
-      width="640"
+      width="min(640px, calc(100vw - 32px))"
     >
       <a-alert type="info" show-icon class="mb-3">
         <template #message>这里是会话的工作产物</template>
@@ -169,7 +178,7 @@
         <a-alert v-if="localError" type="warning" show-icon class="mb-3" :message="localError" />
         <a-table
           v-if="!preview"
-          size="small"
+          :size="tableSize()"
           :data-source="localEntries"
           :columns="localColumns"
           row-key="name"
@@ -181,12 +190,12 @@
                 v-if="record.is_dir"
                 type="link" size="small" class="px-0"
                 @click="enterLocalDir(record.name)"
-              >📁 {{ record.name }}</a-button>
+              ><FolderOutlined class="mr-1" />{{ record.name }}</a-button>
               <a-button
                 v-else-if="record.readable"
                 type="link" size="small" class="px-0"
                 @click="previewLocalFile(record.name)"
-              >📄 {{ record.name }}</a-button>
+              ><FileTextOutlined class="mr-1" />{{ record.name }}</a-button>
               <span v-else class="text-slate-400">{{ record.name }}</span>
             </template>
             <template v-else-if="column.key === 'size'">
@@ -200,7 +209,9 @@
         <template v-else>
           <div class="flex items-center justify-between mb-2">
             <a-space>
-              <a-button v-if="relStack.length" size="small" @click="backLocalDir">← 上级目录</a-button>
+              <a-button v-if="relStack.length" size="small" @click="backLocalDir">
+                <ArrowLeftOutlined class="mr-1" />上级目录
+              </a-button>
               <a-button size="small" @click="preview = null">返回文件列表</a-button>
             </a-space>
             <span class="font-mono text-xs">{{ preview.name }}</span>
@@ -213,7 +224,10 @@
 </template>
 
 <script setup lang="ts">
+import { tableSize } from '@/stores/table'
 import { computed, onMounted, ref } from 'vue'
+import { ArrowLeftOutlined, FileTextOutlined, FolderOutlined } from '@ant-design/icons-vue'
+import StatusTag from '@/components/StatusTag.vue'
 import {
   dumateApi,
   type DumateSession,
@@ -229,6 +243,7 @@ import { fmtTimeShort, fmtBytes } from '@/utils/format'
 // 后端三处查询互相独立（sessions/projects/connectors 各自 pickCookieAccount），
 // 一个失败不影响其余——catch 成空对象，Tab 上显示数量 0 而不是整卡空白。
 const loading = ref(false)
+const loaded = ref(false)
 const error = ref('')
 const tab = ref('sessions')
 const data = ref<DumateSessionsResp | null>(null)
@@ -264,11 +279,17 @@ async function loadAll() {
     dumateApi.connectorTemplates().catch((e) => errShape<DumateTemplatesResp>(e)),
   ])
   data.value = s
-  error.value = s.error || p.error || c.error || t.error || ''
+  // 四个接口互相独立：部分失败要指名是哪几个，不能只留一条合并错误
+  // （「没有项目」与「项目接口失败」是两件相反的事，更别说分辨不出来）
+  const failed = [
+    ['会话', s.error], ['项目', p.error], ['已装 Connector', c.error], ['Connector 模板', t.error],
+  ].filter((x): x is [string, string] => !!x[1])
+  error.value = failed.map(([name, msg]) => `${name}：${msg}`).join('；')
   sessions.value = s.sessions || []
   projects.value = (p.projects || []).map((row, i) => ({ ...row, __i: i }))
   connectors.value = c.connectors || []
   templates.value = t.templates || []
+  loaded.value = true
   loading.value = false
 }
 

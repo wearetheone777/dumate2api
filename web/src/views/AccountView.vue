@@ -11,17 +11,14 @@
       <template #actions>
         <!-- 页面很长，读失败/怀疑过期时整页刷新太重，这里给个轻量重拉 -->
         <a-button size="small" @click="load">刷新</a-button>
-      </template>
+        <TableDensitySwitch />
+</template>
     </PageHeader>
 
     <!-- 搭子分支读取失败横幅：失败不能被读成「未登录 / 没有发现进程」 -->
-    <a-alert
-      v-if="!isQw && !(isTw || isQd || isWb) && accErr"
-      type="error"
-      show-icon
-      :message="accErr"
-      description="读取搭子客户端登录态失败；下面显示的是「未知」，不代表真实状态。可点右上角刷新重试。"
-    />
+    <ErrorBanner v-if="!isQw && !(isTw || isQd || isWb)" :message="accErr">
+      <template #description>读取搭子客户端登录态失败；下面显示的是「未知」，不代表真实状态。可点右上角刷新重试。</template>
+    </ErrorBanner>
 
     <!-- ============ TRAE Work：凭证自持，可自动续期（与千问的只读相反） ============ -->
     <TraeworkLoginState v-if="isTw" />
@@ -37,18 +34,19 @@
       <a-alert type="info" show-icon message="自持凭证账号池">
         <template #description>
           千问办公已改为自持凭证（data/qwenwork-accounts.json），不再读官方客户端的 auth-v2.dat。
-          可通过设备授权添加账号，也可导入从客户端解出的登录态；单号可换指纹排查风控。
+          添加账号：到「账号管理」页走设备授权；或在这里导入从客户端解出的登录态（本页只做导入与换指纹）。
+          单号可换指纹排查风控。
         </template>
       </a-alert>
 
       <div class="flex gap-2">
         <a-button type="primary" size="small" @click="qwImportOpen = true">导入登录态</a-button>
         <a-popconfirm title="对第一个账号换指纹？不换号、不换 token。" @confirm="rotateQwFingerprint(qwAccounts[0]?.id)">
-          <a-button size="small" :disabled="!qwAccounts.length">换指纹（首个账号）</a-button>
+          <a-button size="small" :loading="qwRotating" :disabled="!qwAccounts.length || qwRotating">换指纹（首个账号）</a-button>
         </a-popconfirm>
       </div>
 
-      <a-modal v-model:open="qwImportOpen" title="导入千问办公登录态" :footer="null" width="520">
+      <a-modal v-model:open="qwImportOpen" title="导入千问办公登录态" :footer="null" width="min(520px, calc(100vw - 32px))">
         <a-alert type="info" show-icon class="mb-3"
           message="access token 必填；refresh token 与 uid 可选（填 uid 会拉取昵称与套餐）" />
         <a-form layout="vertical" @finish="submitQwImport">
@@ -76,35 +74,23 @@
       <template v-if="qw?.ok">
         <a-row :gutter="[16, 16]">
           <a-col :span="8" :xs="24" :sm="8">
-            <a-card :bordered="false" class="h-full">
-              <a-statistic title="登录账号" :value="qw.account?.name || '—'" />
-              <div class="text-xs text-slate-500 mt-2">
-                <template v-if="qw.account?.username">ID {{ qw.account.username }}</template>
-                <span v-else>—</span>
-              </div>
-            </a-card>
+            <StatCard title="登录账号" :value="qw.account?.name || '—'">
+              <template v-if="qw.account?.username">ID {{ qw.account.username }}</template>
+              <span v-else>—</span>
+            </StatCard>
           </a-col>
           <a-col :span="8" :xs="24" :sm="8">
-            <a-card :bordered="false" class="h-full">
-              <a-statistic title="套餐" :value="qw.account?.tier || '—'" />
-              <div class="text-xs text-slate-500 mt-2">
-                {{ qw.account?.planName || '—' }}
-                <a-tag v-if="qw.account?.planSubscriptionActive" color="green" class="ml-1">订阅中</a-tag>
-              </div>
-            </a-card>
+            <StatCard title="套餐" :value="qw.account?.tier || '—'">
+              {{ qw.account?.planName || '—' }}
+              <a-tag v-if="qw.account?.planSubscriptionActive" color="green" class="ml-1">订阅中</a-tag>
+            </StatCard>
           </a-col>
           <a-col :span="8" :xs="24" :sm="8">
-            <a-card :bordered="false" class="h-full">
-              <a-statistic
-                title="登录态"
-                :value="tokenStateText"
-                :value-style="`color:${tokenStateColor}`"
-              />
-              <div class="text-xs text-slate-500 mt-2">
-                {{ qw.ready ? '通道就绪' : '通道未就绪' }}
-                <template v-if="qw.wasm"> · 签名 {{ qw.wasm }}</template>
-              </div>
-            </a-card>
+            <StatCard title="登录态" :value="tokenStateText"
+              :value-style="`color:${tokenStateColor}`">
+              {{ qw.ready ? '通道就绪' : '通道未就绪' }}
+              <template v-if="qw.wasm"> · 签名 {{ qw.wasm }}</template>
+            </StatCard>
           </a-col>
         </a-row>
 
@@ -185,7 +171,7 @@
                 show-icon
                 class="mt-3"
                 message="refresh token 已过期"
-                description="access token 到期后将无法自动续期，请重开千问办公客户端重新登录。"
+                description="access token 到期后将无法自动续期，请到「账号管理」删除后重新登录这个账号（不需要打开千问办公客户端）。"
               />
             </a-card>
           </a-col>
@@ -233,49 +219,42 @@
 
       <a-row :gutter="[16, 16]">
         <a-col :span="8" :xs="24" :sm="8">
-          <a-card :bordered="false">
-            <a-statistic title="客户端版本" :value="data?.version?.file_version || '未知'" />
-            <div class="text-xs text-slate-500 mt-2">
-              {{ data?.version?.company || '—' }}
-              <template v-if="data?.version?.product_version">
-                · {{ data.version.product_version }}
-              </template>
-            </div>
-          </a-card>
+          <StatCard title="客户端版本" :value="data?.version?.file_version || '未知'">
+            {{ data?.version?.company || '—' }}
+            <template v-if="data?.version?.product_version">
+              · {{ data.version.product_version }}
+            </template>
+          </StatCard>
         </a-col>
         <a-col :span="8" :xs="24" :sm="8">
-          <a-card :bordered="false">
-            <a-statistic title="登录账号" :value="activeAccount?.name || '未登录'" />
-            <div class="text-xs text-slate-500 mt-2">
-              <template v-if="activeAccount">
-                {{ activeAccount.age_days }} 天前登录 · {{ activeAccount.login_type || '—' }}
-              </template>
-              <span v-else>—</span>
-            </div>
-          </a-card>
+          <StatCard title="登录账号" :value="activeAccount?.name || '未登录'">
+            <template v-if="activeAccount">
+              {{ activeAccount.age_days }} 天前登录 · {{ activeAccount.login_type || '—' }}
+            </template>
+            <span v-else>—</span>
+          </StatCard>
         </a-col>
         <a-col :span="8" :xs="24" :sm="8">
-          <a-card :bordered="false">
-            <a-statistic
-              title="后端进程"
-              :value="data?.processes.length ? '运行中' : '未运行'"
-            />
-            <div class="text-xs text-slate-500 mt-2">
-              <template v-if="data?.processes.length">
-                <span v-for="p in data.processes" :key="p.pid" class="block">
-                  {{ p.name }} #{{ p.pid }} · 端口 {{ p.port ?? '—' }}
-                </span>
-              </template>
-              <span v-else>没有发现 dumate 进程</span>
-            </div>
-          </a-card>
+          <StatCard title="后端进程" :value="data?.processes.length ? '运行中' : '未运行'">
+            <template v-if="data?.processes.length">
+              <span v-for="p in data.processes" :key="p.pid" class="block">
+                {{ p.name }} #{{ p.pid }} · 端口 {{ p.port ?? '—' }}
+              </span>
+            </template>
+            <span v-else>没有发现 dumate 进程</span>
+          </StatCard>
         </a-col>
       </a-row>
 
       <a-row :gutter="[16, 16]">
         <a-col :span="12" :xs="24" :sm="12">
           <a-card title="登录态" :bordered="false">
-            <a-empty v-if="!data?.login.ok" :description="data?.login.reason || '读取失败'" />
+            <!-- 三态：正在读取 / 读取失败（accErr，见页头横幅）/ 真的没有登录态。
+                 原先 `!data?.login.ok` 一个条件覆盖了三种情况——加载窗口里的
+                 「读取失败」会被读成「客户端没登录」，方向完全相反 -->
+            <a-spin v-if="loading && !data" size="small" />
+            <a-empty v-else-if="accErr" :description="`读取登录态失败：${accErr}`" />
+            <a-empty v-else-if="!data?.login.ok" :description="data?.login.reason || '读取失败'" />
             <template v-else>
               <a-descriptions :column="1" size="small" bordered>
                 <a-descriptions-item label="登录态文件">
@@ -309,10 +288,14 @@
 
         <a-col :span="12" :xs="24" :sm="12">
           <a-card title="账号列表" :bordered="false">
-            <a-empty v-if="!data?.login.accounts?.length" description="没有已登录的账号" />
+            <!-- 与上面同一组三态：加载中不报「没有已登录的账号」，
+                 读取失败也不报「没有」——那是两件相反的事 -->
+            <a-spin v-if="loading && !data" size="small" />
+            <a-empty v-else-if="accErr" :description="`读取账号列表失败：${accErr}`" />
+            <a-empty v-else-if="!data?.login.accounts?.length" description="没有已登录的账号" />
             <a-table
               v-else
-              size="small"
+              :size="tableSize()"
               :pagination="false"
               :data-source="data.login.accounts"
               :columns="accountColumns"
@@ -353,7 +336,7 @@
 
       <a-card title="安装完整性" :bordered="false">
         <a-table
-          size="small"
+          :size="tableSize()"
           :pagination="false"
           :data-source="data?.install.checks ?? []"
           :columns="checkColumns"
@@ -400,11 +383,15 @@
 </template>
 
 <script setup lang="ts">
+import { tableSize } from '@/stores/table'
+import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 
 const { message } = App.useApp()
 import PageHeader from '@/components/PageHeader.vue'
+import StatCard from '@/components/StatCard.vue'
+import ErrorBanner from '@/components/ErrorBanner.vue'
 import client from '@/api/client'
 import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy } from '@/stores/channel'
 import TraeworkLoginState from '@/components/traework/TraeworkLoginState.vue'
@@ -421,11 +408,15 @@ const dateText = fmtTime
 const data = ref<AccountData | null>(null)
 // 搭子分支读取失败横幅：失败不能被读成「未登录/没有进程」
 const accErr = ref('')
+// 搭子分支读取中：加载窗口里的「没有登录态」会被读成「客户端没登录」，
+// 方向完全相反（CLAUDE.md 的 null ≠ 0 纪律在状态层同样适用）
+const loading = ref(false)
 // 千问办公的登录态：来自官方客户端 auth-v2.dat，只读
 const qw = ref<QwLogin | null>(null)
 // A4/A5：导入登录态 + 单号换指纹
 const qwImportOpen = ref(false)
 const qwImporting = ref(false)
+const qwRotating = ref(false)
 const qwImportForm = reactive({ access: '', refresh: '', uid: '' })
 const qwAccounts = computed(() => (qw.value as any)?.accounts || [])
 
@@ -449,12 +440,14 @@ async function submitQwImport() {
 }
 
 async function rotateQwFingerprint(id: string | number | undefined) {
-  if (!id) return
+  if (!id || qwRotating.value) return
+  qwRotating.value = true
   try {
     await qwenworkApi.rotateFingerprint(id)
     message.success('指纹已更换')
     await load()
   } catch (e: any) { message.error(e?.message || '换指纹失败') }
+  finally { qwRotating.value = false }
 }
 
 // 四条通道四种形态：搭子（有后端进程）、千问（单账号只读）、TRAE/Qoder（多账号自持）、
@@ -517,6 +510,7 @@ async function load() {
     return
   }
   try {
+    loading.value = true
     const { data: d } = await client.get('/account')
     if (seq !== loadSeq) return
     data.value = d
@@ -526,6 +520,8 @@ async function load() {
     // 千问分支有 catch，搭子分支原来裸奔：失败 = unhandled rejection +
     // 整页渲染成「未知 / 未登录」的假空态
     accErr.value = e?.response?.data?.error || e?.message || '读取登录态失败'
+  } finally {
+    if (seq === loadSeq) loading.value = false
   }
 }
 

@@ -19,7 +19,7 @@
     v-model:open="open"
     title="导入 / 导出账号"
     :footer="null"
-    width="720"
+    width="min(720px, calc(100vw - 32px))"
   >
     <div class="flex items-center justify-between mb-3">
       <span class="text-xs text-slate-400">
@@ -81,10 +81,10 @@
       </div>
       <div v-if="hasRegion">
         <div class="text-xs text-slate-400 mb-1">区域（记录自身没带时才用）</div>
-        <a-select v-model:value="importRegion" size="small" style="width: 100%" :options="regionOptions" />
+        <a-select v-model:value="importRegion" size="small" aria-label="导入区域" style="width: 100%" :options="regionOptions" />
       </div>
       <div>
-        <div class="text-xs text-slate-400 mb-1">文件</div>
+        <div class="text-xs text-slate-400 mb-1">文件（本工具导出的账号 JSON）</div>
         <a-upload :show-upload-list="false" accept="application/json,.json" :before-upload="onFile">
           <a-button size="small" :loading="importing">选择文件并导入</a-button>
         </a-upload>
@@ -141,7 +141,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 import { accountTransferApi } from '@/api/accounttransfer'
 import type {
   TransferChannelField,
@@ -235,6 +235,29 @@ async function doExport(ch: string) {
 }
 
 /**
+ * 数出导入文件里真正的账号条数。
+ *
+ * 标准导出信封是 `{kind, version, exported_at, channels: {id: {accounts: []}}}`，
+ * 不是顶层 `accounts`——旧实现落到 `Object.keys(payload).length`，把
+ * kind/version/exported_at/channels 四个键当成「4 条记录」写进确认框。
+ * 认不出形状时返回 null，确认框如实说「无法识别」，不编数字。
+ */
+function countRecords(payload: any): number | null {
+  if (!payload || typeof payload !== 'object') return null
+  if (payload.channels && typeof payload.channels === 'object') {
+    let n = 0
+    for (const v of Object.values(payload.channels) as any[]) {
+      const rows = Array.isArray(v) ? v : (Array.isArray(v?.accounts) ? v.accounts : null)
+      if (rows) n += rows.length
+    }
+    return n
+  }
+  if (Array.isArray(payload.accounts)) return payload.accounts.length
+  if (Array.isArray(payload)) return payload.length
+  return null
+}
+
+/**
  * 前端先读文件再 POST（与「恢复配置备份」同一做法：before-upload 返回 false
  * 阻止 a-upload 自己上传）。JSON 解析失败在这里就报，不用等服务端。
  */
@@ -251,13 +274,16 @@ async function onFile(file: File) {
     }
     // 覆盖模式会改写现有账号的凭据字段——选错文件不可撤销。
     // 先弹确认把「模式 / 通道 / 区域 / 条数」摊开给人看，确认后才落库。
-    const count = Array.isArray(payload?.accounts)
-      ? payload.accounts.length
-      : (payload && typeof payload === 'object' ? Object.keys(payload).length : 0)
+    const count = countRecords(payload)
+    const countText = count == null ? '无法识别（导入时会校验）' : String(count)
+    // 「导出全部通道」的文件里有多个通道，写当前通道名会误导覆盖范围
+    const fileChannels = payload?.channels && typeof payload.channels === 'object'
+      ? Object.keys(payload.channels).map((id) => channelLabel(id))
+      : [currentLabel.value]
     const confirmed = await new Promise<boolean>((resolve) => {
       modal.confirm({
         title: importMode.value === 'overwrite' ? '确认覆盖导入账号？' : '确认导入账号？',
-        content: `通道：${currentLabel.value} · 区域：${opts.region || '不限'} · 记录数：${count}`
+        content: `通道：${fileChannels.join('、')} · 区域：${opts.region || '不限'} · 记录数：${countText}`
           + (importMode.value === 'overwrite'
             ? '。覆盖模式会用文件里的凭据字段改写同 id 的现有账号，操作不可撤销。'
             : '。同 id 的现有账号会被跳过。'),

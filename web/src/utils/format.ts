@@ -45,6 +45,14 @@ export function fmtClock(ts: number | null | undefined): string {
   return new Date(ts).toLocaleTimeString('zh-CN', { hour12: false })
 }
 
+/** 纯日期：yyyy/M/d（只关心「哪天」，不要时分秒的位置——到期日、发放日）。
+ *  空值如实 '—'。之前各页各写一份 `new Date(x).toLocaleDateString('zh-CN')`，
+ *  统一到这里，口径与 fmtTime 一致（24h、空值 '—'）。 */
+export function fmtDate(ts: number | null | undefined): string {
+  if (ts == null || !Number.isFinite(ts)) return '—'
+  return new Date(ts).toLocaleDateString('zh-CN', { hour12: false })
+}
+
 /** 耗时：秒/毫秒自动切换；空值如实 '—' */
 export function fmtMs(ms: number | null | undefined): string {
   if (ms == null || !Number.isFinite(ms)) return '—'

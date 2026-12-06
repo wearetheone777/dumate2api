@@ -72,7 +72,9 @@ function hostOf(raw) {
 // **生产域候选只在 base 也属于生产域时才追加**：用户把 DUMATE_WEB_BASE 指到
 // 自建/测试环境后，容灾回落到 console.bce.baidu.com 等于把测试环境的 Cookie
 // 发给生产租户。凭证不能跨环境重放，所以自建 base 只有它自己一个候选。
-const PROD_WEB_HOSTS = new Set(['www.dumate.cn', 'dumate.cn']);
+// dumate.baidu.com 是同一套网页接口的另一条生产入口（2026-12-03 issue #19：
+// growth-plan 端点只在该域可用）。用户把 BASE 指到它时也要能用 console 容灾。
+const PROD_WEB_HOSTS = new Set(['www.dumate.cn', 'dumate.cn', 'dumate.baidu.com']);
 const WEB_ORIGIN = hostOf(WEB_BASE) || hostOf('https://www.dumate.cn');
 const TOKEN_HOSTS = [
   WEB_ORIGIN,

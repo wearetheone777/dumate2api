@@ -17,7 +17,8 @@
     <PageHeader title="账号管理" sub="网页凭证账号池：签到、抽奖、积分与模型轮询">
       <template #actions>
         <TrashButton channel="dumate" @restored="load" />
-      </template>
+        <TableDensitySwitch />
+</template>
     </PageHeader>
 
     <a-alert type="info" show-icon>
@@ -40,7 +41,7 @@
             共 {{ accounts.length }} 个 · 启用 {{ enabledCount }} 个
           </span>
         </div>
-        <a-space>
+        <a-space wrap>
           <a-tag v-if="readonly" color="default">viewer 只读</a-tag>
           <!-- load() 只在挂载/切通道/操作后触发：列表本身没有手动刷新入口，
                别处改了状态（如另一台设备登录）这里看不到。补一个与任务卡同款 -->
@@ -53,12 +54,20 @@
         </a-space>
       </div>
 
-      <a-empty v-if="!accounts.length" :description="readonly ? '还没有添加账号（viewer 无添加权限）' : '还没有添加账号'">
+      <!-- 三态：首次加载中 / 读取失败（loadError，见页头横幅）/ 真没账号。
+           原先「还没有添加账号」在加载与失败窗口都会出现，把「还不知道」
+           和「确实没有」混成一件事 -->
+      <a-spin v-if="loading && !accounts.length" size="small" />
+      <a-empty v-else-if="loadError" :description="`读取账号失败：${loadError}`" />
+      <a-empty v-else-if="!accounts.length" :description="readonly ? '还没有添加账号（viewer 无添加权限）' : '还没有添加账号'">
         <a-button v-if="!readonly" type="primary" @click="openAdd">添加第一个账号</a-button>
       </a-empty>
 
       <a-row v-else :gutter="[16, 16]">
-        <a-col v-for="a in sortedAccounts" :key="a.id" :span="8">
+        <!-- 响应式栅格：桌面三列（span 8），≤992px 两列，≤576px 单列。
+             原先只写 :span="8"，窄屏下三列各只剩 ~120px，
+             账号名/积分/操作按钮全被挤成竖排单字。 -->
+        <a-col v-for="a in pageAccounts" :key="a.id" :xs="24" :sm="12" :lg="8" :span="8">
           <a-card size="small" :bordered="true" class="h-full">
             <div class="flex items-start justify-between">
               <div>
@@ -74,7 +83,8 @@
                 :aria-label="`启用 ${a.name}`"
                 size="small"
                 :checked="a.enabled"
-                :disabled="readonly"
+                :loading="toggling[a.id]"
+                :disabled="readonly || toggling[a.id]"
                 @change="(v: boolean) => toggle(a, v)"
               />
             </div>
@@ -122,9 +132,13 @@
               <a-popconfirm v-if="!readonly" title="确定用掉一次抽奖机会？" @confirm="draw(a)">
                 <a-button size="small" :loading="busy[a.id]" :disabled="!a.lottery.remaining">抽奖</a-button>
               </a-popconfirm>
-              <a-button v-if="!readonly" size="small" type="link" @click="openProxy(a)">
-                代理{{ a.proxy ? '✓' : '' }}
-              </a-button>
+              <a-button
+                v-if="!readonly"
+                size="small"
+                type="link"
+                :title="a.proxy ? '已配置出站代理，点击修改' : '未配置出站代理，点击设置'"
+                @click="openProxy(a)"
+              >代理{{ a.proxy ? '（已配置）' : '' }}</a-button>
               <a-button size="small" type="link" @click="openDetail(a)">详情</a-button>
               <a-popconfirm v-if="!readonly" title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
                 <a-button size="small" type="link" danger>删除</a-button>
@@ -133,6 +147,21 @@
           </a-card>
         </a-col>
       </a-row>
+      <div v-if="sortedAccounts.length > DEFAULT_PAGE_SIZE" class="mt-3 flex items-center justify-between">
+        <span class="text-xs text-slate-400">
+          第 {{ safeAccountPage }} / {{ accountPageCount }} 页，共 {{ sortedAccounts.length }} 个账号
+        </span>
+        <a-pagination
+          size="small"
+          :current="safeAccountPage"
+          :page-size="accountPageSize"
+          :page-size-options="PAGE_SIZE_TEXT"
+          :total="sortedAccounts.length"
+          show-size-changer
+          show-quick-jumper
+          @change="onAccountPageChange"
+        />
+      </div>
     </a-card>
 
     <!-- 任务执行历史不在这里。它和签到/抽奖记录是同一份数据（task-runner
@@ -142,16 +171,21 @@
          跑完的即时反馈由上面的 lastRun 提示条给，历史去积分明细查。 -->
 
     <a-card title="任务与抽奖" :bordered="false">
-      <div class="flex items-center justify-between mb-3">
+      <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
         <span class="text-xs text-slate-500">
           可自动完成：发提示词给模型（QUERY_INPUT）、体验技能（USE_SKILL）。
           其余任务网页端无法自动做。
         </span>
-        <a-space>
+        <a-space wrap>
           <a-button size="small" :loading="loadingTasks" @click="refreshTasks">刷新</a-button>
           <a-button v-if="!readonly" size="small" :loading="runningTasks" @click="runTasks">跑任务</a-button>
-          <a-popconfirm v-if="!readonly" title="用掉所有账号的抽奖次数？抽奖不可撤回。" @confirm="drawAll">
-            <a-button type="primary" size="small" :loading="drawing">一键抽奖</a-button>
+          <a-popconfirm
+            v-if="!readonly"
+            :title="drawableCount ? `用掉 ${drawableCount} 个账号的抽奖次数？抽奖不可撤回。` : '当前没有可用的抽奖次数'"
+            :description="drawableCount ? `只影响有剩余次数的 ${drawableCount} 个账号（共 ${accounts.length} 个），抽完即扣。` : '先跑任务赚次数，或检查账号抽奖状态是否已刷新。'"
+            @confirm="drawAll"
+          >
+            <a-button type="primary" size="small" :loading="drawing" :disabled="!drawableCount">一键抽奖</a-button>
           </a-popconfirm>
         </a-space>
       </div>
@@ -170,7 +204,21 @@
         </template>
       </a-alert>
 
-      <div class="poll-bar flex items-center justify-between mb-3 p-3 rounded">
+      <a-alert
+        v-if="checkinDetail.length"
+        :type="checkinDetail.some((l) => l.includes('失败')) ? 'warning' : 'success'"
+        show-icon
+        class="mb-3"
+        message="最近一次批量签到（逐账号）"
+      >
+        <template #description>
+          <ul class="pl-4 mb-0 text-xs">
+            <li v-for="(l, i) in checkinDetail" :key="i">{{ l }}</li>
+          </ul>
+        </template>
+      </a-alert>
+
+      <div class="poll-bar flex items-center justify-between mb-3 p-3 rounded flex-wrap gap-2">
         <div>
           <div class="text-sm">
             <span class="font-medium">后台自动轮询</span>
@@ -188,12 +236,12 @@
             </template>
           </div>
         </div>
-        <a-space>
+        <a-space wrap>
           <LabSelect
             label="签到时刻（分）"
             v-model:value="schedMinutes"
             size="small"
-            style="width: 110px"
+            style="width: 110px; max-width: 100%"
             :options="minuteOptions"
             :disabled="readonly"
           />
@@ -222,7 +270,7 @@
       </a-alert>
 
       <a-table
-        size="small"
+        :size="tableSize()"
         :loading="loading"
         :pagination="false"
         :data-source="taskAccounts"
@@ -233,12 +281,17 @@
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
             <div>{{ record.name }}</div>
-            <div v-if="!record.ok" class="text-xs text-red-600">{{ record.error }}</div>
+            <div v-if="!record.ok" class="text-xs text-red-600">
+              <LongErrorCell :message="record.error || '任务执行失败'" :limit="90" />
+            </div>
           </template>
           <template v-else-if="column.key === 'tasks'">
             <div v-for="t in record.tasks" :key="t.task_id" class="text-xs leading-5">
-              <span :class="t.done ? 'text-green-700' : 'text-slate-400'">
-                {{ t.done ? '✓' : '○' }}
+              <!-- 用 AntD 图标而不是 ✓/○ 文本符号：符号字形随平台字体漂移，
+                   emoji/符号在 Windows 与 Linux 上观感不一致 -->
+              <span :class="t.done ? 'text-green-700' : 'text-slate-400'" class="inline-flex items-center">
+                <CheckCircleOutlined v-if="t.done" />
+                <ClockCircleOutlined v-else />
               </span>
               <span class="ml-1">{{ t.title }}</span>
               <a-tag
@@ -267,7 +320,12 @@
         <template #message>
           <span v-if="pool?.gateway_online">
             网关运行中 · 端口 {{ pool.gateway_port }} · 可用账号
-            {{ pool.health?.accounts_ready ?? 0 }} / {{ pool.health?.accounts_total ?? 0 }}
+            <!-- 网关在线但 health 缺失时如实显示「—」：后端在探测超时等
+                 情况下给 null，补 0 会报出一个不存在的「0 / 0」 -->
+            <template v-if="pool.health?.accounts_ready != null && pool.health?.accounts_total != null">
+              {{ pool.health.accounts_ready }} / {{ pool.health.accounts_total }}
+            </template>
+            <template v-else>—</template>
           </span>
           <span v-else>
             网关未启动（端口 {{ pool?.gateway_port ?? 9080 }}）
@@ -286,7 +344,7 @@
       </a-alert>
 
       <a-table
-        size="small"
+        :size="tableSize()"
         :pagination="false"
         :data-source="pool?.accounts ?? []"
         :columns="poolColumns"
@@ -329,7 +387,7 @@
       v-model:open="addOpen"
       title="添加账号"
       :footer="null"
-      width="560"
+      width="min(560px, calc(100vw - 32px))"
     >
       <a-tabs v-model:activeKey="addMode">
         <a-tab-pane key="browser" tab="浏览器登录（推荐）">
@@ -362,10 +420,12 @@
               :disabled="loginSession?.status === 'waiting'"
               @click="startBrowserLogin"
             >
-              {{ loginSession?.status === 'waiting' ? '等待登录中…' : '打开登录窗口' }}
+              {{ loginSession?.status === 'waiting' ? '等待登录中…' : loginSession?.status === 'timed_out' ? '重新发起登录' : '打开登录窗口' }}
             </a-button>
             <a-button
               v-if="loginSession?.status === 'waiting'"
+              :loading="canceling"
+              :disabled="canceling"
               @click="cancelBrowserLogin"
             >
               取消
@@ -445,7 +505,7 @@
     <a-drawer
       v-model:open="detailOpen"
       :title="`账号详情 · ${detail?.name ?? ''}`"
-      width="640"
+      width="min(640px, calc(100vw - 32px))"
     >
       <a-spin :spinning="detailLoading">
         <a-alert v-if="detailError" type="error" show-icon class="mb-3" :message="detailError"
@@ -519,7 +579,7 @@
           <div v-if="detail.lottery.prizes?.length" class="mb-4">
             <div class="text-sm font-medium mb-2">奖品池</div>
             <a-table
-              size="small"
+              :size="tableSize()"
               :pagination="false"
               :data-source="detail.lottery.prizes"
               :columns="prizeColumns"
@@ -530,7 +590,7 @@
           <div v-if="Array.isArray(detail.tasks) && detail.tasks.length" class="mb-4">
             <div class="text-sm font-medium mb-2">任务</div>
             <a-table
-              size="small"
+              :size="tableSize()"
               :pagination="false"
               :data-source="detail.tasks"
               :columns="taskColumns"
@@ -570,13 +630,17 @@
 </template>
 
 <script setup lang="ts">
+import { tableSize } from '@/stores/table'
+import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
+import { CheckCircleOutlined, ClockCircleOutlined } from '@ant-design/icons-vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import TrashButton from '@/components/TrashButton.vue'
 import ExpiringTag from '@/components/ExpiringTag.vue'
+import LongErrorCell from '@/components/LongErrorCell.vue'
 import { useExpiring } from '@/utils/expiringBadge'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 import { quietError, clearQuietError } from '@/utils/quietToast'
 import client from '@/api/client'
 import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy } from '@/stores/channel'
@@ -589,6 +653,7 @@ import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import type { WebAccount, AccountStatus, PoolData, PoolAccount } from '@/api/webaccounts'
 import { isAdmin } from '@/stores/auth'
 import { fmtNum, fmtTime } from '@/utils/format'
+import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS, pageCount, clampPage, pageSlice } from '@/utils/paging'
 
 // message 走 App.useApp() 的实例（App.vue 已包 <a-app>），静态 import 拿不到上下文
 const { message } = App.useApp()
@@ -615,6 +680,23 @@ const loading = ref(false)
 // 25~30 天区间，窗口必须 ≥30 天才不会恒空）；按紧迫度把临期账号排前面
 const { entryOf, preferredOf, loadExpiring, reorder, expFresh, expWindow } = useExpiring('dumate')
 const sortedAccounts = computed(() => reorder(accounts.value, (x) => x.id))
+
+// 账号卡片网格分页：几十个账号时一页渲染几百个 a-card + 多个按钮/弹窗，
+// 首次加载和切换到本页都会明显卡顿。沿用 utils/paging 的口径
+// （全量 → 筛选 → 排序 → 切页），只对超过默认页大小的列表显示分页条。
+const accountPageSize = ref<number>(DEFAULT_PAGE_SIZE)
+const accountPage = ref(1)
+const accountPageCount = computed(() => pageCount(sortedAccounts.value.length, accountPageSize.value))
+const safeAccountPage = computed(() => clampPage(accountPage.value, sortedAccounts.value.length, accountPageSize.value))
+const pageAccounts = computed(() => pageSlice(sortedAccounts.value, safeAccountPage.value, accountPageSize.value))
+const PAGE_SIZE_TEXT = PAGE_SIZE_OPTIONS.map((n) => String(n))
+function onAccountPageChange(p: number, size?: number) {
+  if (size != null) { accountPageSize.value = size; accountPage.value = 1; return }
+  accountPage.value = clampPage(p, sortedAccounts.value.length, accountPageSize.value)
+}
+// 删除/新增账号或切通道后列表条数变化，回第一页避免停在越界空页
+watch(() => accounts.value.length, () => { accountPage.value = 1 })
+
 const loginUrl = ref('')
 const loginSteps = ref<string[]>([])
 const addOpen = ref(false)
@@ -626,6 +708,9 @@ const detailLoading = ref(false)
 const detailError = ref('')
 const detail = ref<AccountStatus | null>(null)
 const busy = reactive<Record<number, boolean>>({})
+// 启停开关的在途标记：与 busy 分开——busy 覆盖签到/抽奖/刷新，
+// 混用会让开关操作时把签到按钮也转圈
+const toggling = reactive<Record<number, boolean>>({})
 const probing = reactive<Record<number, boolean>>({})
 const pool = ref<PoolData | null>(null)
 const taskAccounts = ref<any[]>([])
@@ -637,6 +722,8 @@ const drawing = ref(false)
 const lastRun = ref('')
 // 最近一次跑任务的逐条明细（任务名 / 耗时 / 真实积分）
 const taskRunDetail = ref<string[]>([])
+// 最近一次批量签到的逐条明细：失败原因与「今日已签」不能只停在 toast 里
+const checkinDetail = ref<string[]>([])
 
 // 任务执行历史列表已移走（并入「积分明细 → 操作流水」），这里只保留
 // 本次跑完的即时反馈。用户切到积分明细时会重新拉取，本页不再持有那份列表。
@@ -658,6 +745,13 @@ const form = reactive({ name: '', cookie: '' })
 const addMode = ref<'browser' | 'manual'>('browser')
 const browserAvailable = ref(true)
 const loginSession = ref<any>(null)
+// 浏览器登录的本地总超时：后端在授权页过期后可能一直回 waiting，
+// 没有客户端截止时间弹窗会永久转圈（Qoder / TRAE 都有 5 分钟超时，这里补上）
+const LOGIN_TIMEOUT_MS = 5 * 60 * 1000
+const loginWaited = ref('')
+let loginStartedAt = 0
+// 取消浏览器登录的在途标记：取消是一次 POST，期间再点会重复发请求
+const canceling = ref(false)
 let pollTimer: any = null
 // 连续失败计数：后端重启期间恒定 1.5s 重打是风暴，指数退避封顶 15s
 let pollFails = 0
@@ -667,6 +761,7 @@ let addCloseTimer: ReturnType<typeof setTimeout> | null = null
 const loginAlertType = computed(() => {
   const s = loginSession.value?.status
   if (s === 'waiting') return 'info'
+  if (s === 'timed_out') return 'error'
   if (s === 'success' || s === 'saved') return 'success'
   if (s === 'failed') return 'error'
   return 'warning'
@@ -674,7 +769,8 @@ const loginAlertType = computed(() => {
 const loginAlertText = computed(() => {
   const s = loginSession.value
   if (!s) return ''
-  if (s.status === 'waiting') return '已打开登录窗口，请在其中完成登录…'
+  if (s.status === 'waiting') return `已打开登录窗口，请在其中完成登录…（${loginWaited.value}）`
+  if (s.status === 'timed_out') return `登录等待超时（5 分钟）：${s.message || '请重新发起'}`
   if (s.status === 'saved') return `已添加账号：${s.account?.name ?? ''}`
   if (s.status === 'success') return '登录成功，正在保存…'
   if (s.status === 'cancelled') return '已取消'
@@ -702,6 +798,8 @@ const poolColumns = [
 ]
 
 const enabledCount = computed(() => accounts.value.filter((a) => a.enabled).length)
+// 「一键抽奖」的实际影响范围：只有剩余次数 > 0 的账号会被扣次数
+const drawableCount = computed(() => accounts.value.filter((a) => (a.lottery.remaining ?? 0) > 0).length)
 
 // 本月日历：把 sign_in_days 里的日期映射到 1..今天
 const monthDays = computed(() => {
@@ -722,7 +820,9 @@ function checkinText(r: string) {
   return r === 'claimed' ? '已签到' : r === 'already' ? '今日已签' : r === 'failed' ? '签到失败' : '未签到'
 }
 function checkinColor(r: string) {
-  return r === 'claimed' || r === 'already' ? 'green' : r === 'failed' ? 'red' : 'default'
+  // 「未签到」与 Qoder/TRAE/WorkBuddy 账号卡同用橙色（待办提醒），
+  // 不要落成灰色——灰色在本站表示「未知/不适用」。
+  return r === 'claimed' || r === 'already' ? 'green' : r === 'failed' ? 'red' : 'orange'
 }
 
 // 自动刷新挂的 load() 走 quietError 去重；手动点刷新必须先清键，否则连续失败
@@ -865,7 +965,12 @@ async function drawAll() {
     } else {
       const won: string[] = []
       data.results.forEach((r: any) => (r.won || []).forEach((w: any) => won.push(w.name)))
+      // 逐账号失败必须留在结果里：只报总次数会把失败账号藏进「抽了 N 次」
+      const failed = (data.results || []).filter((r: any) => r.ok === false)
       lastRun.value = `抽了 ${data.drawn_count} 次` + (won.length ? `，抽到：${won.join('、')}` : '')
+        + (failed.length
+          ? `；${failed.length} 个账号失败：${failed.slice(0, 3).map((r: any) => `${r.name || '#' + r.id}（${r.error || '未说明'}）`).join('、')}${failed.length > 3 ? ' 等' : ''}`
+          : '')
     }
     await loadTasks()
   } catch (e: any) {
@@ -917,6 +1022,8 @@ async function startBrowserLogin() {
     const { data } = await client.post('/web-accounts/login/start', { name: form.name })
     loginSession.value = data
     message.info('已打开登录窗口，请在其中登录')
+    loginStartedAt = Date.now()
+    loginWaited.value = '已等待 0s / 上限 5 分钟'
     stopPoll()
     pollTimer = setInterval(pollLogin, 1500)
   } catch (e: any) {
@@ -925,6 +1032,14 @@ async function startBrowserLogin() {
 }
 
 async function pollLogin() {
+  // 本地截止时间：后端仍报 waiting 也不能让用户永久看着转圈
+  const waited = Date.now() - loginStartedAt
+  loginWaited.value = `已等待 ${Math.round(waited / 1000)}s / 上限 5 分钟`
+  if (waited > LOGIN_TIMEOUT_MS) {
+    stopPoll()
+    loginSession.value = { status: 'timed_out', message: '登录等待超时（5 分钟），请重新打开登录窗口' }
+    return
+  }
   const q = form.name ? `?name=${encodeURIComponent(form.name)}` : ''
   try {
     const { data } = await client.get(`/web-accounts/login/poll${q}`)
@@ -947,15 +1062,33 @@ async function pollLogin() {
     pollFails += 1
     if (pollFails >= 3) {
       stopPoll()
+      // 复位状态：loginSession 还停在 waiting 会让主按钮保持 disabled、文案仍是
+      // 「等待登录中…」，与 toast 里「可重新点登录」矛盾——用户点不了。
+      loginSession.value = { status: 'timed_out', message: '轮询登录状态失败，请重新发起登录' }
       message.error(e?.response?.data?.error || '轮询登录状态失败，已停止（可重新点「浏览器登录」）')
     }
   }
 }
 
 async function cancelBrowserLogin() {
-  stopPoll()
-  await client.post('/web-accounts/login/cancel')
-  loginSession.value = null
+  if (canceling.value) return
+  canceling.value = true
+  try {
+    stopPoll()
+    await client.post('/web-accounts/login/cancel')
+    loginSession.value = null
+    message.success('已取消浏览器登录')
+  } catch (e: any) {
+    // 取消失败时把轮询接回来并保留会话：否则弹窗卡在「等待登录中」，
+    // 唯一出路是关掉重开
+    message.error(e?.response?.data?.error || e?.message || '取消失败')
+    if (loginSession.value?.status === 'waiting') {
+      stopPoll()
+      pollTimer = setInterval(pollLogin, 1500)
+    }
+  } finally {
+    canceling.value = false
+  }
 }
 
 async function saveManual() {
@@ -1043,8 +1176,21 @@ async function importDesktop() {
   }
 }
 
-async function toggle(a: WebAccount, v: boolean) {  await client.patch(`/web-accounts/${a.id}`, { enabled: v })
-  await load()
+async function toggle(a: WebAccount, v: boolean) {
+  if (toggling[a.id]) return
+  toggling[a.id] = true
+  try {
+    await client.patch(`/web-accounts/${a.id}`, { enabled: v })
+    message.success(v ? '已启用' : '已停用')
+    await load()
+  } catch (e: any) {
+    // 失败必须回滚开关：它停在用户点的位置就与服务端不一致了，
+    // 而界面毫无提示会被读成「已经生效」
+    message.error(e?.response?.data?.error || e?.message || '切换失败')
+    await load()
+  } finally {
+    toggling[a.id] = false
+  }
 }
 
 async function remove(a: WebAccount) {
@@ -1064,6 +1210,9 @@ async function checkin(a: WebAccount) {
     if (data.ok) message.success(data.already ? `${a.name} 今日已签到` : `${a.name} 签到成功`)
     else message.error(`${a.name} 签到失败：${data.error}`)
     await load()
+  } catch (e: any) {
+    // 网络断/接口 500 也要有回执，不能只在按钮转圈结束后什么都没发生
+    message.error(`${a.name} 签到失败：${e?.response?.data?.error || e?.message || '请求失败'}`)
   } finally {
     busy[a.id] = false
   }
@@ -1074,7 +1223,17 @@ async function checkinAll() {
   try {
     const { data } = await client.post('/web-accounts/checkin-all')
     const { ok_count, fail_count } = data
-    if (fail_count) message.warning(`签到完成：成功 ${ok_count}，失败 ${fail_count}`)
+    // 0 个账号不是「全部签到成功（0 个账号）」——先说清没得签，再谈成败
+    if (!(data.results || []).length) {
+      checkinDetail.value = []
+      message.info('没有可签到的账号（可能全部停用，或还没添加账号）')
+      return
+    }
+    // 原来的 toast 只给 ok/fail 计数：失败账号名、错误原因、「今日已签」
+    // 全部丢失。逐条结果写进批量卡的可展开明细，与 runTasks 同口径
+    checkinDetail.value = (data.results || []).map((r: any) =>
+      `${r.name || r.account || '账号'}：${r.already ? '今日已签' : r.ok ? '签到成功' : `失败——${r.error || '未说明原因'}`}`)
+    if (fail_count) message.warning(`签到完成：成功 ${ok_count}，失败 ${fail_count}（失败明细见下方）`)
     else message.success(`全部签到成功（${ok_count} 个账号）`)
     await load()
   } finally {
@@ -1090,6 +1249,8 @@ async function draw(a: WebAccount) {
     if (r?.ok) message.success('抽奖完成，详情里可看结果')
     else message.error(r?.error || '抽奖失败')
     await load()
+  } catch (e: any) {
+    message.error(`抽奖失败：${e?.response?.data?.error || e?.message || '请求失败'}`)
   } finally {
     busy[a.id] = false
   }
@@ -1101,6 +1262,8 @@ async function refreshStatus(a: WebAccount) {
     await client.get(`/web-accounts/${a.id}/status`)
     message.success('已刷新')
     await load()
+  } catch (e: any) {
+    message.error(`刷新失败：${e?.response?.data?.error || e?.message || '请求失败'}`)
   } finally {
     busy[a.id] = false
   }

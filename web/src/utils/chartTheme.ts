@@ -15,10 +15,14 @@
 // 由 stores/theme.ts 在切换时调用 applyChartDark() 原地改值，
 // 页面再监听 'lab:theme' 事件重绘 setOption——顺序是「先改常量、后重绘」，
 // 反过来的话重绘读到的还是旧色。
+//
+// 本文件**刻意不 import echarts**（第二轮性能复查）：这里只有纯常量与
+// 纯函数，一个 echarts 运行时对象都不碰。echarts 的运行时 import 收在
+// utils/chartInit.ts 里——否则 stores/theme.ts（只要 applyChartDark）
+// 会被整条 echarts 依赖链拖进首屏关键路径，实测让每个页面首屏都白下
+// 572 kB echarts。ensureChart 也随之搬去了 chartInit.ts。
 
 import { reactive } from 'vue'
-import * as echarts from 'echarts/core'
-import type { ECharts } from 'echarts/core'
 
 /** 分类色槽位（固定顺序，取前 N 个，不循环） */
 const SERIES_LIGHT = ['#0284c7', '#d97706', '#059669', '#db2777'] as const
@@ -56,18 +60,6 @@ const INK_DARK = {
 
 /** 图表 chrome（响应式，用法不变：INK.primary / INK.muted …） */
 export const INK: typeof INK_LIGHT = reactive({ ...INK_LIGHT })
-
-/**
- * 确保实例挂在**当前** DOM 上。仪表盘的图表容器在 `v-if`（按通道分支）里，
- * 切通道销毁重建 DOM 后，模块变量仍指向旧实例——`setOption` 画在已脱离
- * DOM 的旧 canvas 上，新画布永远空白（确定性复现）。init 前判 DOM 归属，
- * 失联就 dispose 旧的并重建。
- */
-export function ensureChart(inst: ECharts | null, el: HTMLElement): ECharts {
-  if (inst && inst.getDom() === el) return inst
-  inst?.dispose()
-  return echarts.init(el)
-}
 
 /** 数值紧凑格式：1.2M / 34K / 567 */
 export function compactNum(v: number): string {

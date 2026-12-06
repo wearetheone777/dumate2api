@@ -63,7 +63,7 @@
             <div class="bubble" :class="m.role === 'user' ? 'bubble-user' : 'bubble-bot'">
               <!-- 思维链：默认折叠，正文才是要看的 -->
               <div v-if="m.reasoning" class="reason">
-                <button class="reason-toggle" @click="m.showReasoning = !m.showReasoning">
+                <button class="reason-toggle" :aria-expanded="!!m.showReasoning" :aria-label="`${m.showReasoning ? '收起' : '展开'}思维链（${m.reasoning.length} 字）`" @click="m.showReasoning = !m.showReasoning">
                   <BulbOutlined />
                   思维链
                   <span class="reason-len num">{{ m.reasoning.length }} 字</span>
@@ -88,6 +88,7 @@
 
             <!-- 元信息：实测消耗、账号、token、耗时 -->
             <div v-if="m.role === 'assistant' && !m.streaming" class="meta">
+              <span v-if="m.interrupted" class="chip chip-cost">已中断（只收到部分内容）</span>
               <span class="chip chip-cost num" :class="{ muted: m.cost === null || m.cost === undefined }">
                 <ThunderboltOutlined />
                 <template v-if="m.cost !== null && m.cost !== undefined">{{ fmtNum(m.cost, 6) }} 积分</template>
@@ -205,7 +206,7 @@ import { onBeforeUnmount, computed, nextTick, onMounted, ref, watch } from 'vue'
 import {
   ReloadOutlined, DeleteOutlined, UserOutlined, RobotOutlined,
   SendOutlined, LoadingOutlined, BulbOutlined, DownOutlined,
-  ExclamationCircleOutlined, CommentOutlined,
+  ExclamationCircleOutlined, CommentOutlined, ThunderboltOutlined,
 } from '@ant-design/icons-vue'
 import client from '@/api/client'
 import { agentSetupApi } from '@/api/agentsetup'
@@ -215,6 +216,7 @@ import { channelStore, CHANNELS, isDirectChannel } from '@/stores/channel'
 import { qwenworkApi as qwenApi } from '@/api/qwenwork'
 import { traeworkApi } from '@/api/traework'
 import { qoderApi } from '@/api/qoder'
+import { errText, withActionHint } from '@/utils/errText'
 import type { ChatLabModels } from '@/api/chatlab'
 
 const labTab = ref('chat')
@@ -252,6 +254,8 @@ interface ChatMessage {
   account?: string
   usage?: { input: number; output: number; total: number }
   ms?: number
+  /** 被中断（切通道/主动 abort）——半截正文不能伪装成正常完成的短回答 */
+  interrupted?: boolean
 }
 
 const models = ref<ChatLabModels | null>(null)
@@ -328,7 +332,7 @@ async function loadWbModels() {
   } catch (e: any) {
     // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
     // 写错前判通道：旧通道的慢失败不能把新通道的横幅挂错
-    if (labChannel.value === 'workbuddy') modelsError.value = e?.response?.data?.error || e?.message || '加载WorkBuddy模型表失败'
+    if (labChannel.value === 'workbuddy') modelsError.value = withActionHint(e?.response?.data?.error || e?.message || '加载WorkBuddy模型表失败')
   } finally {
     wbModelsLoading.value = false
   }
@@ -370,7 +374,7 @@ async function loadQdModels() {
   } catch (e: any) {
     // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
     // 写错前判通道：旧通道的慢失败不能把新通道的横幅挂错
-    if (labChannel.value === 'qoder') modelsError.value = e?.response?.data?.error || e?.message || '加载Qoder模型表失败'
+    if (labChannel.value === 'qoder') modelsError.value = withActionHint(e?.response?.data?.error || e?.message || '加载Qoder模型表失败')
   } finally {
     qdModelsLoading.value = false
   }
@@ -410,7 +414,7 @@ async function loadTwModels() {
   } catch (e: any) {
     // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
     // 写错前判通道：旧通道的慢失败不能把新通道的横幅挂错
-    if (labChannel.value === 'traework') modelsError.value = e?.response?.data?.error || e?.message || '加载TRAE模型表失败'
+    if (labChannel.value === 'traework') modelsError.value = withActionHint(e?.response?.data?.error || e?.message || '加载TRAE模型表失败')
   } finally {
     twModelsLoading.value = false
   }
@@ -434,7 +438,7 @@ async function loadQwModels() {
   } catch (e: any) {
     // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
     // 写错前判通道：旧通道的慢失败不能把新通道的横幅挂错
-    if (labChannel.value === 'qwenwork') modelsError.value = e?.response?.data?.error || e?.message || '加载千问模型表失败'
+    if (labChannel.value === 'qwenwork') modelsError.value = withActionHint(e?.response?.data?.error || e?.message || '加载千问模型表失败')
   } finally {
     qwModelsLoading.value = false
   }
@@ -556,7 +560,7 @@ async function loadModels() {
   } catch (e: any) {
     // 原实现无 catch：失败只剩 console（游离 rejection）。模型表是本页
     // 一切操作的前提，失败要在页面里明示，不能让用户对着空下拉猜
-    modelsError.value = e?.response?.data?.error || '加载模型表失败'
+    modelsError.value = withActionHint(errText(e, '加载模型表失败'))
   } finally {
     modelsLoading.value = false
   }
@@ -586,6 +590,13 @@ function onEnter(e: KeyboardEvent) {
 }
 
 function clearChat() {
+  // 流式在途时清空会留下孤儿流：SSE 继续写已清空的列表，且 sending 卡在 true
+  // （发送键和输入框被永久禁用）。先 abort 并复位 in-flight 标志，再清列表。
+  if (streamCtl) {
+    streamCtl.abort()
+    streamCtl = null
+  }
+  sending.value = false
   messages.value = []
   // 基准重置：否则「本次消耗」会把清空前的那部分也算进来
   client.post('/chatlab/session-cost/reset').then(() => loadSessionCost()).catch(() => {})
@@ -657,6 +668,7 @@ async function send() {
       const j = await resp.json().catch(() => ({}))
       throw new Error(j.error || `HTTP ${resp.status}`)
     }
+
     const reader = resp.body!.getReader()
     const decoder = new TextDecoder()
     let buf = ''
@@ -679,7 +691,7 @@ async function send() {
         }
         else if (evt.type === 'meta') { target.account = evt.account }
         else if (evt.type === 'usage') { target.usage = evt.usage }
-        else if (evt.type === 'error') { target.error = evt.error }
+        else if (evt.type === 'error') { target.error = withActionHint(evt.error || '请求失败') }
         else if (evt.type === 'done') {
           target.usage = evt.usage
           target.account = evt.account || target.account
@@ -693,10 +705,14 @@ async function send() {
     await loadSessionCost()
   } catch (e: any) {
     if (e?.name === 'AbortError') {
-      // 用户切通道/离开页面主动中断——不是请求失败，不往消息上贴错误
+      // 用户切通道/离开页面主动中断——不是请求失败，不往消息上贴错误；
+      // 但半截正文必须打上「已中断」，否则 meta 行会把它呈现成正常完成
       target.streaming = false
+      target.interrupted = true
     } else {
-      target.error = e?.message || '请求失败'
+      // 非流式路径的 axios 失败只有一句「Request failed with status code 503」，
+      // 后端 error 字段丢了；这里统一走 errText + 下一步指引，别让用户对着状态码猜
+      target.error = withActionHint(streamMode.value === 'plain' ? errText(e, '请求失败') : (e?.message || '请求失败'))
       target.streaming = false
     }
   } finally {
@@ -725,9 +741,17 @@ onMounted(async () => {
 
 <style scoped>
 /* 整页铺满内容区：对话要占满高度，输入框贴底。
-   纵向布局与间距由全局 .page（flex + gap）负责，这里只补高度 */
+   纵向布局与间距由全局 .page（flex + gap）负责，这里只补高度。
+   顶栏高度走 --lab-header-h（MainLayout 实测写入）：桌面 58px，
+   ≤1366px 顶栏换行后会变高——原先写死 96px 会让对话区被顶栏盖住。
+   上下各留 20px 余量给内容区的 margin 与页面 gap。 */
 .chatlab {
-  height: calc(100vh - 96px);
+  height: calc(100vh - var(--lab-header-h, 58px) - 40px);
+  /* 手机软键盘弹出时 100vh 不随视觉视口收缩，输入区会被顶到屏幕外。
+     支持 dvh 的浏览器（现代移动端）改用动态视口高度，键盘一弹高度跟着缩，
+     发送键始终留在可视区内；不支持的老浏览器保留上面的 vh 兜底。 */
+  height: calc(100dvh - var(--lab-header-h, 58px) - 40px);
+  min-height: 480px;
 }
 
 .lab-tabs {
@@ -766,7 +790,7 @@ onMounted(async () => {
 .snippet-code {
   background: var(--lab-bg-2);
   border: 1px solid var(--lab-border);
-  border-radius: 6px;
+  border-radius: var(--lab-radius-xs);
   padding: 10px 12px;
   overflow-x: auto;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -826,14 +850,14 @@ onMounted(async () => {
   width: 64px;
   height: 64px;
   border-radius: 20px;
-  background: linear-gradient(135deg, var(--lab-primary-dim), rgba(8, 145, 178, 0.15));
+  background: linear-gradient(135deg, var(--lab-primary-dim), rgba(var(--lab-primary-base-rgb), 0.15));
   color: var(--lab-primary);
   font-size: 26px;
   display: flex;
   align-items: center;
   justify-content: center;
   margin-bottom: 20px;
-  box-shadow: 0 4px 16px rgba(8, 145, 178, 0.12);
+  box-shadow: 0 4px 16px rgba(var(--lab-primary-base-rgb), 0.12);
 }
 .empty-title {
   font-size: 17px;
@@ -856,7 +880,7 @@ onMounted(async () => {
   display: inline-block;
   margin-left: 6px;
   padding: 3px 12px;
-  border-radius: 999px;
+  border-radius: var(--lab-radius-pill);
   background: var(--lab-primary-dim);
   color: var(--lab-primary);
   font-family: var(--lab-mono);
@@ -893,7 +917,7 @@ onMounted(async () => {
   flex: none;
   width: 32px;
   height: 32px;
-  border-radius: 10px;
+  border-radius: var(--lab-radius-sm);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -902,9 +926,9 @@ onMounted(async () => {
   flex-shrink: 0;
 }
 .avatar-user {
-  background: linear-gradient(135deg, #0891b2, #0e7490);
-  color: #ffffff;
-  box-shadow: 0 2px 8px rgba(8, 145, 178, 0.25);
+  background: linear-gradient(135deg, var(--lab-primary-base), var(--lab-primary-deep));
+  color: var(--lab-on-primary-light);
+  box-shadow: 0 2px 8px rgba(var(--lab-primary-base-rgb), 0.25);
 }
 .avatar-bot {
   background: var(--lab-surface-3);
@@ -914,20 +938,20 @@ onMounted(async () => {
 
 .bubble {
   padding: 12px 16px;
-  border-radius: 14px;
+  border-radius: var(--lab-radius);
   font-size: 14px;
   line-height: 1.8;
   word-break: break-word;
   transition: box-shadow 0.2s ease;
 }
 .bubble-user {
-  background: linear-gradient(135deg, #0e7490, #155e75);
-  color: #e8faff;
+  background: linear-gradient(135deg, var(--lab-primary-deep), var(--lab-primary-darker));
+  color: var(--lab-on-primary-soft);
   border-top-right-radius: 4px;
-  box-shadow: 0 2px 12px rgba(14, 116, 144, 0.3);
+  box-shadow: 0 2px 12px rgba(var(--lab-primary-deep-rgb), 0.3);
 }
 .bubble-user:hover {
-  box-shadow: 0 4px 18px rgba(14, 116, 144, 0.38);
+  box-shadow: 0 4px 18px rgba(var(--lab-primary-deep-rgb), 0.38);
 }
 .bubble-bot {
   background: var(--lab-surface-2);
@@ -941,14 +965,14 @@ onMounted(async () => {
 .bubble-error {
   margin-top: 10px;
   padding: 8px 12px;
-  border-top: 1px dashed rgba(220, 38, 38, 0.35);
+  border-top: 1px dashed rgba(var(--lab-danger-base-rgb), 0.35);
   font-size: 12px;
   color: var(--lab-danger);
   display: flex;
   align-items: center;
   gap: 6px;
   background: var(--lab-danger-dim);
-  border-radius: 10px;
+  border-radius: var(--lab-radius-sm);
 }
 
 /* 思维链 */
@@ -962,7 +986,7 @@ onMounted(async () => {
   padding: 4px 12px;
   border: 1px solid var(--lab-border-strong);
   background: var(--lab-surface);
-  border-radius: 999px;
+  border-radius: var(--lab-radius-pill);
   font-size: 12px;
   color: var(--lab-text-sub);
   cursor: pointer;
@@ -972,6 +996,9 @@ onMounted(async () => {
   border-color: var(--lab-primary-line);
   color: var(--lab-primary);
   background: var(--lab-primary-dim);
+}
+.reason-toggle:active {
+  transform: scale(0.98);
 }
 .reason-len {
   color: var(--lab-text-mute);
@@ -990,7 +1017,7 @@ onMounted(async () => {
   background: var(--lab-bg-2);
   border: 1px solid var(--lab-border);
   border-left: 3px solid var(--lab-primary);
-  border-radius: 10px;
+  border-radius: var(--lab-radius-sm);
   font-size: 12px;
   line-height: 1.8;
   color: var(--lab-text-sub);
@@ -1045,7 +1072,7 @@ onMounted(async () => {
   align-items: center;
   gap: 4px;
   padding: 3px 10px;
-  border-radius: 999px;
+  border-radius: var(--lab-radius-pill);
   background: var(--lab-surface-2);
   border: 1px solid var(--lab-border);
   font-size: 11px;
@@ -1056,9 +1083,12 @@ onMounted(async () => {
   border-color: var(--lab-border-strong);
   background: var(--lab-surface);
 }
+.chip:active {
+  transform: scale(0.97);
+}
 .chip-cost {
   background: var(--lab-ok-dim);
-  border-color: rgba(5, 150, 105, 0.25);
+  border-color: rgba(var(--lab-ok-base-rgb), 0.25);
   color: var(--lab-ok);
   font-weight: 500;
 }
@@ -1122,6 +1152,9 @@ onMounted(async () => {
   font-weight: 600;
   font-family: var(--lab-mono);
 }
+/* 触屏可达尺寸：发送键是页面最常用的按钮，36×36 在触屏上偏小
+   （手指命中区 < 44px 容易误触旁边的东西）。桌面端保持 36px 的紧凑外观，
+   ≤768px 放大到 44×44。 */
 .send-btn {
   width: 36px;
   height: 36px;
@@ -1137,14 +1170,14 @@ onMounted(async () => {
   font-size: 15px;
 }
 .send-btn.ready {
-  background: linear-gradient(135deg, #0891b2, #0e7490);
-  color: #ffffff;
+  background: linear-gradient(135deg, var(--lab-primary-base), var(--lab-primary-deep));
+  color: var(--lab-on-primary-light);
   cursor: pointer;
-  box-shadow: 0 3px 12px rgba(8, 145, 178, 0.28);
+  box-shadow: 0 3px 12px rgba(var(--lab-primary-base-rgb), 0.28);
 }
 .send-btn.ready:hover {
   transform: translateY(-2px) scale(1.05);
-  box-shadow: 0 6px 20px rgba(8, 145, 178, 0.36);
+  box-shadow: 0 6px 20px rgba(var(--lab-primary-base-rgb), 0.36);
 }
 .send-btn.ready:active {
   transform: translateY(0) scale(1);
@@ -1160,11 +1193,31 @@ onMounted(async () => {
   opacity: 0.75;
 }
 
-/* 窄屏：模型下拉允许收缩换行，桌面（>=769px）保持 240px 不动 */
-@media (max-width: 768px) {
+/* 窄屏：模型下拉允许收缩换行。断点提到 1024px——768~1024px 这一档
+   试调模型名较长时 240px 的硬下限会把右侧「流式模式」挤走、整行错位。 */
+@media (max-width: 1024px) {
   .model-select {
     flex: 1 1 160px;
     min-width: 0;
+  }
+}
+
+/* 触屏命中区 ≥44px（发送键）。断点跟 pointer 而不是宽度——
+   触屏笔记本（宽屏 + coarse pointer）也该放大；
+   纯桌面窄窗口（1024px，无触屏）保持 36px 的紧凑外观。 */
+@media (max-width: 768px), (pointer: coarse) {
+  .send-btn {
+    width: 44px;
+    height: 44px;
+    font-size: 17px;
+  }
+  /* 输入区的三个下拉也是高频触控目标：AntD small 只有 24px，手指易点错 */
+  .bar-left :deep(.ant-select-single .ant-select-selector) {
+    height: 44px !important;
+  }
+  .bar-left :deep(.ant-select-selection-item),
+  .bar-left :deep(.ant-select-selection-placeholder) {
+    line-height: 42px !important;
   }
 }
 

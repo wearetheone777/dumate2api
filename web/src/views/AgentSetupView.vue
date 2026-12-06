@@ -50,7 +50,7 @@
               cancel-text="取消"
               @confirm="doRestore(c)"
             >
-              <a-button size="small" danger :disabled="!isAdmin">还原</a-button>
+              <a-button size="small" danger :loading="restoringId === c.id" :disabled="!isAdmin || !!restoringId">还原</a-button>
             </a-popconfirm>
           </a-space>
         </div>
@@ -62,6 +62,7 @@
     <!-- 最近一次写入的结果：备份路径、模型、推导出的上下文与上限。
          放页面上而不是弹窗——这些值是「依据」，用户会想边看边核对 -->
     <a-card v-if="lastResult" :bordered="false" title="最近一次写入">
+      <a-alert v-if="lastResultStale" type="warning" show-icon class="mb-3" :message="lastResultStale" />
       <a-descriptions :column="2" size="small" bordered>
         <a-descriptions-item label="客户端">{{ lastResult.client }}</a-descriptions-item>
         <a-descriptions-item label="通道">{{ lastResult.channel }}</a-descriptions-item>
@@ -125,6 +126,14 @@
             网关鉴权已强制开启，<span class="font-medium">留空会写入 nokey 占位，该客户端请求将被 401 拒绝</span>。
             只有明文已保存的 Key 能在这里选到。
           </div>
+          <!-- 首次使用引导：下拉为空既可能是「还没有 Key」，也可能是
+               旧 Key 明文未存。不说明的话用户会以为下拉坏了。 -->
+          <div v-if="keysLoaded && keyLoadErr" class="text-xs text-red-500 mt-1">
+            Key 列表读取失败（{{ keyLoadErr }}）——可直接在上面的输入框手填 token，或刷新页面重试。
+          </div>
+          <div v-else-if="keysLoaded && !keyOptions.length" class="text-xs text-amber-600 mt-1">
+            还没有可选的 Key（明文未存的老 Key 不会出现在这里）——先到「API Key」页签新建一把，或直接在上面的输入框手填 token。
+          </div>
         </a-form-item>
       </a-form>
       <!-- 写入前预览（P2-10）：这套东西直接改本机配置文件，合并规则（深合并 /
@@ -168,7 +177,7 @@
 
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
-import { App as AntApp } from 'ant-design-vue'
+import { App as AntApp } from '@/components/antd'
 import PageHeader from '@/components/PageHeader.vue'
 import client from '@/api/client'
 import { agentSetupApi, type SetupApplyResult, type SetupClient, type SetupPreviewResult } from '@/api/agentsetup'
@@ -187,12 +196,16 @@ const gateway = ref('')
 const dlgOpen = ref(false)
 const dlgClient = ref<SetupClient | null>(null)
 const saving = ref(false)
+// 还原在途的客户端 id：写操作，防重复触发（还原会覆盖本机配置）
+const restoringId = ref('')
 const applyError = ref('')
 // 写入前预览（P2-10）
 const preview = ref<SetupPreviewResult | null>(null)
 const previewing = ref(false)
 const previewError = ref('')
 const lastResult = ref<SetupApplyResult | null>(null)
+// 写入失败后，下方「最近一次写入」只剩历史价值——明确标出来防误读
+const lastResultStale = ref('')
 
 const form = reactive({
   channel: 'dumate',
@@ -210,6 +223,10 @@ const channelOptions = [
 ]
 
 const keyOptions = ref<Array<{ label: string; value: number }>>([])
+// 「Key 是否已经查过」：空下拉既可能是加载中、读取失败，也可能是真没有——
+// 只有加载完成后才提示，失败与「还没有」分开说
+const keysLoaded = ref(false)
+const keyLoadErr = ref('')
 const keyPlain = new Map<number, string>()
 
 function onPickKey(v: number | undefined) {
@@ -244,8 +261,12 @@ async function loadKeys() {
       .map((k) => ({ label: k.name, value: k.id }))
     keyPlain.clear()
     for (const k of list) if (k.plain) keyPlain.set(k.id, k.plain)
-  } catch (e) {
-    /* Key 列表拉不到不影响手填 token */
+    keyLoadErr.value = ''
+  } catch (e: any) {
+    // Key 列表拉不到不影响手填 token，但空下拉不能冒充「还没有 Key」
+    keyLoadErr.value = e?.response?.data?.error || e?.message || '读取 Key 列表失败'
+  } finally {
+    keysLoaded.value = true
   }
 }
 
@@ -296,23 +317,30 @@ async function doApply() {
       token: form.token.trim(),
     })
     lastResult.value = data
+    lastResultStale.value = ''
     message.success(`${dlgClient.value.name} 配置已写入`)
     dlgOpen.value = false
     await load()
   } catch (e: any) {
     applyError.value = e?.response?.data?.error || '写入失败'
+    // 写入失败时旧 lastResult 仍完整显示，会被当成刚才成功的结果
+    lastResultStale.value = `刚才写入失败：${applyError.value}——以下是上次成功写入的记录，不是本次结果`
   } finally {
     saving.value = false
   }
 }
 
 async function doRestore(c: SetupClient) {
+  if (restoringId.value) return
+  restoringId.value = c.id
   try {
     const { data } = await agentSetupApi.restore(c.id)
     message.success(`${c.name} 已还原（来源：${data.restoredFrom}）`)
     await load()
   } catch (e: any) {
     message.error(e?.response?.data?.error || '还原失败')
+  } finally {
+    restoringId.value = ''
   }
 }
 
@@ -330,7 +358,7 @@ onMounted(async () => {
   max-height: 320px;
   overflow: auto;
   border: 1px solid var(--lab-border-strong);
-  border-radius: 6px;
+  border-radius: var(--lab-radius-xs);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   line-height: 1.55;
@@ -344,7 +372,9 @@ onMounted(async () => {
 .diff-ctx { color: var(--lab-text-mute); }
 .diff-ln { width: 34px; text-align: right; color: var(--lab-text-mute); flex: none; }
 .diff-sign { width: 10px; flex: none; }
-.diff-txt { overflow: hidden; text-overflow: ellipsis; }
+/* flex 子项默认 min-width:auto —— 不写它就不肯收缩到容器宽度以下，
+   text-overflow:ellipsis 直接失效（长行不截断而是把盒子撑宽）。 */
+.diff-txt { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .setup-row {
   display: flex;
   align-items: center;

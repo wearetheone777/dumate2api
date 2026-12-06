@@ -1,8 +1,12 @@
 <template>
   <div class="page">
-    <PageHeader title="API Key" sub="网关鉴权密钥与来源白名单" />
+    <PageHeader title="API Key" sub="网关鉴权密钥与来源白名单">
+      <template #actions>
+        <TableDensitySwitch />
+      </template>
+    </PageHeader>
 
-    <a-alert v-if="loadErr" type="error" show-icon :message="loadErr" class="mb-1" />
+    <ErrorBanner :message="loadErr" cls="mb-1" />
 
     <a-alert
       :type="data?.require_key ? 'success' : data?.require_key === false ? 'warning' : 'info'"
@@ -26,7 +30,7 @@
           本页的 key 与白名单已生效保存，但只有开启鉴权后才会被校验。
           升级网关到最新版后鉴权自动强制开启。
         </span>
-        <span v-else>网关进程未启动或不可达，启动后刷新本页。</span>
+        <span v-else>网关进程未启动或不可达——在终端执行 <code>npm start</code>（或 <code>start.bat</code>）后刷新本页。</span>
       </template>
     </a-alert>
 
@@ -63,6 +67,14 @@
         </div>
         <a-space v-if="isAdmin">
           <a-button size="small" @click="ccDlg?.openDialog()">配置到 cc-switch</a-button>
+          <a-button
+            v-if="data?.keys?.length"
+            size="small"
+            class="ghost-btn"
+            @click="exportKeysCsv"
+          >
+            导出 CSV
+          </a-button>
           <a-button type="primary" size="small" @click="openCreate">新建 Key</a-button>
         </a-space>
       </div>
@@ -80,7 +92,7 @@
       </a-alert>
 
       <a-table
-        size="small"
+        :size="tableSize()"
         :loading="loading"
         :pagination="false"
         :data-source="data?.keys ?? []"
@@ -175,10 +187,12 @@
                 :aria-label="`启用 ${record.name}`"
                 size="small"
                 :checked="record.enabled"
+                :loading="keyBusy[record.id]"
+                :disabled="!!keyBusy[record.id]"
                 @change="(v: boolean) => toggle(record, v)"
               />
               <a-popconfirm v-if="isAdmin" :title="deleteHint(record)" @confirm="remove(record)">
-                <a-button type="link" size="small" danger>删除</a-button>
+                <a-button type="link" size="small" danger :loading="keyBusy[record.id]" :disabled="!!keyBusy[record.id]">删除</a-button>
               </a-popconfirm>
             </a-space>
           </template>
@@ -189,7 +203,10 @@
            data 为 null（读取中/读取失败）时不能说「还没有」——那是不知道，
            不是真没有；加载中由表格 :loading 表达，失败由页头横幅表达 -->
       <div v-if="data && !data.keys.length" class="hint-text mt-2">
-        还没有 API Key。{{ isAdmin ? '点右上角「新建 Key」签发第一把。' : '请联系管理员创建。' }}
+        <template v-if="isAdmin">
+          还没有 API Key。点右上角「新建 Key」签发第一把，再用上方「配置示例」接入客户端；cc-switch 可直接用「配置到 cc-switch」。
+        </template>
+        <template v-else>还没有 API Key。请联系管理员创建。</template>
       </div>
     </a-card>
 
@@ -199,8 +216,9 @@
       :confirm-loading="saving"
       @ok="save"
     >
-      <a-form layout="vertical">
-        <a-form-item label="名称" required>
+      <a-form ref="keyFormRef" :model="form" layout="vertical">
+        <a-form-item label="名称" name="name" required
+          :rules="[{ required: true, message: '请填名称' }]">
           <a-input v-model:value="form.name" placeholder="例如 生产环境" />
         </a-form-item>
         <a-form-item label="IP 白名单">
@@ -238,6 +256,9 @@
             placeholder="留空表示不限制；填写后仅允许这些模型名"
             :options="modelOptions"
           />
+          <div v-if="gatewayErr" class="text-xs text-orange-700 mt-1">
+            模型候选读取失败（{{ gatewayErr }}）——当前下拉为空不代表没有模型，可直接手填模型名
+          </div>
         </a-form-item>
         <a-form-item
           label="账号白名单"
@@ -273,10 +294,10 @@
           <a-input v-model:value="form.note" placeholder="可选" />
         </a-form-item>
         <a-form-item label="每日配额" extra="0 = 不限。超限后该 key 的请求一律 429（客户端自动退避），本地零点重置。适合把 key 发给别人时设上限。">
-          <a-space>
-            <a-input-number aria-label="请求数配额" v-model:value="form.quotaRequests" :min="0" :max="10000000" :precision="0" :step="100" style="width: 130px" />
+          <a-space wrap>
+            <a-input-number aria-label="请求数配额" v-model:value="form.quotaRequests" :min="0" :max="10000000" :precision="0" :step="100" style="width: 130px; max-width: 100%" />
             <span class="text-xs text-slate-400">次 / 日</span>
-            <a-input-number aria-label="Token 配额" v-model:value="form.quotaTokens" :min="0" :max="1e12" :precision="0" :step="10000" style="width: 150px" />
+            <a-input-number aria-label="Token 配额" v-model:value="form.quotaTokens" :min="0" :max="1e12" :precision="0" :step="10000" style="width: 150px; max-width: 100%" />
             <span class="text-xs text-slate-400">tokens / 日</span>
           </a-space>
         </a-form-item>
@@ -298,7 +319,7 @@
         class="mb-3"
       />
       <a-space-compact style="width: 100%">
-        <a-input :value="newToken" readonly />
+        <a-input :value="newToken" aria-label="新建的 API Key 明文" readonly />
         <a-button type="primary" @click="copyToken">复制</a-button>
       </a-space-compact>
       <div class="text-right mt-4">
@@ -307,10 +328,10 @@
     </a-modal>
 
     <!-- 查看完整 key：明文随 key 落盘后随时可取 -->
-    <a-modal v-model:open="viewOpen" title="查看 API Key" :footer="null" :width="560">
+    <a-modal v-model:open="viewOpen" title="查看 API Key" :footer="null" :width="'min(560px, calc(100vw - 32px))'">
       <div class="mb-2 text-slate-400">{{ viewKey?.name }}</div>
       <a-space-compact style="width: 100%">
-        <a-input :value="viewKey?.plain || ''" readonly />
+        <a-input :value="viewKey?.plain || ''" aria-label="API Key 明文" readonly />
         <a-button type="primary" @click="copyView">复制</a-button>
       </a-space-compact>
     </a-modal>
@@ -320,16 +341,21 @@
 </template>
 
 <script setup lang="ts">
+import { tableSize } from '@/stores/table'
+import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
+import ErrorBanner from '@/components/ErrorBanner.vue'
 import CcSwitchDialog from '@/components/CcSwitchDialog.vue'
-import { App as AntApp } from 'ant-design-vue'
+import { App as AntApp } from '@/components/antd'
 import dayjs, { type Dayjs } from 'dayjs'
 import client from '@/api/client'
 import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy, channelLabel } from '@/stores/channel'
 import { isAdmin } from '@/stores/auth'
 import type { ApiKey, KeysData } from '@/api/keys'
 import { fmtTime, compact } from '@/utils/format'
+import { errText } from '@/utils/errText'
+import { exportRowsCsv } from '@/utils/exportCsv'
 
 const data = ref<KeysData | null>(null)
 const loading = ref(false)
@@ -338,11 +364,14 @@ const loadErr = ref('')
 // message 走 App.useApp() 的上下文（App.vue 已包 <a-app>），静态方法拿不到主题上下文
 const { message } = AntApp.useApp()
 const modelOptions = ref<Array<{ label: string; value: string }>>([])
+const gatewayErr = ref('')
 const modalOpen = ref(false)
 const ccDlg = ref<InstanceType<typeof CcSwitchDialog> | null>(null)
 const tokenOpen = ref(false)
 const newToken = ref('')
 const saving = ref(false)
+// 行内启停/删除的在途标记：按 key id 记录，防确认弹窗连点与并发写
+const keyBusy = ref<Record<number, boolean>>({})
 const editing = ref<ApiKey | null>(null)
 const ipError = ref('')
 
@@ -391,6 +420,7 @@ const form = reactive({
   // 父 Key id（子 Key 模式）：undefined = 独立 Key
   parentId: undefined as number | undefined,
 })
+const keyFormRef = ref<any>(null)
 
 // 可选父 Key：只列独立 Key（两级限制），编辑时排除自己
 const parentOptions = computed(() =>
@@ -425,8 +455,15 @@ const columns = [
   { title: '状态', key: 'state', width: '7%' },
   { title: '限制', key: 'limits', width: '16%' },
   { title: '今日/限额', key: 'quota', width: '14%' },
-  { title: '用量', key: 'usage', width: '15%' },
-  { title: '有效期', key: 'expires', width: '10%' },
+  // 用量按请求数排：找「跑得最多/最少的 key」是高频操作；token 总数同列，
+  // 排序键取请求数（与显示的主数字一致，否则排序结果和看到的数字对不上）
+  { title: '用量', key: 'usage', width: '15%', sorter: (a: any, b: any) => (a.usage?.requests || 0) - (b.usage?.requests || 0) },
+  // 有效期按到期时间排：快过期的 key 需要优先处理；不过期（null）排最后
+  { title: '有效期', key: 'expires', width: '10%', sorter: (a: any, b: any) => {
+    const x = a.expires_at ?? Infinity
+    const y = b.expires_at ?? Infinity
+    return x - y
+  } },
   { title: '操作', key: 'action', width: '12%' },
 ]
 
@@ -463,6 +500,26 @@ function stateColor(k: ApiKey) {
   return 'green'
 }
 
+// 导出全部 key 为 CSV。导出的是列表已拉到的全部 key（全量展示，无分页），
+// 不含明文——明文只在查看弹窗里，导出列给前缀/通道/区域/用量/有效期，
+// 避免 CSV 落盘泄露完整 key（与「明文仅管理端查看」的口径一致）。
+function exportKeysCsv() {
+  const keys = data.value?.keys ?? []
+  if (!keys.length) { message.warning('还没有可导出的 Key'); return }
+  exportRowsCsv(
+    'dumate2api-keys.csv',
+    ['名称', '前缀', '通道', '区域', '状态', '今日请求', '今日Token', '有效期'],
+    keys,
+    (k: ApiKey) => [
+      k.name, k.prefix ?? '', k.channel ?? '', k.region ?? '',
+      k.enabled ? (k.expires_at && Date.now() > k.expires_at ? '已过期' : '启用') : '停用',
+      k.quota_today?.requests ?? '', k.quota_today?.tokens ?? '',
+      k.expires_at ? fmtTime(k.expires_at) : '不过期',
+    ],
+  )
+  message.success(`已导出 ${keys.length} 个 Key（不含明文）`)
+}
+
 const ipList = computed(() =>
   form.ipText.split('\n').map((s) => s.trim()).filter(Boolean),
 )
@@ -484,7 +541,11 @@ async function load() {
   try {
     const { data: g } = await client.get('/models/gateway-list')
     modelOptions.value = (g.data || []).map((m: any) => ({ label: m.id, value: m.id }))
-  } catch (e) { /* 网关没起也不影响 key 管理 */ }
+    gatewayErr.value = ''
+  } catch (e) {
+    // 网关没起不影响 key 管理，但空下拉会被读成「没有模型可选」
+    gatewayErr.value = errText(e, '模型候选读取失败')
+  }
 }
 
 function openCreate() {
@@ -525,41 +586,46 @@ function openEdit(k: ApiKey) {
 }
 
 async function save() {
+  if (saving.value) return
   ipError.value = ''
-  if (!form.name.trim()) {
-    message.error('名称不能为空')
+  // 表单就地校验：名称为空不该先发请求再回一句通用错误
+  try {
+    await keyFormRef.value?.validate()
+  } catch {
     return
   }
-  const items = ipList.value
-  if (items.length) {
-    const { data: check } = await client.post('/keys/check-ip', { items })
-    const bad = check.results.filter((r: any) => !r.ok)
-    if (bad.length) {
-      ipError.value = bad.map((b: any) => b.reason).join('；')
-      return
-    }
-  }
-
-  const payload: any = {
-    name: form.name.trim(),
-    ip_allowlist: items,
-    model_allowlist: form.models,
-    account_allowlist: form.accounts,
-    channel: form.channel,
-    region: form.region,
-    note: form.note,
-    expires_at: form.expiresAt ? form.expiresAt.valueOf() : null,
-    // 0 值字段不上送——后端 normalize 把缺省收敛成 null（不限）
-    daily_limit: {
-      ...(form.quotaRequests > 0 ? { requests: form.quotaRequests } : {}),
-      ...(form.quotaTokens > 0 ? { tokens: form.quotaTokens } : {}),
-    },
-    // 父 Key（子 Key 模式）：null = 独立 Key
-    parent_id: form.parentId ?? null,
-  }
-
+  // saving 从校验往返前就置位：IP 白名单校验也是一次请求，
+  // 期间确认按钮仍可点会重复发校验 + 重复保存
   saving.value = true
   try {
+    const items = ipList.value
+    if (items.length) {
+      const { data: check } = await client.post('/keys/check-ip', { items })
+      const bad = check.results.filter((r: any) => !r.ok)
+      if (bad.length) {
+        ipError.value = bad.map((b: any) => b.reason).join('；')
+        return
+      }
+    }
+
+    const payload: any = {
+      name: form.name.trim(),
+      ip_allowlist: items,
+      model_allowlist: form.models,
+      account_allowlist: form.accounts,
+      channel: form.channel,
+      region: form.region,
+      note: form.note,
+      expires_at: form.expiresAt ? form.expiresAt.valueOf() : null,
+      // 0 值字段不上送——后端 normalize 把缺省收敛成 null（不限）
+      daily_limit: {
+        ...(form.quotaRequests > 0 ? { requests: form.quotaRequests } : {}),
+        ...(form.quotaTokens > 0 ? { tokens: form.quotaTokens } : {}),
+      },
+      // 父 Key（子 Key 模式）：null = 独立 Key
+      parent_id: form.parentId ?? null,
+    }
+
     if (editing.value) {
       await client.patch(`/keys/${editing.value.id}`, payload)
       message.success('已保存')
@@ -578,6 +644,8 @@ async function save() {
 }
 
 async function toggle(k: ApiKey, v: boolean) {
+  if (keyBusy.value[k.id]) return
+  keyBusy.value[k.id] = true
   try {
     await client.patch(`/keys/${k.id}`, { enabled: v })
     message.success(v ? '已启用' : '已停用')
@@ -586,16 +654,22 @@ async function toggle(k: ApiKey, v: boolean) {
     // 失败要让开关回滚到真实状态（load 会拿服务端数据覆盖），并说明原因
     message.error(e?.response?.data?.error || '切换失败')
     await load()
+  } finally {
+    keyBusy.value[k.id] = false
   }
 }
 
 async function remove(k: ApiKey) {
+  if (keyBusy.value[k.id]) return
+  keyBusy.value[k.id] = true
   try {
     await client.delete(`/keys/${k.id}`)
     message.success('已删除')
     await load()
   } catch (e: any) {
     message.error(e?.response?.data?.error || '删除失败')
+  } finally {
+    keyBusy.value[k.id] = false
   }
 }
 

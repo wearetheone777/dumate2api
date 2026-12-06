@@ -21,6 +21,7 @@
       <!-- 行可点击：全局视野的下一步动作就是「去那条通道看明细」——
            点击 = 顶栏切通道 + 打开积分明细（积分明细五条通道都有） -->
       <div v-for="r in rows" :key="r.id" class="cb-row" role="button" tabindex="0"
+        :aria-label="`查看${r.label}通道的积分明细`"
         @click="goChannel(r)" @keydown.enter.prevent="goChannel(r)" @keydown.space.prevent="goChannel(r)">
         <div class="cb-cell">
           <div class="cb-name">{{ r.label }}</div>
@@ -135,21 +136,28 @@ onMounted(() => load())
 <style scoped>
 .cb-row {
   display: grid;
-  grid-template-columns: 1.1fr 1fr 0.7fr 1.8fr;
+  /* 四列有明确语义（名称 / 额度 / 账号数 / 末列说明），桌面保持原有
+     比例；768~1024px 这一档四列挤成细条、说明文字挤成竖排，改为两行两列。
+     minmax(0,…) 让列可以收缩（不写的话内容宽会把列顶开、比例失效）。 */
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 0.7fr) minmax(0, 1.8fr);
   gap: 12px;
   align-items: center;
   padding: 10px 8px;
   margin: 0 -8px;
   border-bottom: 1px solid var(--lab-border);
-  border-radius: 8px;
+  border-radius: var(--lab-radius-8);
   cursor: pointer;
   transition: background 0.15s ease;
 }
 .cb-row:hover {
-  background: rgba(34, 211, 238, 0.06);
+  background: rgba(var(--lab-primary-bright-rgb), 0.06);
 }
 .cb-row:focus-visible {
-  outline: 1px solid rgba(34, 211, 238, 0.5);
+  /* 浅色下亮青 (#22d3ee) 在白底上对比约 1.3:1，焦点环几乎不可见；
+     改用与全站 focus 环一致的 --lab-primary（浅色 #0891b2 / 深色 #22d3ee），
+     并保持 2px 宽度。 */
+  outline: 2px solid var(--lab-primary);
+  outline-offset: 1px;
 }
 .cb-row:last-of-type {
   border-bottom: none;
@@ -197,6 +205,13 @@ onMounted(() => load())
 }
 .cb-unknown {
   color: var(--lab-text-mute);
+}
+/* 中间档：四列在 768~1024px 挤成细条（说明文字竖排、账号数列压扁），
+   收敛成两列两行。768px 以下才是单列。 */
+@media (max-width: 1024px) {
+  .cb-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
 }
 @media (max-width: 768px) {
   .cb-row {

@@ -35,6 +35,33 @@
   /* 信号色：整站唯一强调色，用在选中态、主按钮、关键数值。
      浅底上用 cyan-600（#0891b2）——亮青 #22d3ee 在白底上对比不足 */
   --lab-primary: #0891b2;
+  /* 装饰渐变与「深色字压青底」用的固定档位：与页面原写死的色值逐字节相同，
+     深浅主题都不变——只有 --lab-primary 本身才随主题提亮 */
+  --lab-primary-base: #0891b2;
+  --lab-primary-deep: #0e7490;
+  --lab-primary-darker: #155e75;
+  --lab-on-primary-dark: #06232c;
+  --lab-on-primary-light: #ffffff;
+  --lab-on-primary-soft: #e8faff;
+  --lab-glow-cyan: #67e8f9;
+  --lab-glow-cyan-soft: #a5f3fc;
+  /* 装饰渐变 / 半透明阴影的历史色值，统一从这里取 RGB 分量，
+     避免页面各写一遍 rgba(8,145,178,…) 后在夜间主题里糊成一片 */
+  --lab-primary-base-rgb: 8, 145, 178;
+  --lab-primary-deep-rgb: 14, 116, 144;
+  --lab-primary-bright-rgb: 34, 211, 238;
+  --lab-ok-base-rgb: 5, 150, 105;
+  --lab-warn-base-rgb: 217, 119, 6;
+  --lab-danger-base-rgb: 220, 38, 38;
+  --lab-intl-base-rgb: 147, 51, 234;
+  /* 国际版按钮选中态文字色：浅色下底是 rgba(147,51,234,0.14) 叠白面（≈#e9ddf9），
+     #c084fc 在上面的对比只有 2.04:1（不可读），所以浅色用深一档的 #7e22ce（5.38:1）；
+     深色下底叠深面（≈#3a2a63），#c084fc 才有 4.7:1，在 html.dark 块里覆盖。 */
+  --lab-intl-on: #7e22ce;
+  --lab-ink-base-rgb: 16, 24, 40;
+  --lab-slate-base-rgb: 15, 23, 42;
+  --lab-white-rgb: 255, 255, 255;
+  --lab-black-rgb: 0, 0, 0;
   --lab-primary-dim: rgba(8, 145, 178, 0.08);
   --lab-primary-line: rgba(8, 145, 178, 0.28);
   --lab-primary-glow: rgba(8, 145, 178, 0.05);
@@ -42,6 +69,9 @@
   --lab-ok: #059669;
   --lab-ok-dim: rgba(5, 150, 105, 0.08);
   --lab-warn: #d97706;
+  /* 主题不变档：顶栏告警角标等小徽标原写死 #d97706，深浅两态都保持这一档，
+     不走会随主题提亮的 --lab-warn。 */
+  --lab-warn-base: #d97706;
   --lab-warn-dim: rgba(217, 119, 6, 0.08);
   --lab-danger: #dc2626;
   --lab-danger-dim: rgba(220, 38, 38, 0.08);
@@ -52,9 +82,43 @@
 
   --lab-radius: 14px;
   --lab-radius-sm: 10px;
+  /* 面板内小元件（徽标/代码块/头像/条形）与胶囊按钮的共享档位：
+     原先散落在各页 scoped 样式里的 6px / 7px / 999px */
+  --lab-radius-xs: 6px;
+  --lab-radius-pill: 999px;
+  /* 第 4 轮归一半径时漏掉的**精确档位**：8px / 7px 当时被就近并入
+     --lab-radius-sm(10px) / -xs(6px)，圆角实际变了（+2px / −1px），
+     与「同值等价」的迁移约定不符。这两个值在一批卡片行、芯片、徽标上
+     出现，要严格还原原视觉就得各自留一档，不能靠就近归并蒙过去。 */
+  --lab-radius-8: 8px;
+  --lab-radius-7: 7px;
+  /* 登录页专用大圆角档位：大卡 20px / 品牌标记 15px / 表单控件 12px。
+     这三个值只在登录页出现，但原先各自写死，归到 token 后全页一处可查。 */
+  --lab-radius-xl: 20px;
+  --lab-radius-brand: 15px;
+  --lab-radius-md: 12px;
+  /* 顶栏实测高度（MainLayout 用 ResizeObserver 写回）。桌面 58px；
+     ≤1366px 顶栏换行、≤768px 控件组再折行，高度会变——依赖它的
+     calc() 必须跟着走，所以这一格不能写死在页面里。 */
+  --lab-header-h: 58px;
   --lab-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 4px 14px rgba(16, 24, 40, 0.05);
   --lab-shadow-hover: 0 2px 4px rgba(16, 24, 40, 0.05), 0 12px 32px rgba(16, 24, 40, 0.10);
   --lab-shadow-card: 0 1px 3px rgba(16, 24, 40, 0.03), 0 2px 8px rgba(16, 24, 40, 0.04);
+  /* 按钮/小挂件的青色浮起阴影：原页面写死 rgba(8,145,178,…) 的
+     0.20 / 0.28 / 0.40 / 0.50 四档，几何各异但色值同源。
+     按钮基态与悬浮各一档（几何不同、透明度不同），logo-mark 另有一套。 */
+  --lab-shadow-primary-btn: 0 2px 8px rgba(var(--lab-primary-base-rgb), 0.20);
+  --lab-shadow-primary-btn-hover: 0 4px 14px rgba(var(--lab-primary-base-rgb), 0.28);
+  --lab-shadow-primary-sm: 0 2px 8px rgba(var(--lab-primary-base-rgb), 0.28);
+  --lab-shadow-primary-md: 0 4px 14px rgba(var(--lab-primary-base-rgb), 0.4);
+  --lab-shadow-primary-glow: 0 0 8px rgba(var(--lab-primary-base-rgb), 0.5);
+  --lab-shadow-primary-title: 0 0 8px rgba(var(--lab-primary-base-rgb), 0.3);
+  /* 状态点辉光：绿/黄/红三态的外围光晕，原 MainLayout 写死的三档
+     rgba 同色不同透明度，归到 token 后深浅主题都不漂。 */
+  --lab-shadow-ok-glow: 0 0 6px rgba(var(--lab-ok-base-rgb), 0.5);
+  --lab-shadow-ok-glow-strong: 0 0 6px rgba(var(--lab-ok-base-rgb), 0.6);
+  --lab-shadow-warn-glow: 0 0 6px rgba(var(--lab-warn-base-rgb), 0.5);
+  --lab-shadow-danger-glow: 0 0 6px rgba(var(--lab-danger-base-rgb), 0.5);
 
   /* 布局壳层：侧栏/顶栏比内容区深一档，靠明度分层（样式在各组件里，
      所以颜色必须走变量，否则夜间模式下要逐组件改） */
@@ -244,6 +308,14 @@ body::before {
   padding: 10px 12px !important;
   transition: background 0.15s ease;
 }
+/* 表格行密度（stores/table.ts）：上面的全站基线把 th/td 的 padding 钉成
+   10px 12px !important，会盖掉 a-table size="small" 自带的 8px——两档只剩
+   字号差、行高几乎一样，密度切换等于没生效（轮次 18 交叉回归发现）。
+   紧凑档补回 AntD small 的 8px；默认档保持现有 10/12 基线不变。 */
+.ant-table-small .ant-table-thead > tr > th,
+.ant-table-small .ant-table-tbody > tr > td {
+  padding: 8px 8px !important;
+}
 .ant-table-tbody > tr:nth-child(even) > td {
   /* 字面量：极淡 slate 底，只此一处用 rgba 字面值，归属 token 体系的 slate 底层（slate-900 按 1.2% 透明度） */
   background: var(--lab-zebra);
@@ -260,6 +332,37 @@ body::before {
 @media (max-width: 768px) {
   .ant-table-wrapper {
     overflow-x: auto;
+  }
+  /* ECharts 容器用 canvas，内部不参与 flex 收缩；页面里 <div ref style="height:…">
+     的裸图表容器没有 min-width:0 时在 390px 下会把卡片顶宽。 */
+  .page > .ant-card > div[style*='height'],
+  .page .ant-card-body > div[style*='height'] {
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+  }
+  /* AntD 描述列表在窄屏下表格布局会平分列宽，列内容被挤成竖排单字。
+     改为块布局：每组标签+值各占一行，长值整行可 wrap。 */
+  .ant-descriptions-view table,
+  .ant-descriptions-view tbody,
+  .ant-descriptions-view tr {
+    display: block;
+    width: 100%;
+  }
+  .ant-descriptions-row {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .ant-descriptions-item {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+  .ant-descriptions-item-label,
+  .ant-descriptions-item-content {
+    display: block;
+    width: 100%;
+    overflow-wrap: anywhere;
   }
 }
 
@@ -285,16 +388,24 @@ body::before {
   transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .ant-btn-primary {
-  color: #ffffff;
+  color: var(--lab-on-primary-light);
   font-weight: 600;
-  box-shadow: 0 2px 8px rgba(8, 145, 178, 0.20);
+  box-shadow: var(--lab-shadow-primary-btn);
 }
 .ant-btn-primary:hover {
-  box-shadow: 0 4px 14px rgba(8, 145, 178, 0.28);
+  box-shadow: var(--lab-shadow-primary-btn-hover);
   transform: translateY(-1px);
 }
 .ant-btn-primary:active {
   transform: translateY(0);
+}
+/* 禁用态：降低不透明度并去掉阴影，和「可点但还没点」区分开。
+   AntD 默认禁用色仍保留，只把「看起来像可点」的立体感撤掉。 */
+.ant-btn:disabled,
+.ant-btn[disabled] {
+  box-shadow: none !important;
+  transform: none !important;
+  cursor: not-allowed;
 }
 .ant-input,
 .ant-input-affix-wrapper,
@@ -313,12 +424,27 @@ body::before {
 
 /* ---------- 标签：去掉过重描边，走半透明底 ---------- */
 .ant-tag {
-  border-radius: 6px;
+  border-radius: var(--lab-radius-xs);
   font-size: 11px;
   font-weight: 500;
   border: 1px solid transparent;
   padding: 1px 8px;
   line-height: 18px;
+  transition: background 0.18s ease, border-color 0.18s ease, filter 0.18s ease;
+}
+/* 可点击标签（请求日志按账号过滤、余额趋势临期筛选）：
+   光标与 role="button" 已有，补 hover/active 让「可点」这件事在视觉上成立 */
+.ant-tag[role='button'] {
+  cursor: pointer;
+}
+.ant-tag[role='button']:hover {
+  filter: brightness(0.94);
+}
+html.dark .ant-tag[role='button']:hover {
+  filter: brightness(1.15);
+}
+.ant-tag[role='button']:active {
+  transform: scale(0.96);
 }
 
 /* ---------- 描述列表：标签/值分明 ---------- */
@@ -362,6 +488,122 @@ body::before {
 }
 .ant-modal-header {
   border-bottom: 1px solid var(--lab-border);
+}
+
+/* ---------- 窄屏/触屏：真实交互基线（轮次 15） ----------
+   24~32px 的小号按钮、开关、下拉在手指下点不准，尤其页头工具条与弹窗底部
+   这些「必须点中」的位置。这里只放大主要操作区的命中高度，表格行内按钮
+   保持紧凑（表格在 ≤768px 本就是横向滚动，不靠拉高行来解决可达性）。 */
+@media (max-width: 768px), (pointer: coarse) {
+  .page-head .actions .ant-btn,
+  .card-head-row .ant-btn,
+  .ant-card-extra .ant-btn,
+  .ant-card-body > .flex-wrap .ant-btn,
+  .ant-modal-footer .ant-btn,
+  .ant-modal-confirm-btns .ant-btn,
+  .ant-drawer-footer .ant-btn,
+  .ant-popconfirm-buttons .ant-btn,
+  .lab-header .ant-btn {
+    height: auto;
+    min-height: 44px;
+    line-height: 44px;
+    padding-block: 0;
+  }
+  .page-head .actions .ant-select-single .ant-select-selector,
+  .card-head-row .ant-select-single .ant-select-selector,
+  .ant-card-extra .ant-select-single .ant-select-selector,
+  .ant-card-body > .flex-wrap .ant-select-single .ant-select-selector,
+  .lab-header .ant-select-single .ant-select-selector {
+    height: 44px !important;
+  }
+  .page-head .actions .ant-select-selection-item,
+  .page-head .actions .ant-select-selection-placeholder,
+  .card-head-row .ant-select-selection-item,
+  .card-head-row .ant-select-selection-placeholder,
+  .ant-card-extra .ant-select-selection-item,
+  .ant-card-extra .ant-select-selection-placeholder,
+  .ant-card-body > .flex-wrap .ant-select-selection-item,
+  .ant-card-body > .flex-wrap .ant-select-selection-placeholder,
+  .lab-header .ant-select-selection-item,
+  .lab-header .ant-select-selection-placeholder {
+    line-height: 42px !important;
+  }
+  /* 下拉浮层同样按手指尺寸：选项 32px 高在手机上很容易点错相邻项 */
+  .ant-select-item-option {
+    min-height: 40px;
+    line-height: 40px;
+  }
+  .ant-dropdown-menu-item {
+    min-height: 40px;
+    line-height: 40px;
+  }
+  /* 开关本体只有 22px 高，但不适合直接拉高外观。用透明的伪元素把命中区
+     扩到 44×44——视觉不变，指尖点得中；相邻开关之间本身有 8px+ 间距。 */
+  .ant-switch {
+    position: relative;
+  }
+  .ant-switch::after {
+    content: '';
+    position: absolute;
+    inset: -11px -8px;
+  }
+}
+
+/* 手机弹窗：长表单（API Key 编辑、账户创建等）必须在键盘弹出后仍能
+   滚到「确定」。把内容区做成纵向 flex，body 独立滚动、footer 固定在
+   弹窗底部，提交按钮不会被软键盘顶出屏幕。 */
+@media (max-width: 768px) {
+  .ant-modal {
+    max-width: calc(100vw - 16px);
+    margin: 8px auto;
+    /* AntD 的 CSS-in-JS 在全局样式之后注入，同权重会盖掉静态样式 */
+    top: 16px !important;
+  }
+  .ant-modal-content {
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+    display: flex;
+    flex-direction: column;
+  }
+  .ant-modal-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .ant-modal-header,
+  .ant-modal-footer {
+    flex: none;
+  }
+  /* 卡片头：标题 + extra 在窄屏并排时，extra 的长说明文字会把标题挤没
+     （积分明细多张卡的「最近 N 条 · 合计…」）。允许换行，extra 独占下一行。 */
+  .ant-card-head-wrapper {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .ant-card-extra {
+    max-width: 100%;
+  }
+  /* 分页条：页码 + 每页条数 + 总数在 390px 一行放不下，AntD 默认不换行，
+     右侧「下一页」会被裁出屏幕。允许折行并右对齐。 */
+  .ant-pagination {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    justify-content: flex-end;
+  }
+  .ant-modal-footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .ant-modal-footer .ant-btn {
+    margin-inline-start: 0 !important;
+  }
+  .ant-drawer-close,
+  .ant-modal-close {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 
 /* ---------- Alert 提示条 ---------- */
@@ -413,14 +655,39 @@ a:focus-visible,
 button:focus-visible,
 [role='button']:focus-visible,
 .ant-btn:focus-visible,
-.ant-switch:focus-visible,
 .ant-radio-button-wrapper:focus-visible,
+.ant-checkbox-wrapper:focus-visible,
 .ant-pagination-item:focus-visible,
 .ant-menu-item:focus-visible,
 .ant-tabs-tab:focus-visible {
   outline: 2px solid var(--lab-primary);
   outline-offset: 2px;
   border-radius: 4px;
+}
+
+/* 卡片式可点击块（ChannelBalanceCard 行、账号卡等）原本只给了边框色环，
+   这里补齐统一的 focus 可见样式——键盘用户必须能看到焦点落在哪一行。 */
+[role='button']:focus-visible {
+  outline-offset: 1px;
+}
+
+/* ---------- 过渡与微交互（150~250ms，统一缓动） ----------
+   只给「交互态」的元素：可点击卡片、Tab 页签、抽屉/弹窗进出。
+   纯静态展示元素（说明文字、状态标签）不该动。 */
+@media (prefers-reduced-motion: no-preference) {
+  /* AntD 抽屉/弹窗进出：默认动画略生硬，统一到 200ms 与全站一致 */
+  .ant-drawer-content-wrapper,
+  .ant-modal-content {
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+                opacity 0.2s ease !important;
+  }
+  /* 可点击行/卡片：hover 背景与边框过渡（原本部分页面只写 transition: color） */
+  [role='button'],
+  .account-card,
+  .stat-card {
+    transition: background 0.18s ease, border-color 0.18s ease,
+                box-shadow 0.18s ease, transform 0.18s ease;
+  }
 }
 
 /* ---------- 载入错峰：卡片依次浮起，一次编排好过满屏微动效 ---------- */
@@ -520,8 +787,8 @@ button:focus-visible,
   bottom: 3px;
   width: 4px;
   border-radius: 2px;
-  background: linear-gradient(180deg, var(--lab-primary), #0e7490);
-  box-shadow: 0 0 8px rgba(8, 145, 178, 0.30);
+  background: linear-gradient(180deg, var(--lab-primary), var(--lab-primary-deep));
+  box-shadow: var(--lab-shadow-primary-title);
 }
 .page-head .sub {
   margin: 6px 0 0;
@@ -560,7 +827,7 @@ button:focus-visible,
   border-color: var(--lab-border-strong);
   transition: all 0.2s ease;
 }
-.ghost-btn:hover {
+.ghost-btn:hover:not(:disabled) {
   color: var(--lab-primary) !important;
   border-color: var(--lab-primary-line) !important;
   background: var(--lab-primary-dim);
@@ -624,7 +891,7 @@ button:focus-visible,
   font-size: 11px;
   margin-top: 6px;
   padding: 4px 8px;
-  border-radius: 6px;
+  border-radius: var(--lab-radius-xs);
   background: var(--lab-danger-dim);
   color: var(--lab-danger);
   line-height: 1.4;
@@ -733,6 +1000,21 @@ button:focus-visible,
 .ant-tabs-ink-bar {
   background: var(--lab-primary) !important;
 }
+/* Tab 内容切换：AntD 默认瞬间替换，切过去像「闪一下」。
+   淡入 200ms 让切换有连续感（只动 opacity，不动布局，避免高度跳动）。 */
+@media (prefers-reduced-motion: no-preference) {
+  .ant-tabs-tabpane-active {
+    animation: lab-fade-in 0.2s ease both;
+  }
+}
+@keyframes lab-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
 
 /* ---------- 浮层：与卡片同一套外壳语言 ----------
    Select 下拉、DatePicker、Message、Popconfirm 都浮在内容之上，
@@ -746,7 +1028,7 @@ button:focus-visible,
   padding: 4px;
 }
 .ant-select-dropdown .ant-select-item {
-  border-radius: 7px;
+  border-radius: var(--lab-radius-xs);
   margin: 1px 0;
   transition: background 0.12s ease, color 0.12s ease;
 }
@@ -773,10 +1055,18 @@ button:focus-visible,
 .ant-switch.ant-switch-checked {
   background: var(--lab-primary);
 }
+/* Switch 的滑块本身是真正的可聚焦控件（role="switch"），
+   描环落在它上面才看得见焦点落在哪一侧。 */
+.ant-switch:focus-visible,
+.ant-switch.ant-switch-checked:focus-visible {
+  outline: 2px solid var(--lab-primary);
+  outline-offset: 2px;
+  border-radius: 999px;
+}
 
 /* Tooltip：与图表 tooltip 同一套外壳 */
 .ant-tooltip .ant-tooltip-inner {
-  border-radius: 8px;
+  border-radius: var(--lab-radius-sm);
   font-size: 12px;
 }
 
@@ -786,19 +1076,29 @@ button:focus-visible,
   box-shadow: var(--lab-shadow-hover);
 }
 
+/* 折叠面板：展开/收起内容淡入淡出（AntD 默认瞬间出现） */
+@media (prefers-reduced-motion: no-preference) {
+  .ant-collapse-content {
+    transition: opacity 0.2s ease;
+  }
+  .ant-collapse-content-inactive {
+    opacity: 0;
+  }
+}
+
 /* Pagination：选中页用信号色描边 */
 .ant-pagination .ant-pagination-item-active {
   border-color: var(--lab-primary);
   font-weight: 600;
 }
 .ant-pagination .ant-pagination-item {
-  border-radius: 8px;
+  border-radius: var(--lab-radius-sm);
 }
 
 /* Skeleton：加载占位更柔和 */
 .ant-skeleton .ant-skeleton-content .ant-skeleton-title,
 .ant-skeleton .ant-skeleton-content .ant-skeleton-paragraph > li {
-  border-radius: 6px;
+  border-radius: var(--lab-radius-xs);
 }
 
 /* Badge：计数徽标对齐信号色体系 */
@@ -807,15 +1107,24 @@ button:focus-visible,
 }
 
 /* Radio 按钮组：选中态走信号色底，与主按钮一致。
-   积分明细页的「查看账号」切换器在用 */
+   积分明细页的「查看账号」切换器在用。
+   注意要分两种形态：
+   • 默认（outline）选中态是白底 + 信号色文字，文字用 --lab-primary；
+   • button-style="solid" 的选中态**底色本身就是 --lab-primary**，文字必须用
+     压在上面的反色 --lab-on-primary-dark。若统一写成 --lab-primary，文字和
+     底色同色（浅色 #0891b2 / 深色 #22d3ee 都是 1:1）——CcSwitchDialog 的
+     通道/应用两组 solid 切换器实测标签完全看不见。 */
 .ant-radio-button-wrapper:first-child {
   border-radius: var(--lab-radius-sm) 0 0 var(--lab-radius-sm);
 }
 .ant-radio-button-wrapper:last-child {
   border-radius: 0 var(--lab-radius-sm) var(--lab-radius-sm) 0;
 }
-.ant-radio-button-wrapper-checked:not(.ant-radio-button-wrapper-disabled) {
+.ant-radio-group:not(.ant-radio-group-solid) .ant-radio-button-wrapper-checked:not(.ant-radio-button-wrapper-disabled) {
   color: var(--lab-primary) !important;
+}
+.ant-radio-group-solid .ant-radio-button-wrapper-checked:not(.ant-radio-button-wrapper-disabled) {
+  color: var(--lab-on-primary-dark) !important;
 }
 
 /* 描述列表的 label 单元格宽度更紧凑 */
@@ -828,7 +1137,7 @@ button:focus-visible,
    默认 <code> 在 AntD 下无样式，与正文混在一起看不出是可复制的字面值 */
 code {
   padding: 1px 6px;
-  border-radius: 5px;
+  border-radius: var(--lab-radius-xs);
   background: var(--lab-surface-3);
   border: 1px solid var(--lab-border);
   font-family: var(--lab-mono);
@@ -853,8 +1162,8 @@ code {
   font-family: var(--lab-mono);
   font-size: 12px;
   line-height: 1.55;
-  background: #0f172a0a;
-  border: 1px solid #0f172a14;
+  background: rgba(var(--lab-slate-base-rgb), 0.04);
+  border: 1px solid rgba(var(--lab-slate-base-rgb), 0.08);
   border-radius: 6px;
   padding: 10px 12px;
   margin: 0;
@@ -897,6 +1206,11 @@ html.dark {
 
   /* 信号色整体提亮：浅底用的 cyan-600 在深底上糊成一团 */
   --lab-primary: #22d3ee;
+  /* 只给「青底压深字」这一处用（积分明细页 solid 选中态的文字色）：
+     深色主题下选中底是更亮的亮青 #22d3ee，深字要比浅色主题的 #06232c
+     再深一档才压得住——值不同是有意的，不是与浅色等价，
+     目的是让「青底 + 深字」在两态下都成立（不是把 --lab-primary 改回去） */
+  --lab-on-primary-dark: #04222b;
   --lab-primary-dim: rgba(34, 211, 238, 0.13);
   --lab-primary-line: rgba(34, 211, 238, 0.32);
   --lab-primary-glow: rgba(34, 211, 238, 0.07);
@@ -910,6 +1224,10 @@ html.dark {
   --lab-info: #38bdf8;
   --lab-info-dim: rgba(56, 189, 248, 0.11);
   --lab-info-line: rgba(56, 189, 248, 0.30);
+
+  /* 国际版按钮选中态文字：深色下底是 rgba(147,51,234,0.14) 叠深面（≈#3a2a63），
+     #7e22ce 在深底上对比只有 1.6:1，提亮到 #c084fc（4.7:1）。 */
+  --lab-intl-on: #c084fc;
 
   /* 阴影：深色下要更重才不会「浮不起来」，但层次靠明度已足够，
      所以只加一点点，避免卡片边缘出现脏边 */

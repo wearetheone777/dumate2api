@@ -2,14 +2,21 @@
   <div class="page">
     <PageHeader title="存储管理" sub="data/ 目录体量四类视图：凭证与配置只读，流水与缓存先预览再清理">
       <template #actions>
-        <a-space>
+        <a-space wrap>
           <span v-if="snap" class="text-xs text-slate-400">
             {{ snap.cached ? `缓存于 ${fmtTime(snap.generatedAt)}（${Math.round(snap.ttlMs / 1000)}s 内切页不重扫）` : `扫描于 ${fmtTime(snap.generatedAt)}` }}
           </span>
           <a-button size="small" :loading="loading" @click="load(true)">重新扫描</a-button>
         </a-space>
-      </template>
+        <TableDensitySwitch />
+</template>
     </PageHeader>
+
+    <a-alert v-if="scanErr" type="error" show-icon class="mb-3" :message="scanErr"
+      description="扫描失败时下方数字是上一次成功扫描的快照，不代表当前目录状态。" />
+    <a-alert v-if="cleanupErr" type="error" show-icon class="mb-3" :message="cleanupErr" />
+    <!-- 清理的部分成功：toast 会消失，删了哪些/哪些失败必须能回看 -->
+    <a-alert v-if="cleanupNote" :type="cleanupNoteType" show-icon class="mb-3" :message="cleanupNote" />
 
     <a-alert type="info" show-icon>
       <template #message>这里是「回收空间」的入口，不是「删配置」的入口</template>
@@ -23,8 +30,14 @@
       <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
         <a-card size="small" :bordered="true" class="lab-stat">
           <div class="text-xs text-slate-400">data/ 总量</div>
-          <div class="num text-lg">{{ fmtBytes(snap?.totals.bytes ?? 0) }}</div>
-          <div class="text-xs text-slate-500 num">{{ snap?.totals.files ?? 0 }} 个文件 · {{ snap?.files.length ?? 0 }} 个条目</div>
+          <!-- 尚未扫描（snap 为 null）时如实显示「—」：**没查到 ≠ 0 字节**。
+               原先用 `?? 0` 把加载窗口画成「0 B / 0 个文件」，读者会以为
+               data/ 目录真的是空的 -->
+          <div class="num text-lg">{{ snap ? fmtBytes(snap.totals.bytes) : '—' }}</div>
+          <div class="text-xs text-slate-500 num">
+            <template v-if="snap">{{ snap.totals.files }} 个文件 · {{ snap.files.length }} 个条目</template>
+            <template v-else>—</template>
+          </div>
         </a-card>
         <a-card v-for="c in snap?.categories ?? []" :key="c.id" size="small" :bordered="true" class="lab-stat">
           <div class="flex items-center justify-between">
@@ -39,14 +52,14 @@
 
       <!-- 清理条：只收可清理项 -->
       <a-card size="small" :bordered="true">
-        <div class="flex items-center justify-between mb-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
           <span class="section-title">条目明细</span>
-          <a-space>
+          <a-space wrap>
             <span class="text-xs text-slate-400">
               已选 <span class="num" style="color: var(--lab-text)">{{ selectedNames.length }}</span> 项 /
               <span class="num">{{ fmtBytes(selectedBytes) }}</span>
             </span>
-            <a-button size="small" type="primary" danger :disabled="!selectedNames.length" @click="openPreview">
+            <a-button size="small" type="primary" danger :loading="previewing" :disabled="previewing || !selectedNames.length" @click="openPreview">
               预览清理
             </a-button>
           </a-space>
@@ -62,12 +75,19 @@
         </div>
 
         <a-table
+          v-if="!loading || snap"
           :data-source="filtered"
           :columns="cols"
           row-key="name"
-          size="small"
-          :pagination="{ pageSize: 20, showSizeChanger: false }"
+          :size="tableSize()"
+          :pagination="{ pageSize: 20, showSizeChanger: false, showTotal: (t: number) => `共 ${t} 个条目` }"
           :sticky="{ offsetHeader: 58 }"
+          :scroll="{ x: 560 }"
+          :locale="{
+            emptyText: catFilter
+              ? '当前分类下没有条目——换个分类或选「全部」再看'
+              : 'data/ 目录里没有可列出的条目',
+          }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'pick'">
@@ -106,7 +126,7 @@
     </a-spin>
 
     <!-- 预览 → 确认两步；预览零写盘，清单与执行同源 -->
-    <a-modal v-model:open="previewOpen" title="清理预览" :footer="null" width="640px">
+    <a-modal v-model:open="previewOpen" title="清理预览" :footer="null" width="min(640px, calc(100vw - 32px))">
       <a-alert type="warning" show-icon class="mb-3"
         message="以下文件将被永久删除（不可恢复）" />
       <a-table
@@ -114,7 +134,7 @@
         :data-source="previewItems"
         :columns="pvCols"
         row-key="name"
-        size="small"
+        :size="tableSize()"
         :pagination="false"
         class="mb-3"
       >
@@ -153,8 +173,10 @@
 </template>
 
 <script setup lang="ts">
+import { tableSize } from '@/stores/table'
+import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, onMounted, ref } from 'vue'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 import PageHeader from '@/components/PageHeader.vue'
 import {
   storageApi,
@@ -166,15 +188,22 @@ import {
 } from '@/api/storage'
 import { fmtTime } from '@/utils/format'
 import { fmtBytes } from '@/utils/format'
+import { errText } from '@/utils/errText'
 
 const { message } = App.useApp()
 
 const loading = ref(false)
+const scanErr = ref('')
+const cleanupErr = ref('')
+// 上次清理的持久结论（部分失败时不能只靠 toast 播报一个成功数字）
+const cleanupNote = ref('')
+const cleanupNoteType = ref<'success' | 'warning' | 'info'>('success')
 const snap = ref<StorageSnapshot | null>(null)
 const selected = ref<string[]>([])
 const catFilter = ref<'' | StorageCategoryId>('')
 
 const previewOpen = ref(false)
+const previewing = ref(false)
 const previewItems = ref<CleanupItem[]>([])
 const previewRefused = ref<CleanupRefused[]>([])
 const previewTotal = ref(0)
@@ -230,17 +259,22 @@ async function load(refresh = false) {
   loading.value = true
   try {
     snap.value = (await storageApi.scan(refresh)).data
+    scanErr.value = ''
+    cleanupErr.value = ''
     // 重新扫描后清掉已不存在的选择，避免「选中了已被外部删除的文件」
     const names = new Set(snap.value.files.map((f) => f.name))
     selected.value = selected.value.filter((n) => names.has(n))
   } catch (e: unknown) {
-    message.error(`扫描失败：${(e as Error).message}`)
+    scanErr.value = `扫描失败：${errText(e)}`
+    message.error(scanErr.value)
   } finally {
     loading.value = false
   }
 }
 
 async function openPreview() {
+  if (previewing.value) return
+  previewing.value = true
   try {
     const r = (await storageApi.preview(selected.value)).data
     previewItems.value = r.items
@@ -248,21 +282,39 @@ async function openPreview() {
     previewTotal.value = r.totalBytes
     previewOpen.value = true
   } catch (e: unknown) {
-    message.error(`预览失败：${(e as Error).message}`)
+    message.error(`预览失败：${errText(e)}`)
+  } finally {
+    previewing.value = false
   }
 }
 
 async function doCleanup() {
   cleaning.value = true
+  cleanupNote.value = ''
   try {
     const r = (await storageApi.cleanup(selected.value)).data
     previewOpen.value = false
-    if (r.removed.length) message.success(`已清理 ${r.removed.length} 个文件，释放 ${fmtBytes(r.freedBytes)}`)
-    for (const f of r.failed) message.error(`${f.name}：${f.reason}`)
+    const failed = r.failed || []
+    if (failed.length) {
+      cleanupNote.value = `清理完成：删除 ${r.removed.length} 个文件，释放 ${fmtBytes(r.freedBytes)}；`
+        + `${failed.length} 个失败（${failed.slice(0, 5).map((f) => `${f.name}：${f.reason}`).join('；')}${failed.length > 5 ? ' 等' : ''}）`
+      cleanupNoteType.value = 'warning'
+      message.warning(`已清理 ${r.removed.length} 个文件，${failed.length} 个失败（明细见页面顶部）`)
+    } else if (r.removed.length) {
+      cleanupNote.value = `清理完成：删除 ${r.removed.length} 个文件，释放 ${fmtBytes(r.freedBytes)}`
+      cleanupNoteType.value = 'success'
+      message.success(cleanupNote.value)
+    } else {
+      cleanupNote.value = '没有文件被删除（所选条目可能已不存在或被保护）'
+      cleanupNoteType.value = 'info'
+      message.info(cleanupNote.value)
+    }
     selected.value = []
     await load(true)
   } catch (e: unknown) {
-    message.error(`清理失败：${(e as Error).message}`)
+    // 失败后旧快照仍留在界面：toast 一消用户会以为清理成功，必须留痕
+    cleanupErr.value = `清理失败：${errText(e)}——下方仍是清理前的快照，未确认任何文件被删除`
+    message.error(cleanupErr.value)
   } finally {
     cleaning.value = false
   }

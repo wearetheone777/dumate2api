@@ -12,6 +12,19 @@
       </template>
     </PageHeader>
 
+    <!-- 补手机号的逐账号结果：部分失败要能看到账号名与原因，不能只在 toast 里数数字 -->
+    <a-alert v-if="phoneResults.length" show-icon class="mb-3"
+      :type="phoneResults.some((r) => !r.ok) ? 'warning' : 'success'"
+      message="最近一次补手机号结果">
+      <template #description>
+        <div v-for="(r, i) in phoneResults" :key="i" class="text-xs">
+          <b>{{ r.name }}</b>：
+          <span v-if="r.ok" class="text-emerald-600">已回填</span>
+          <LongErrorCell v-else :message="r.error || '查询失败（未说明原因）'" :limit="160" cls="text-xs text-orange-700" />
+        </div>
+      </template>
+    </a-alert>
+
     <!-- 这条通道的结构说明。以前的文案是「单账号只读、换账号要开客户端」，
          现在凭证是我们自己的，那条说明已经说反了——必须改。 -->
     <a-alert type="info" show-icon>
@@ -38,6 +51,7 @@
       show-icon
       class="mt-4"
       :message="err"
+      description="可点右上「刷新」重试；若提示登录态/refresh token 过期，删除该账号后重新走设备授权登录。"
     />
 
     <a-card :bordered="false">
@@ -50,7 +64,9 @@
         </div>
       </div>
 
-      <a-empty v-if="!rows.length && !loading" description="还没有千问办公账号">
+      <!-- 三态：加载中（skeleton）/ 读取失败（err 见上方横幅）/ 真没账号 -->
+      <a-empty v-if="!rows.length && !loading"
+        :description="err ? `读取千问账号失败：${err}` : '还没有千问办公账号'">
         <a-button type="primary" @click="openLogin">添加第一个账号</a-button>
       </a-empty>
 
@@ -75,9 +91,11 @@
                 </div>
               </div>
               <a-switch
+                :aria-label="`启用账号 ${a.name || a.username || a.phone || a.id}`"
                 size="small"
                 :checked="a.enabled"
-                :disabled="readonly"
+                :loading="busy[a.id]"
+                :disabled="readonly || busy[a.id]"
                 @change="(v: boolean) => toggle(a, v)"
               />
             </div>
@@ -88,14 +106,8 @@
               <ExpiringTag :entry="entryOf(a.id)" :fresh="expFresh" :preferred="preferredOf(a.id)" :window-days="expWindow" />
             </div>
 
-            <a-alert
-              v-if="a.lastError"
-              :type="errType(a)"
-              :message="errMessage(a)"
-              show-icon
-              class="mt-2"
-              style="padding: 4px 8px"
-            />
+            <ErrorBanner v-if="a.lastError" :type="errType(a)"
+              :message="errMessage(a)" cls="mt-2" alert-style="padding: 4px 8px" />
 
             <!-- 三个积分池。千问按「每日免费 / 月度 / 长期」分开计量，
                  与 TRAE 的单一 credits 不同，不要合并显示。 -->
@@ -187,7 +199,7 @@
     <!-- 添加账号：两步。与 TRAE 的「粘贴回调地址」不同——
          千问的授权结果记在服务端，浏览器登录后这里轮询即可，
          用户不需要复制任何东西。 -->
-    <a-modal v-model:open="loginOpen" title="添加千问办公账号" :footer="null" width="640">
+    <a-modal v-model:open="loginOpen" title="添加千问办公账号" :footer="null" width="min(640px, calc(100vw - 32px))">
       <a-steps :current="loginStep" size="small" class="mb-4">
         <a-step title="获取登录链接" />
         <a-step title="浏览器登录" />
@@ -201,6 +213,9 @@
             每次登录会生成一组新的 nonce 与机器码，它们会与这次登录的账号绑定。
           </template>
         </a-alert>
+        <!-- 生成链接失败（上游/网络/凭证）原本只落在 loginError 里，而错误框只在
+             第三步渲染——用户停在第一步点按钮，页面上什么都不会变。 -->
+        <a-alert v-if="loginError" type="error" show-icon class="mb-3" :message="loginError" />
         <a-button type="primary" block :loading="urlLoading" @click="genLoginUrl">
           生成登录链接
         </a-button>
@@ -220,7 +235,7 @@
           </template>
         </a-alert>
         <div class="text-xs text-slate-400 mb-2">登录链接（如按钮失效可手动复制）</div>
-        <a-textarea :value="loginUrl" :rows="3" readonly class="font-mono text-xs" />
+        <a-textarea :value="loginUrl" aria-label="登录授权链接" :rows="3" readonly class="font-mono text-xs" />
 
         <!-- 用 playwright 全新 profile 开窗口会被风控拦（实测），
              所以这里刻意不用「程序帮你开浏览器」，只给链接。 -->
@@ -258,8 +273,10 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch, onUnmounted } from 'vue'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 import PageHeader from '@/components/PageHeader.vue'
+import ErrorBanner from '@/components/ErrorBanner.vue'
+import LongErrorCell from '@/components/LongErrorCell.vue'
 import { fmtQw } from '@/utils/format'
 import TrashButton from '@/components/TrashButton.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
@@ -289,6 +306,8 @@ const sortedRows = computed(() => reorder(rows.value, (x) => x.id))
 const err = ref('')
 const loading = ref(false)
 const phoneLoading = ref(false)
+// 最近一次「补手机号」的逐账号结果（部分失败要能看到账号名与原因）
+const phoneResults = ref<Array<{ name: string; ok: boolean; error: string }>>([])
 const busy = reactive<Record<string, boolean>>({})
 
 const loginOpen = ref(false)
@@ -301,6 +320,8 @@ const urlHrefFailed = ref(false)
 const waitedMs = ref(0)
 
 let timer: number | null = null
+// 连续轮询失败计数：瞬时网络错误不终止 device flow，只累计
+let pollFails = 0
 
 const subText = computed(() => {
   if (!rows.value.length) return '千问办公账号（多账号，可增删）'
@@ -337,7 +358,10 @@ async function load() {
     const { data } = await qwenworkApi.accounts()
     if (seq !== loadSeq) return
     rows.value = data.accounts || []
-    err.value = data.count ? '' : (data.error || '没有千问账号')
+    // 空列表是正常态，不是错误——只有后端明确给了 error 才算读取失败。
+    // 原实现把 count=0 写成 err='没有千问账号'，顶部横幅与空态都把它说成
+    // 「读取千问办公账号失败」，第一次进来的人会以为系统坏了。
+    err.value = data.error || ''
   } catch (e: any) {
     if (seq !== loadSeq) return
     rows.value = []
@@ -348,12 +372,15 @@ async function load() {
 }
 
 async function toggle(a: QwAccount, v: boolean) {
+  if (busy[a.id]) return
   busy[a.id] = true
   try {
     await qwenworkApi.patchAccount(a.id, { enabled: v })
+    message.success(v ? '已启用' : '已停用')
     await load()
   } catch (e: any) {
     message.error(e?.response?.data?.error || '更新失败')
+    await load()
   } finally {
     busy[a.id] = false
   }
@@ -369,14 +396,24 @@ async function refreshPhone() {
   phoneLoading.value = true
   try {
     const { data } = await qwenworkApi.refreshPhone()
-    const ok = (data.results || []).filter((r) => r.ok).length
-    const total = (data.results || []).length
-    if (ok) {
-      message.success(`已回填 ${ok}/${total} 个账号的手机号`)
-      await load()
+    const results = data.results || []
+    const ok = results.filter((r: any) => r.ok).length
+    const failed = results.filter((r: any) => !r.ok)
+    // 部分失败必须留痕：原来 ok>0 就只报成功数，19 个上游报错的账号
+    // 连名字都看不到；ok=0 又把「查询失败」和「本来就没有手机号」混成一句
+    phoneResults.value = results.map((r: any) => ({
+      name: r.name || `账号 ${r.id}`,
+      ok: !!r.ok,
+      error: r.error || '',
+    }))
+    if (failed.length) {
+      message.warning(`已回填 ${ok}/${results.length}，失败 ${failed.length}（明细见下方）`)
+    } else if (ok) {
+      message.success(`已回填 ${ok}/${results.length} 个账号的手机号`)
     } else {
-      message.warning(`没拿到手机号（${total} 个账号）`)
+      message.warning(results.length ? '没有账号拿到手机号（见下方逐条结果）' : '没有可回填的账号')
     }
+    if (ok) await load()
   } catch (e: any) {
     message.error(e?.response?.data?.error || '回填失败')
   } finally {
@@ -451,6 +488,7 @@ function startPolling() {
   loginStep.value = 2
   loginError.value = ''
   waitedMs.value = 0
+  pollFails = 0
   stopTimer()
   const started = Date.now()
   timer = window.setInterval(async () => {
@@ -463,6 +501,7 @@ function startPolling() {
     }
     try {
       const { data } = await qwenworkApi.loginPoll(loginNonce.value)
+      pollFails = 0
       const r = data as QwLoginPoll
       if (r.status === 'ok') {
         stopTimer()
@@ -475,8 +514,10 @@ function startPolling() {
       }
       // pending：继续等，不打扰
     } catch (e: any) {
-      stopTimer()
-      loginError.value = e?.response?.data?.error || '取票请求失败'
+      // 网络抖动/后端重启不该一次就打断等待授权的用户。
+      // 真正的终态由后端的 status=error 给出，超时由 waitedMs 负责
+      pollFails += 1
+      loginError.value = ''
     }
   }, 2000)
 }
@@ -499,7 +540,7 @@ watch(() => channelStore.current, () => { if (isQwenwork()) load() })
 <style scoped>
 .qw-pool {
   background: var(--lab-surface-2);
-  border-radius: 6px;
+  border-radius: var(--lab-radius-xs);
   padding: 8px 10px;
 }
 .qw-pool-label {

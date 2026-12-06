@@ -22,11 +22,41 @@ const https = require('https');
 const BASE = process.env.DUMATE_WEB_BASE || 'https://www.dumate.cn';
 const TIMEOUT = parseInt(process.env.DUMATE_WEB_TIMEOUT || '20000', 10);
 
-function request(cookie, method, urlPath, body, opts = {}) {
+// 2026-12-03 issue #19：`www.dumate.cn` 上 growth-plan 的 tasks / draw/status
+// 固定回 403 `{"error":"forbidden"}`（无 logId/code/message，不是业务层返回），
+// 同一 Cookie 换 `dumate.baidu.com` 全部 200——本文件头部记录的网页端本来就是
+// dumate.baidu.com，两个域是同一套接口的两条入口。生产域下加一条容灾候选；
+// 自建/测试 base 不追加生产域（凭证不能跨环境重放，与 web-pool TOKEN_HOSTS 同纪律）。
+const PROD_WEB_HOSTS = new Set(['www.dumate.cn', 'dumate.cn']);
+const PROD_FALLBACK_BASE = 'https://dumate.baidu.com';
+
+function baseCandidates() {
+  const base = String(BASE || '').replace(/\/+$/, '');
+  const out = [base];
+  try {
+    const u = new URL(base);
+    if (PROD_WEB_HOSTS.has(u.hostname) && base !== PROD_FALLBACK_BASE) {
+      out.push(PROD_FALLBACK_BASE);
+    }
+  } catch (e) {
+    // base 非法时保持单候选，requestOnce 里的 URL 构造会给出原有错误
+  }
+  return out.filter((v, i, a) => v && a.indexOf(v) === i);
+}
+
+/** 网关层裸 403：只有 {"error":"forbidden"}，没有业务 code/message */
+function isBareForbidden(r) {
+  if (!r || r.status !== 403) return false;
+  const d = r.data;
+  return !!d && typeof d === 'object' && d.error === 'forbidden' &&
+    d.code === undefined && !d.message && !d.msg;
+}
+
+function requestOnce(cookie, method, urlPath, body, opts, base) {
   return new Promise((resolve) => {
     let url;
     try {
-      url = new URL(urlPath.startsWith('http') ? urlPath : BASE + urlPath);
+      url = new URL(urlPath.startsWith('http') ? urlPath : base + urlPath);
     } catch (e) {
       return resolve({ ok: false, error: `URL 非法: ${urlPath}` });
     }
@@ -38,8 +68,8 @@ function request(cookie, method, urlPath, body, opts = {}) {
       'Accept-Language': 'zh-CN,zh;q=0.9',
       // 网页端请求带这个头，缺了会被当成非浏览器来源
       'X-Dumate-Client-Type': 'web',
-      Referer: BASE + '/app',
-      Origin: BASE,
+      Referer: base + '/app',
+      Origin: base,
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
     };
     if (payload) {
@@ -84,6 +114,19 @@ function request(cookie, method, urlPath, body, opts = {}) {
     if (payload) req.write(payload);
     req.end();
   });
+}
+
+async function request(cookie, method, urlPath, body, opts = {}) {
+  // 绝对 URL 自带目标，不走 base 候选
+  const candidates = urlPath.startsWith('http') ? [BASE] : baseCandidates();
+  let res;
+  for (let i = 0; i < candidates.length; i += 1) {
+    res = await requestOnce(cookie, method, urlPath, body, opts, candidates[i]);
+    // 只对「网关层裸 403」换域重试；业务 403 / 401 / 5xx / 网络错误都不换
+    // （换域对登录态失效与业务拒绝无意义，多打一次只是拉长失败路径）
+    if (!isBareForbidden(res) || i === candidates.length - 1) break;
+  }
+  return res;
 }
 
 // 统一取结果体：云端有的包在 result，有的包在 data，有的直接顶层

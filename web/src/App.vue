@@ -15,7 +15,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
-import { theme as antTheme } from 'ant-design-vue'
+import antTheme from 'ant-design-vue/es/theme'
 import { isDark } from '@/stores/theme'
 
 // 两套配置共用的排版/圆角：与主题无关，抽出来避免两份各写一遍后漂移
@@ -61,32 +61,44 @@ const LIGHT_THEME = {
       '0 1px 2px rgba(16, 24, 40, 0.04), 0 4px 14px rgba(16, 24, 40, 0.05)',
   },
   components: {
-    Card: { colorBgContainer: '#ffffff' },
+    // 组件级色值统一走 --lab-* 变量：深色块早就这么写了，浅色块原先还是
+    // 字面量，同一事实两份写法必然漂移（改 style.css 的 token 时这里不会跟着走）。
+    // 只迁移组件级（AntD 原样透传为 CSS 变量），seed 色（colorPrimary 等）
+    // 是算法派生输入、必须给可解析的实色，不动。
+    //
+    // **键名必须是 ant-design-vue 真实存在的 ComponentToken**（查
+    // node_modules/ant-design-vue/es/<组件>/style/index.d.ts）。历史上这里
+    // 写过一批不存在的名字（headerBg / itemSelectedBg / inkBarColor /
+    // buttonSolidCheckedBg …），AntD 的样式钩子按固定键名取值，未知键被
+    // **静默丢弃**——那批配置从未生效，值换成 var() 也不会生效。真实键名：
+    //   Table → tableHeaderBg / tableHeaderTextColor / tableRowHoverBg / tableBorderColor
+    //   Menu  → colorItemBg / colorSubItemBg / colorItemBgSelected / colorItemTextSelected
+    //           / colorItemText / colorItemBgHover / colorItemTextHover
+    //   Tabs  → tabsActiveColor / tabsHoverColor（inkBarColor 不存在，墨条走 colorPrimary）
+    //   Radio / Card 没有 ComponentToken（其样式走全局 token 与 style.css 的 .ant-* 规则），
+    //   这两处不写。值与 style.css 的全局 .ant-* 规则逐值一致，二者并存不冲突。
     Table: {
-      headerBg: 'var(--lab-surface-2)',
-      headerColor: '#4e5f75',
-      rowHoverBg: 'var(--lab-surface-hover)',
-      borderColor: '#e2e7ee',
+      tableHeaderBg: 'var(--lab-surface-2)',
+      tableHeaderTextColor: 'var(--lab-text-sub)',
+      tableRowHoverBg: 'var(--lab-surface-hover)',
+      tableBorderColor: 'var(--lab-border)',
     },
     Menu: {
-      itemBg: 'transparent',
-      subMenuItemBg: 'transparent',
-      itemSelectedBg: 'var(--lab-primary-dim)',
-      itemSelectedColor: '#0891b2',
-      itemColor: '#4e5f75',
-      itemHoverBg: 'rgba(15, 23, 42, 0.04)',
-      itemHoverColor: '#1a2332',
+      colorItemBg: 'transparent',
+      colorSubItemBg: 'transparent',
+      colorItemBgSelected: 'var(--lab-primary-dim)',
+      colorItemTextSelected: 'var(--lab-primary)',
+      colorItemText: 'var(--lab-text-sub)',
+      colorItemBgHover: 'var(--lab-hover)',
+      colorItemTextHover: 'var(--lab-text)',
     },
-    // Tabs 的墨条与选中色与全站信号色对齐（AntD 默认蓝在青色体系里是外来色）
+    // Tabs 的选中/悬浮色与全站信号色对齐（AntD 默认蓝在青色体系里是外来色）
     Tabs: {
-      inkBarColor: '#0891b2',
-      itemSelectedColor: '#0891b2',
-      itemHoverColor: '#0891b2',
+      tabsActiveColor: 'var(--lab-primary)',
+      tabsHoverColor: 'var(--lab-primary)',
     },
-    // 浮层（Select 下拉等）圆角与卡片体系一致
+    // 浮层（Select 下拉等）圆角与卡片体系一致（dropdown 样式读 borderRadiusSM）
     Dropdown: { borderRadiusSM: 10 },
-    // 积分明细页「查看账号」切换器：选中底色走信号色
-    Radio: { buttonSolidCheckedBg: '#0891b2', buttonSolidCheckedHoverBg: '#0e7490' },
   },
 }
 
@@ -119,34 +131,30 @@ const DARK_THEME = {
       '0 1px 3px rgba(0, 0, 0, 0.26), 0 2px 8px rgba(0, 0, 0, 0.24)',
   },
   components: {
-    Card: { colorBgContainer: 'var(--lab-surface)' },
+    // 键名必须是 ant-design-vue 真实存在的 ComponentToken，未知键被静默丢弃
+    //（见 LIGHT_THEME 上方注释里的完整键名对照）。Radio / Card 无 ComponentToken，
+    //   其样式走全局 token 与 style.css 的 .ant-* 规则（radio 选中底色直接取
+    //   colorPrimary，已在 token 层钉对），故此处不写。
     Table: {
-      headerBg: 'var(--lab-surface-2)',
-      headerColor: 'var(--lab-text-sub)',
-      rowHoverBg: 'var(--lab-surface-hover)',
-      borderColor: 'var(--lab-border)',
+      tableHeaderBg: 'var(--lab-surface-2)',
+      tableHeaderTextColor: 'var(--lab-text-sub)',
+      tableRowHoverBg: 'var(--lab-surface-hover)',
+      tableBorderColor: 'var(--lab-border)',
     },
     Menu: {
-      itemBg: 'transparent',
-      subMenuItemBg: 'transparent',
-      itemSelectedBg: 'var(--lab-primary-dim)',
-      itemSelectedColor: 'var(--lab-primary)',
-      itemColor: 'var(--lab-text-sub)',
-      itemHoverBg: 'var(--lab-hover)',
-      itemHoverColor: 'var(--lab-text)',
+      colorItemBg: 'transparent',
+      colorSubItemBg: 'transparent',
+      colorItemBgSelected: 'var(--lab-primary-dim)',
+      colorItemTextSelected: 'var(--lab-primary)',
+      colorItemText: 'var(--lab-text-sub)',
+      colorItemBgHover: 'var(--lab-hover)',
+      colorItemTextHover: 'var(--lab-text)',
     },
     Tabs: {
-      inkBarColor: 'var(--lab-primary)',
-      itemSelectedColor: 'var(--lab-primary)',
-      itemHoverColor: 'var(--lab-primary)',
+      tabsActiveColor: 'var(--lab-primary)',
+      tabsHoverColor: 'var(--lab-primary)',
     },
     Dropdown: { borderRadiusSM: 10 },
-    Radio: {
-      buttonSolidCheckedBg: 'var(--lab-primary)',
-      buttonSolidCheckedHoverBg: 'var(--lab-primary)',
-      // 亮青底上白字对比不足，与 style.css 里主按钮同口径
-      buttonSolidCheckedText: '#04222b',
-    },
   },
 }
 

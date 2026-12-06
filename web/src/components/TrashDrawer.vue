@@ -2,7 +2,7 @@
   <a-drawer
     :open="open"
     :title="`回收站 · ${channelLabel}`"
-    width="620"
+    width="min(620px, calc(100vw - 32px))"
     @close="close"
   >
     <a-spin :spinning="loading">
@@ -28,25 +28,31 @@
           共 {{ entries.length }} 条
         </span>
         <a-popconfirm
-          title="清空回收站？全部条目立即销毁，不可恢复。"
+          :title="`清空回收站？共 ${entries.length} 条将连同凭据立即销毁，不可恢复。`"
           ok-text="清空"
           cancel-text="取消"
           :ok-button-props="{ danger: true }"
           @confirm="doClear"
         >
-          <a-button size="small" danger :disabled="!entries.length">清空回收站</a-button>
+          <a-button size="small" danger :loading="acting" :disabled="acting || !entries.length">清空回收站</a-button>
         </a-popconfirm>
       </div>
 
-      <a-empty v-if="!entries.length" description="回收站是空的" />
+      <!-- 三态：首次加载中 / 读取失败（data 仍为 null 或带 error）/ 真空。
+           原先「回收站是空的」在加载与失败窗口都会出现，而数据损坏时
+           上面那条红色横幅才是真相——两种空不能混同 -->
+      <a-spin v-if="loading && !data" size="small" />
+      <a-empty v-else-if="loadErr" :description="`读取回收站失败：${loadErr}`" />
+      <a-empty v-else-if="!entries.length" :description="data?.corrupt ? '回收站文件损坏，列表不可用' : '回收站是空的'" />
 
       <a-table
         v-else
         :data-source="entries"
         :columns="cols"
         row-key="key"
-        size="small"
+        :size="tableSize()"
         :pagination="false"
+        :scroll="{ x: 520 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
@@ -71,9 +77,9 @@
                 cancel-text="取消"
                 @confirm="doRestore(record)"
               >
-                <a-button size="small">恢复</a-button>
+                <a-button size="small" :loading="acting" :disabled="acting">恢复</a-button>
               </a-popconfirm>
-              <a-button size="small" danger @click="confirmPurge(record)">永久删除</a-button>
+              <a-button size="small" danger :loading="acting" :disabled="acting" @click="confirmPurge(record)">永久删除</a-button>
             </a-space>
           </template>
         </template>
@@ -83,8 +89,9 @@
 </template>
 
 <script setup lang="ts">
+import { tableSize } from '@/stores/table'
 import { computed, ref, watch } from 'vue'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 import { trashApi, type TrashEntry, type TrashList, type TrashChannel } from '@/api/trash'
 import { CHANNELS } from '@/stores/channel'
 import { fmtTime } from '@/utils/format'
@@ -98,6 +105,13 @@ const emit = defineEmits<{ (e: 'update:open', v: boolean): void; (e: 'restored')
 
 const loading = ref(false)
 const data = ref<TrashList | null>(null)
+// 读取失败单独记：catch 里只有 toast，toast 一消，抽屉里「回收站是空的」
+// 就把「请求失败、列表没拿到」说成了「确认没有条目」
+const loadErr = ref('')
+let loadSeq = 0
+// 写操作（恢复/永久删除/清空）的在途锁：都是不可逆或破坏性操作，
+// 请求在途时再点会重复提交，成功提示也会重叠
+const acting = ref(false)
 
 const channelLabel = computed(
   () => CHANNELS.find((c) => c.id === props.channel)?.label ?? props.channel,
@@ -112,13 +126,22 @@ const cols = [
 ]
 
 async function load() {
+  // 抽屉贴着顶栏切通道时，旧通道的慢响应会覆盖新通道列表——
+  // 恢复操作就可能指向错误通道。只接受最后一次（当前通道）的响应
+  const seq = ++loadSeq
+  const channel = props.channel
   loading.value = true
+  loadErr.value = ''
   try {
-    data.value = (await trashApi.list(props.channel)).data
+    const res = await trashApi.list(channel)
+    if (seq !== loadSeq || props.channel !== channel) return
+    data.value = res.data
   } catch (e: unknown) {
-    message.error(`回收站加载失败：${(e as Error).message}`)
+    if (seq !== loadSeq || props.channel !== channel) return
+    loadErr.value = (e as Error).message || '请求失败'
+    message.error(`回收站加载失败：${loadErr.value}`)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -136,6 +159,8 @@ function close() {
 }
 
 async function doRestore(record: TrashEntry) {
+  if (acting.value) return
+  acting.value = true
   try {
     const r = (await trashApi.restore(props.channel, record.key)).data
     if (!r.ok) {
@@ -147,6 +172,8 @@ async function doRestore(record: TrashEntry) {
     emit('restored') // 让账号列表立刻反映恢复结果（父级重挂/重拉）
   } catch (e: unknown) {
     message.error(`恢复失败：${(e as Error).message}`)
+  } finally {
+    acting.value = false
   }
 }
 
@@ -158,6 +185,8 @@ function confirmPurge(record: TrashEntry) {
     okType: 'danger',
     cancelText: '取消',
     onOk: async () => {
+      if (acting.value) return
+      acting.value = true
       try {
         const r = (await trashApi.purge(props.channel, record.key)).data
         if (!r.ok) {
@@ -168,12 +197,16 @@ function confirmPurge(record: TrashEntry) {
         await load()
       } catch (e: unknown) {
         message.error(`永久删除失败：${(e as Error).message}`)
+      } finally {
+        acting.value = false
       }
     },
   })
 }
 
 async function doClear() {
+  if (acting.value) return
+  acting.value = true
   try {
     const r = (await trashApi.clear(props.channel)).data
     if (!r.ok) {
@@ -184,6 +217,8 @@ async function doClear() {
     await load()
   } catch (e: unknown) {
     message.error(`清空失败：${(e as Error).message}`)
+  } finally {
+    acting.value = false
   }
 }
 </script>

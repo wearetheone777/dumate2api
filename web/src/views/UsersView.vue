@@ -1,6 +1,10 @@
 <template>
   <div class="page">
-    <PageHeader title="账户管理" sub="管理端多账户：admin 全权限，viewer 只读" />
+    <PageHeader title="账户管理" sub="管理端多账户：admin 全权限，viewer 只读">
+      <template #actions>
+        <TableDensitySwitch />
+      </template>
+    </PageHeader>
 
     <a-alert type="info" show-icon>
       <template #message>角色权限</template>
@@ -17,12 +21,13 @@
         <a-button type="primary" size="small" @click="openCreate">新建账户</a-button>
       </template>
       <a-table
-        size="small"
+        :size="tableSize()"
         :pagination="false"
         :columns="columns"
         :data-source="users"
         row-key="username"
         :loading="loading"
+        :scroll="{ x: 550 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'username'">
@@ -42,18 +47,20 @@
             <a-button
               v-if="record.role === 'viewer'"
               type="link" size="small"
-              :disabled="record.username === me"
+              :loading="opBusy === record.username + ':role'"
+              :disabled="record.username === me || !!opBusy"
               @click="setRole(record, 'admin')"
             >提升为管理员</a-button>
             <a-button
               v-else
               type="link" size="small"
-              :disabled="record.username === me"
+              :loading="opBusy === record.username + ':role'"
+              :disabled="record.username === me || !!opBusy"
               title="不能降级最后一个管理员"
               @click="setRole(record, 'viewer')"
             >降为只读</a-button>
             <a-popconfirm title="删除后该账户立即无法登录，确定？" @confirm="removeUser(record)">
-              <a-button type="link" size="small" danger :disabled="record.username === me">删除</a-button>
+              <a-button type="link" size="small" danger :loading="opBusy === record.username + ':del'" :disabled="record.username === me || !!opBusy">删除</a-button>
             </a-popconfirm>
           </template>
         </template>
@@ -64,28 +71,31 @@
          此前只有落盘没有读取口。倒序展示 + 动作/操作人筛选。 -->
     <a-card v-if="isAdmin" :bordered="false" title="审计日志">
       <template #extra>
-        <a-space>
+        <!-- wrap：窄屏下两个固定宽控件放不下时换行，不把卡片右缘撑破 -->
+        <a-space wrap>
           <LabSelect
             label="审计动作"
             v-model:value="auditAction"
             size="small"
             allow-clear
             placeholder="全部动作"
-            style="width: 180px"
+            style="width: 180px; max-width: 100%"
             :options="auditActions.map((a) => ({ label: a, value: a }))"
           />
-          <a-input v-model:value="auditActor" size="small" placeholder="操作人" style="width: 120px" allow-clear />
+          <a-input v-model:value="auditActor" size="small" aria-label="审计操作人筛选" placeholder="操作人" style="width: 120px; max-width: 100%" allow-clear />
           <a-button size="small" :loading="auditLoading" @click="loadAudit">刷新</a-button>
         </a-space>
       </template>
       <a-table
-        size="small"
+        :size="tableSize()"
         :columns="auditColumns"
         :data-source="auditRows"
         row-key="__i"
         :loading="auditLoading"
         :pagination="{ pageSize: 15, showSizeChanger: false }"
         :sticky="{ offsetHeader: 58 }"
+        :scroll="{ x: 600 }"
+        :locale="{ emptyText: auditEmpty }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'ts'">
@@ -95,11 +105,17 @@
             <a-tag :color="auditTagColor(record.action)">{{ record.action }}</a-tag>
           </template>
           <template v-else-if="column.key === 'detail'">
-            <span class="text-xs break-all">{{ record.detail || '—' }}</span>
+            <!-- 列上写了 ellipsis，但子元素 break-all 会把它顶掉，长详情把行撑高。
+                 改为单行截断 + tooltip 看全文，与请求日志的路径/模型列同口径。 -->
+            <a-tooltip :title="record.detail || ''">
+              <span class="text-xs truncate inline-block max-w-full">{{ record.detail || '—' }}</span>
+            </a-tooltip>
           </template>
         </template>
       </a-table>
       <div class="text-xs text-slate-400 mt-2">共 {{ auditTotal }} 条 · 展示最近 {{ auditRows.length }} 条</div>
+      <!-- 读取失败时如实说明，不能让空表 + 「共 0 条」被读成「没有审计记录」 -->
+      <a-alert v-if="auditError" type="warning" show-icon class="mt-2" :message="auditError" />
     </a-card>
 
     <!-- 运维动作（admin-only，清单项 11/13/14）：每个写操作都落审计 -->
@@ -185,10 +201,10 @@
         </div>
         <div>
           <div>请求日志保留策略（只清归档 .1）</div>
-          <div class="flex items-center gap-2 mt-1">
-            <a-input-number aria-label="请求日志保留天数" v-model:value="liveForm.reqlogRetention.days" :min="0" :disabled="!isAdmin" style="width: 140px" />
+          <div class="flex items-center gap-2 flex-wrap mt-1">
+            <a-input-number aria-label="请求日志保留天数" v-model:value="liveForm.reqlogRetention.days" :min="0" :disabled="!isAdmin" style="width: 140px; max-width: 100%" />
             <span class="text-xs text-slate-400">天（0 = 不限）</span>
-            <a-input-number aria-label="请求日志保留行数" v-model:value="liveForm.reqlogRetention.maxLines" :min="0" :disabled="!isAdmin" style="width: 140px" />
+            <a-input-number aria-label="请求日志保留行数" v-model:value="liveForm.reqlogRetention.maxLines" :min="0" :disabled="!isAdmin" style="width: 140px; max-width: 100%" />
             <span class="text-xs text-slate-400">行（0 = 不限）</span>
           </div>
           <div class="text-xs text-slate-400 mt-1">正在写的 requests.jsonl 永不裁剪；仅超 32MB 轮转后的归档会被清理</div>
@@ -205,14 +221,17 @@
 
     <!-- 新建账户 -->
     <a-modal v-model:open="createOpen" title="新建账户" :confirm-loading="saving" @ok="submitCreate">
-      <a-form layout="vertical">
-        <a-form-item label="用户名" required extra="2-32 位字母/数字/下划线/连字符">
+      <a-form ref="createFormRef" :model="createForm" layout="vertical">
+        <a-form-item label="用户名" name="username" required extra="2-32 位字母/数字/下划线/连字符"
+          :rules="[{ required: true, message: '请填用户名' }, { pattern: /^[A-Za-z0-9_-]{2,32}$/, message: '2-32 位，只允许字母/数字/下划线/连字符' }]">
           <a-input v-model:value="createForm.username" placeholder="如 ops-01" />
         </a-form-item>
-        <a-form-item label="密码" required extra="至少 8 位">
+        <a-form-item label="密码" name="password" required extra="至少 8 位"
+          :rules="[{ required: true, message: '请填密码' }, { min: 8, message: '密码至少 8 位' }]">
           <a-input-password v-model:value="createForm.password" />
         </a-form-item>
-        <a-form-item label="角色" required>
+        <a-form-item label="角色" name="role" required
+          :rules="[{ required: true, message: '请选角色' }]">
           <LabSelect label="角色" v-model:value="createForm.role" :options="[{ label: '管理员（admin）', value: 'admin' }, { label: '只读（viewer）', value: 'viewer' }]" />
         </a-form-item>
       </a-form>
@@ -220,8 +239,9 @@
 
     <!-- 改密码 -->
     <a-modal v-model:open="pwdOpen" :title="`改密码：${pwdTarget?.username || ''}`" :confirm-loading="saving" @ok="submitPassword">
-      <a-form layout="vertical">
-        <a-form-item label="新密码" required extra="至少 8 位；保存后该账户的现有登录会立即失效">
+      <a-form ref="pwdFormRef" :model="pwdForm" layout="vertical">
+        <a-form-item label="新密码" name="password" required extra="至少 8 位；保存后该账户的现有登录会立即失效"
+          :rules="[{ required: true, message: '请填新密码' }, { min: 8, message: '密码至少 8 位' }]">
           <a-input-password v-model:value="pwdForm.password" />
         </a-form-item>
       </a-form>
@@ -230,13 +250,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { App as AntApp } from 'ant-design-vue'
+import { tableSize } from '@/stores/table'
+import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { App as AntApp } from '@/components/antd'
 import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import client from '@/api/client'
 import { auth } from '@/stores/auth'
 import { fmtTimeCompact } from '@/utils/format'
+import { debounce } from '@/utils/debounce'
 
 // message 走 App.useApp() 的上下文实例（App.vue 已包 <a-app>）。
 // 不能解构 App 组件对象本身——那是 undefined，调用 message.success()
@@ -253,6 +276,10 @@ const users = ref<AdminUser[]>([])
 const me = ref('')
 const loading = ref(false)
 const saving = ref(false)
+// 行内写操作（改角色 / 删除）的在途标记：`用户名:动作`。
+// 全表共用一个 ref——同一行同类操作并发会互相覆盖 loading 态，
+// 宁可整表锁住（!!opBusy 禁用其它行）也不要出现两个同时在飞的写请求。
+const opBusy = ref('')
 
 // **必须显式给 columns**：a-table 靠 dataSource 非空时自动生成列，
 // loading 阶段 users=[] 时列不存在，bodyCell 里读 column.key 直接
@@ -266,9 +293,11 @@ const columns = [
 
 const createOpen = ref(false)
 const createForm = reactive({ username: '', password: '', role: 'viewer' })
+const createFormRef = ref<any>(null)
 const pwdOpen = ref(false)
 const pwdTarget = ref<AdminUser | null>(null)
 const pwdForm = reactive({ password: '' })
+const pwdFormRef = ref<any>(null)
 
 const fmtTime = fmtTimeCompact
 
@@ -293,6 +322,13 @@ function openCreate() {
 }
 
 async function submitCreate() {
+  // 前端先校验：空用户名/短密码不该先发请求再回一句后端错误
+  try {
+    await createFormRef.value?.validate()
+  } catch {
+    return
+  }
+  if (saving.value) return
   saving.value = true
   try {
     await client.post('/auth/users', { ...createForm })
@@ -314,6 +350,12 @@ function openPassword(u: AdminUser) {
 
 async function submitPassword() {
   if (!pwdTarget.value) return
+  try {
+    await pwdFormRef.value?.validate()
+  } catch {
+    return
+  }
+  if (saving.value) return
   saving.value = true
   try {
     await client.patch(`/auth/users/${encodeURIComponent(pwdTarget.value.username)}`, { password: pwdForm.password })
@@ -328,22 +370,32 @@ async function submitPassword() {
 }
 
 async function setRole(u: AdminUser, role: 'admin' | 'viewer') {
+  const key = `${u.username}:role`
+  if (opBusy.value) return
+  opBusy.value = key
   try {
     await client.patch(`/auth/users/${encodeURIComponent(u.username)}`, { role })
     message.success(`已将 ${u.username} 设为 ${role === 'admin' ? '管理员' : '只读'}`)
     await load()
   } catch (e: any) {
     message.error(e?.response?.data?.error || '修改失败')
+  } finally {
+    opBusy.value = ''
   }
 }
 
 async function removeUser(u: AdminUser) {
+  const key = `${u.username}:del`
+  if (opBusy.value) return
+  opBusy.value = key
   try {
     await client.delete(`/auth/users/${encodeURIComponent(u.username)}`)
     message.success(`已删除 ${u.username}`)
     await load()
   } catch (e: any) {
     message.error(e?.response?.data?.error || '删除失败')
+  } finally {
+    opBusy.value = ''
   }
 }
 
@@ -353,8 +405,21 @@ const auditRows = ref<Array<{ ts: number; actor: string; action: string; target:
 const auditActions = ref<string[]>([])
 const auditTotal = ref(0)
 const auditLoading = ref(false)
+// 筛选切换的竞态守卫：只让最后一次查询写表，旧响应作废
+let auditSeq = 0
+/** 读取失败：空表 + 「共 0 条」会被读成「没有审计记录」，必须另行说明 */
+const auditError = ref('')
 const auditAction = ref<string | undefined>(undefined)
 const auditActor = ref('')
+
+/** 空态三态：读取中 / 读取失败 / 筛选太窄 / 真没记录 */
+const auditEmpty = computed(() => {
+  if (auditError.value) return `读取审计日志失败：${auditError.value}`
+  if (auditAction.value || auditActor.value.trim()) {
+    return '当前筛选条件下没有审计记录——放宽动作 / 操作人筛选再看'
+  }
+  return '还没有审计记录'
+})
 
 const auditColumns = [
   { title: '时间', key: 'ts', width: 150 },
@@ -375,23 +440,36 @@ function auditTagColor(action: string) {
 }
 
 async function loadAudit() {
+  // 防抖的下拉 + 连续输入会并发查询：旧的慢响应回来会把新筛选的表和总数
+  // 覆盖成上一次条件的结果（筛选条件与表格内容对不上）。只接受最后一次请求
+  const seq = ++auditSeq
   auditLoading.value = true
+  auditError.value = ''
   try {
     const params = new URLSearchParams({ limit: '500' })
     if (auditAction.value) params.set('action', auditAction.value)
     if (auditActor.value.trim()) params.set('actor', auditActor.value.trim())
     const { data } = await client.get(`/auth/audit?${params}`)
+    if (seq !== auditSeq) return // 旧筛选的慢响应，作废
     auditRows.value = (data.rows || []).map((r: any, i: number) => ({ ...r, __i: i }))
     auditActions.value = data.actions || []
     auditTotal.value = data.total || 0
   } catch (e: any) {
+    if (seq !== auditSeq) return
     if (e?.response?.status === 403) {
+      // viewer 无权读审计：这不是故障，也不是「没有记录」——
+      // 静默清空会被读成账号从没操作过
       auditRows.value = []
+      auditTotal.value = 0
+      auditError.value = '当前账户无权读取审计日志（需要 admin 角色）'
     } else {
-      message.error(e?.response?.data?.error || '审计加载失败')
+      auditRows.value = []
+      auditTotal.value = 0
+      auditError.value = e?.response?.data?.error || e?.message || '审计加载失败'
+      message.error(auditError.value)
     }
   } finally {
-    auditLoading.value = false
+    if (seq === auditSeq) auditLoading.value = false
   }
 }
 
@@ -499,10 +577,14 @@ async function restoreBackup(file: File) {
   }
   // 恢复会覆盖本机全部配置文件——与 BackupView 的「预览 → 确认 → 写入」对齐：
   // 至少给一次明确确认，说清覆盖范围与当前态会被备份
+  const files = payload && payload.config && typeof payload.config === 'object'
+    ? Object.keys(payload.config)
+    : []
   const ok = await new Promise<boolean>((resolve) => {
     modal.confirm({
       title: '恢复配置备份？',
-      content: '将写入备份中的 model-map / keys / 用户等配置文件，覆盖本机当前值（当前态会先自动备份）。账本本体不在此操作范围内。',
+      content: `备份包含 ${files.length} 个配置文件${files.length ? `（${files.join(' / ')}）` : ''}，`
+        + '将覆盖本机当前同名配置（当前态会先自动备份）。账本本体与账号凭证不在此操作范围内。',
       okText: '恢复',
       okType: 'danger',
       cancelText: '取消',
@@ -531,8 +613,14 @@ onMounted(() => {
   }
 })
 
-// 筛选变化自动重查（不用手动点刷新）
-watch([auditAction, auditActor], () => {
-  if (isAdmin.value) loadAudit()
+// 筛选变化自动重查（不用手动点刷新）。auditActor 是连续输入，逐字触发
+// 会打 1 次/键的 500 行审计查询；400ms 防抖收敛到停手后一次。
+// auditAction 是离散下拉，不做防抖——下拉选择后立即回结果是预期行为。
+const loadAuditDebounced = debounce(loadAudit, 400)
+watch([auditAction, auditActor], (values, oldValues) => {
+  if (!isAdmin.value) return
+  if (values[0] !== oldValues?.[0]) loadAudit()
+  else loadAuditDebounced()
 })
+onBeforeUnmount(() => loadAuditDebounced.cancel())
 </script>

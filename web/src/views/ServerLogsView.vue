@@ -3,7 +3,8 @@
     <PageHeader title="运行日志" sub="本管理端进程的控制台输出 · 敏感行整行丢弃">
       <template #actions>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
-      </template>
+        <TableDensitySwitch />
+</template>
     </PageHeader>
 
     <a-alert type="warning" show-icon>
@@ -21,14 +22,14 @@
       <div class="flex flex-wrap items-center gap-2 mb-3">
         <LabSelect label="日志频道" v-model:value="channel" size="small" style="width: 130px" :options="channelOptions" />
         <LabSelect label="日志级别" v-model:value="level" size="small" style="width: 110px" :options="levelOptions" />
-        <a-input v-model:value="keyword" size="small" allow-clear placeholder="关键字" style="width: 200px" />
+        <a-input v-model:value="keyword" size="small" aria-label="日志关键字筛选" allow-clear placeholder="关键字" style="width: 200px" />
         <!-- 小尺寸 a-switch 不渲染 checked-children 文字（CLAUDE.md 纪律），
              跟随/暂停两个态外观一样，必须把状态写在外部标签上 -->
         <label class="flex items-center gap-1.5 cursor-pointer" title="开启：新日志到达自动滚动到底部；关闭：暂停滚动，方便翻历史">
           <span class="text-xs whitespace-nowrap" :class="follow ? 'text-cyan-600 dark:text-cyan-400' : 'text-slate-500'">
             {{ follow ? '跟随中' : '已暂停' }}
           </span>
-          <a-switch v-model:checked="follow" size="small" />
+          <a-switch v-model:checked="follow" size="small" aria-label="自动滚动到最新日志" />
         </label>
         <a-tag :color="connected ? 'green' : 'default'">{{ connected ? 'SSE 已连接' : 'SSE 未连接' }}</a-tag>
         <span class="text-xs text-slate-400">
@@ -40,7 +41,7 @@
       </div>
 
       <a-table
-        size="small"
+        :size="tableSize()"
         :loading="loading"
         :columns="columns"
         :data-source="visibleRows"
@@ -76,8 +77,10 @@
 </template>
 
 <script setup lang="ts">
+import { tableSize } from '@/stores/table'
+import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 import PageHeader from '@/components/PageHeader.vue'
 import { logsApi } from '@/api/traeruntime'
 import type { ServerLogRow, ServerLogChannel } from '@/api/traeruntime'
@@ -149,7 +152,8 @@ async function load() {
   } catch (e: any) {
     message.error(e?.response?.data?.error || '读取日志失败')
   } finally {
-    loading.value = false
+    // 序号守卫：旧筛选的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
+    if (seq === logSeq) loading.value = false
   }
 }
 
@@ -176,7 +180,19 @@ function connect() {
     source.onmessage = (ev) => {
       try {
         const e = JSON.parse(ev.data) as ServerLogRow
-        rows.value = [...rows.value.filter((x) => x.seq !== e.seq), e].sort((a, b) => a.seq - b.seq).slice(-500)
+        // SSE 帧按 seq 递增到达是常态（归档回放/重连补帧才会插队）。
+        // 原来每帧都 filter+sort 500 行再 slice：日志高峰每秒几十帧时，
+        // 这是纯 CPU 浪费。常见路径走「末尾追加 + 控容量」，只有 seq
+        // 真的插队/重复时才退回排序去重，行为与原实现逐条一致。
+        const prev = rows.value
+        const last = prev[prev.length - 1]
+        if (!last || e.seq > last.seq) {
+          rows.value = prev.length >= 500 ? [...prev.slice(1 - 500), e] : [...prev, e]
+        } else {
+          rows.value = [...prev.filter((x) => x.seq !== e.seq), e]
+            .sort((a, b) => a.seq - b.seq)
+            .slice(-500)
+        }
       } catch { /* 非法帧跳过 */ }
     }
   } catch (e: any) {

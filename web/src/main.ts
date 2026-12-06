@@ -1,11 +1,12 @@
 import { createApp } from 'vue'
-import Antd, { message } from 'ant-design-vue'
+import message from 'ant-design-vue/es/message'
 import 'ant-design-vue/dist/reset.css'
 import './style.css'
 import App from './App.vue'
 import router from './router'
 import { initTheme } from './stores/theme'
 import { installTableScope } from './utils/tableScope'
+import { registerAntd } from './components/antd'
 
 // 必须在 mount 之前定主题：否则首帧会按浅色渲染一次再翻成深色（白闪）。
 // index.html 里另有一小段同步脚本做同一件事，用来覆盖「JS 包还没下载完」的窗口。
@@ -38,7 +39,12 @@ window.addEventListener('unhandledrejection', (ev) => {
   notifyErrorOnce(ev.reason, '页面出错')
 })
 
-app.use(Antd).use(router).mount('#app')
+// AntD 按需注册：只装项目真正用到的 37 个组件（见 components/antd.ts）。
+// 全量注册会把 antd 的每个组件都打进首屏入口块（实测 1,339.87 kB），
+// 其中 Affix/Calendar/Carousel/Tree/Typography 等几十个一次都没用过。
+registerAntd(app)
+
+app.use(router).mount('#app')
 
 // 表头 scope 后处理：AntD 不给 <th> 输出 scope，屏幕阅读器在长表里
 // 读不出列名。装在 mount 之后（要观察后续渲染出的表格）。

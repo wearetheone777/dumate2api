@@ -48,6 +48,17 @@
       </a-form>
 
       <p class="foot">仅限本机访问 · 会话由 admin.secret 签名</p>
+      <!-- 首次使用引导：初始密码只在管理端第一次启动的日志里出现一次，
+           日志被清掉就没有其它入口。这里给出唯一可本地自救的重置命令，
+           否则用户会卡在登录页反复猜密码。 -->
+      <div class="foot-help">
+        <div>首次使用：初始密码见管理端首次启动的日志。</div>
+        <div>
+          忘记密码可在终端执行
+          <code>node src/admin/server.js --reset-admin --password=新密码</code>
+          （会强制该账户重新登录）。
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -139,14 +150,14 @@ async function onSubmit() {
 .glow-1 {
   width: 520px;
   height: 520px;
-  background: #67e8f9;
+  background: var(--lab-glow-cyan);
   top: -160px;
   left: -120px;
 }
 .glow-2 {
   width: 420px;
   height: 420px;
-  background: #a5f3fc;
+  background: var(--lab-glow-cyan-soft);
   bottom: -180px;
   right: -100px;
   animation-delay: -6s;
@@ -163,12 +174,12 @@ async function onSubmit() {
   inset: 0;
   pointer-events: none;
   background-image:
-    radial-gradient(2px 2px at 20% 30%, rgba(8, 145, 178, 0.15) 100%, transparent),
-    radial-gradient(2px 2px at 40% 70%, rgba(8, 145, 178, 0.10) 100%, transparent),
-    radial-gradient(1.5px 1.5px at 60% 20%, rgba(8, 145, 178, 0.12) 100%, transparent),
-    radial-gradient(2px 2px at 80% 50%, rgba(8, 145, 178, 0.08) 100%, transparent),
-    radial-gradient(1.5px 1.5px at 10% 80%, rgba(8, 145, 178, 0.10) 100%, transparent),
-    radial-gradient(2px 2px at 90% 15%, rgba(8, 145, 178, 0.12) 100%, transparent);
+    radial-gradient(2px 2px at 20% 30%, rgba(var(--lab-primary-base-rgb), 0.15) 100%, transparent),
+    radial-gradient(2px 2px at 40% 70%, rgba(var(--lab-primary-base-rgb), 0.10) 100%, transparent),
+    radial-gradient(1.5px 1.5px at 60% 20%, rgba(var(--lab-primary-base-rgb), 0.12) 100%, transparent),
+    radial-gradient(2px 2px at 80% 50%, rgba(var(--lab-primary-base-rgb), 0.08) 100%, transparent),
+    radial-gradient(1.5px 1.5px at 10% 80%, rgba(var(--lab-primary-base-rgb), 0.10) 100%, transparent),
+    radial-gradient(2px 2px at 90% 15%, rgba(var(--lab-primary-base-rgb), 0.12) 100%, transparent);
 }
 
 .login-card {
@@ -180,11 +191,11 @@ async function onSubmit() {
   background: var(--lab-login-card);
   backdrop-filter: blur(20px);
   border: 1px solid var(--lab-border-strong);
-  border-radius: 20px;
+  border-radius: var(--lab-radius-xl);
   box-shadow:
-    0 24px 64px rgba(16, 24, 40, 0.12),
-    0 0 0 1px rgba(8, 145, 178, 0.05),
-    0 0 80px rgba(8, 145, 178, 0.04);
+    0 24px 64px rgba(var(--lab-ink-base-rgb), 0.12),
+    0 0 0 1px rgba(var(--lab-primary-base-rgb), 0.05),
+    0 0 80px rgba(var(--lab-primary-base-rgb), 0.04);
   animation: card-enter 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 @keyframes card-enter {
@@ -207,15 +218,15 @@ async function onSubmit() {
   width: 52px;
   height: 52px;
   flex: none;
-  border-radius: 15px;
-  background: linear-gradient(135deg, #0891b2, #0e7490);
-  color: #ffffff;
+  border-radius: var(--lab-radius-brand);
+  background: linear-gradient(135deg, var(--lab-primary-base), var(--lab-primary-deep));
+  color: var(--lab-on-primary-light);
   display: flex;
   align-items: center;
   justify-content: center;
   box-shadow:
-    0 4px 14px rgba(8, 145, 178, 0.35),
-    0 0 0 1px rgba(255, 255, 255, 0.1) inset;
+    0 4px 14px rgba(var(--lab-primary-base-rgb), 0.35),
+    0 0 0 1px rgba(var(--lab-white-rgb), 0.1) inset;
   position: relative;
   overflow: hidden;
 }
@@ -229,7 +240,7 @@ async function onSubmit() {
   background: linear-gradient(
     135deg,
     transparent 40%,
-    rgba(255, 255, 255, 0.15) 50%,
+    rgba(var(--lab-white-rgb), 0.15) 50%,
     transparent 60%
   );
   animation: shine 3s ease-in-out infinite;
@@ -272,7 +283,7 @@ async function onSubmit() {
 
 /* 输入框 */
 :deep(.ant-input-affix-wrapper) {
-  border-radius: 12px !important;
+  border-radius: var(--lab-radius-md) !important;
   border-color: var(--lab-border) !important;
   transition: all 0.25s ease;
 }
@@ -299,7 +310,7 @@ async function onSubmit() {
 /* 登录按钮 */
 .login-btn {
   height: 46px;
-  border-radius: 12px;
+  border-radius: var(--lab-radius-md);
   font-size: 14px;
   font-weight: 600;
   letter-spacing: 3px;
@@ -310,7 +321,7 @@ async function onSubmit() {
 }
 .login-btn:hover {
   transform: translateY(-1px);
-  box-shadow: 0 6px 20px rgba(8, 145, 178, 0.35);
+  box-shadow: 0 6px 20px rgba(var(--lab-primary-base-rgb), 0.35);
 }
 .login-btn:active {
   transform: translateY(0);
@@ -324,6 +335,42 @@ async function onSubmit() {
   letter-spacing: 0.4px;
   opacity: 0.8;
 }
+.foot-help {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--lab-border);
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.8;
+  color: var(--lab-text-mute);
+}
+.foot-help code {
+  font-family: var(--lab-mono);
+  font-size: 10.5px;
+  color: var(--lab-text-sub);
+  word-break: break-all;
+}
+
+/* 手机/软键盘：登录卡在 390px 下约 500px 高，键盘弹出后可视高度只剩
+   一半。原实现 overflow:hidden 且只按 100vh 居中，键盘一弹提交按钮被
+   裁掉且页面无滚动余量。改为可纵向滚动 + dvh，并让辉光固定定位，
+   不参与滚动高度计算（否则装饰元素会把页面撑出几百 px 的空白）。 */
+@media (max-width: 768px) {
+  .login-wrap {
+    min-height: 100vh;
+    min-height: 100dvh;
+    align-items: flex-start;
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding-top: 32px;
+  }
+  .glow {
+    position: fixed;
+  }
+  .login-card {
+    padding: 28px 22px 24px;
+  }
+}
 
 /* 夜间模式：卡片底、辉光强度、投影按深色重算。
    辉光在深底上同强度会变成眩光，压到浅色的一半以下；
@@ -333,9 +380,9 @@ html.dark .glow {
 }
 html.dark .login-card {
   box-shadow:
-    0 24px 64px rgba(0, 0, 0, 0.55),
-    0 0 0 1px rgba(34, 211, 238, 0.06),
-    0 0 80px rgba(34, 211, 238, 0.03);
+    0 24px 64px rgba(var(--lab-black-rgb), 0.55),
+    0 0 0 1px rgba(var(--lab-primary-bright-rgb), 0.06),
+    0 0 80px rgba(var(--lab-primary-bright-rgb), 0.03);
 }
 
 /* 用户要求减少动效时：辉光漂浮、品牌扫光、卡片入场全部关掉 */

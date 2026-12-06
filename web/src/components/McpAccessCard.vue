@@ -20,7 +20,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { App as AntApp } from 'ant-design-vue'
+import { App as AntApp } from '@/components/antd'
 
 const { message } = AntApp.useApp()
 

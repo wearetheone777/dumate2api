@@ -4,7 +4,8 @@
       <template #actions>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="loadAll">刷新</a-button>
         <a-button v-if="isAdmin" type="primary" size="small" @click="openCreate">新建规则</a-button>
-      </template>
+        <TableDensitySwitch />
+</template>
     </PageHeader>
 
     <a-alert type="info" show-icon>
@@ -31,9 +32,10 @@
         :columns="ruleCols"
         :loading="loading"
         row-key="id"
-        size="small"
+        :size="tableSize()"
         :pagination="false"
         :sticky="{ offsetHeader: 58 }"
+        :scroll="{ x: 680 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'mode'">
@@ -76,7 +78,7 @@
         :columns="accCols"
         :loading="loading"
         row-key="id"
-        size="small"
+        :size="tableSize()"
         :pagination="false"
       >
         <template #bodyCell="{ column, record }">
@@ -207,8 +209,10 @@
 // 模型规则页（批次十三）：规则 CRUD + 账号挂载 + 单规则批量应用。
 // 后端在 /api/admin/workbuddy/model-rules（批次十二），mtime 热读、零重启生效。
 // 本页只对 workbuddy 通道 + admin 可见（路由 meta.adminOnly + 菜单条件同 TRAE 运行策略）。
+import { tableSize } from '@/stores/table'
+import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 
 const { message } = App.useApp()
 import PageHeader from '@/components/PageHeader.vue'
@@ -220,6 +224,7 @@ import { fmtTime } from '@/utils/format'
 
 const loading = ref(false)
 const err = ref('')
+let loadSeq = 0
 const saving = ref(false)
 
 const rules = ref<WorkBuddyModelRule[]>([])
@@ -282,6 +287,9 @@ const accCols = [
 ]
 
 async function loadAll() {
+  // 区域切换会并发四份请求；旧区域的慢响应回来会串区（账号挂载/规则数
+  // 显示成上一区域的值）。只接受最后一次请求的结果
+  const seq = ++loadSeq
   loading.value = true
   err.value = ''
   try {
@@ -291,15 +299,17 @@ async function loadAll() {
       workbuddyApi.models({ region: 'cn' }).catch(() => ({ data: { models: [] as WorkBuddyModel[] } })),
       workbuddyApi.models({ region: 'intl' }).catch(() => ({ data: { models: [] as WorkBuddyModel[] } })),
     ])
+    if (seq !== loadSeq) return
     rules.value = rulesRes.data.rules || []
     counts.value = rulesRes.data.counts || {}
     assignments.value = rulesRes.data.assignments || {}
     accounts.value = accRes.data.rows || []
     catalog.value = [...(cn.data.models || []), ...(gl.data.models || [])]
   } catch (e: any) {
+    if (seq !== loadSeq) return
     err.value = e?.response?.data?.error || e?.message || '加载失败'
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

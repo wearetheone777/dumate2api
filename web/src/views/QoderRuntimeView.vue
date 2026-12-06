@@ -4,7 +4,8 @@
       <template #actions>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="loadAll">刷新</a-button>
         <a-button v-if="isAdmin" type="primary" size="small" :loading="saving" @click="saveRuntime">保存配置</a-button>
-      </template>
+        <TableDensitySwitch />
+</template>
     </PageHeader>
 
     <a-alert type="info" show-icon>
@@ -42,7 +43,7 @@
             <div>启用每日自动签到</div>
             <div class="text-xs text-slate-400">打开时立即跑一轮（点开关就想看到结果）；关闭会取消排程并中断进行中一轮</div>
           </div>
-          <a-switch aria-label="启用每日自动签到" :checked="auto.enabled" :disabled="!isAdmin" @change="(v: boolean) => toggleAuto(v)" />
+          <a-switch aria-label="启用每日自动签到" :checked="auto.enabled" :disabled="!isAdmin || togglingAuto" :loading="togglingAuto" @change="(v: boolean) => toggleAuto(v)" />
         </div>
 
         <div class="grid gap-3" style="grid-template-columns: repeat(auto-fit, minmax(190px, 1fr))">
@@ -69,10 +70,10 @@
             <div>把国际版账号也纳入</div>
             <div class="text-xs text-slate-400">campaigns 端点只在国内版有活动；打开后国际号会多打一次只读 GET（查空按「今日无可领」记，不重试）</div>
           </div>
-          <a-switch aria-label="把国际版账号也纳入" :checked="auto.include_intl" :disabled="!isAdmin" @change="(v: boolean) => toggleAuto(undefined, v)" />
+          <a-switch aria-label="把国际版账号也纳入" :checked="auto.include_intl" :disabled="!isAdmin || togglingAuto" :loading="togglingAuto" @change="(v: boolean) => toggleAuto(undefined, v)" />
         </div>
 
-        <div v-if="isAdmin" class="flex items-center gap-2">
+        <div v-if="isAdmin" class="flex flex-wrap items-center gap-2">
           <a-button size="small" :loading="saving" @click="saveAuto">保存签到配置</a-button>
           <span class="text-xs text-slate-400">
             状态：{{ auto.running ? '进行中' : (auto.enabled ? '已启用' : '已关闭') }}
@@ -100,11 +101,12 @@
           「到账合计」是上游余额前后差值（不是领取额合计）。状态未知的号<b>没有被签</b>——未知状态不拿盲签去赌。
         </div>
         <a-table
-          size="small"
+          :size="tableSize()"
           :pagination="false"
           row-key="rowKey"
           :data-source="autoRows"
           :columns="autoColumns"
+          :scroll="{ x: 720 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'action'">
@@ -116,7 +118,7 @@
             <template v-else-if="column.key === 'error'">
               <span v-if="record.error" class="text-xs text-red-600">{{ record.error }}</span>
               <span v-else-if="record.note" class="text-xs text-slate-400">{{ record.note }}</span>
-              <span v-else class="text-xs text-slate-300">—</span>
+              <span v-else class="text-xs text-slate-400">—</span>
             </template>
           </template>
         </a-table>
@@ -132,7 +134,9 @@
         只读展示 <code>/qoder/status</code> 的本地凭证信息：<b>null 显示「未知」，不显示 0</b>。
         续期状态由后台轮转探针写；没记录就标「未观测」，不猜成正常。
       </div>
-      <a-table size="small" :pagination="false" row-key="id" :data-source="credentialRows"
+      <a-table :size="tableSize()" :pagination="false" row-key="id" :data-source="credentialRows"
+        :loading="credentialsLoading"
+        :scroll="{ x: 860 }"
         :columns="[
           { title: '账号', dataIndex: 'nickname', key: 'nickname' },
           { title: '区域', key: 'region', width: 90 },
@@ -172,7 +176,7 @@
           </template>
         </template>
       </a-table>
-      <div v-if="!credentialRows.length && !err" class="text-xs text-slate-400 mt-2">当前区域没有 Qoder 账号。</div>
+      <div v-if="!credentialRows.length && !err && !credentialsLoading" class="text-xs text-slate-400 mt-2">当前区域没有 Qoder 账号。</div>
     </a-card>
 
     <!-- ========= 计时器 ========= -->
@@ -383,9 +387,13 @@
         </a-space>
       </template>
 
-      <a-alert v-if="modelLocks.cleared" type="success" show-icon style="padding: 6px 10px">
+      <!-- 读取失败时不能显示「所有模型均可选」——那是一条绿色的假结论。
+           失败时 locksLoaded 保持 false，走下面的 spinner / 失败态 -->
+      <a-alert v-if="modelLocks.cleared && locksLoaded" type="success" show-icon style="padding: 6px 10px">
         <template #message>所有模型均可选（没有任何模型级冷却）</template>
       </a-alert>
+      <a-spin v-else-if="!locksLoaded && !locksErr" size="small" />
+      <a-empty v-else-if="locksErr" :description="`读取模型锁池失败：${locksErr}`" />
 
       <template v-else>
         <div class="text-xs text-slate-400 mb-2">
@@ -393,11 +401,12 @@
           <b>最早解锁</b>是「有一个号能用了」，<b>全池解锁</b>才是「这个模型彻底恢复」，两者别混。
         </div>
         <a-table
-          size="small"
+          :size="tableSize()"
           :pagination="false"
           :data-source="modelLocks.models"
           :columns="lockColumns"
           row-key="model"
+          :scroll="{ x: 720 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'model'">
@@ -432,10 +441,10 @@
       <div class="text-xs text-slate-400 mt-2">{{ modelLocks.note }}</div>
     </a-card>
 
-    <div v-if="isAdmin" class="flex items-center gap-2">
+    <div v-if="isAdmin" class="flex flex-wrap items-center gap-2">
       <a-button type="primary" size="small" :loading="saving" @click="saveRuntime">保存配置</a-button>
       <a-popconfirm title="删除面板配置，全部字段回落到环境变量默认值？" @confirm="resetRuntime">
-        <a-button size="small" danger>回落 env 默认</a-button>
+        <a-button size="small" danger :loading="saving" :disabled="saving">回落 env 默认</a-button>
       </a-popconfirm>
       <span class="text-xs text-slate-400">
         <template v-if="runtime.restartFields?.length">
@@ -448,8 +457,10 @@
 </template>
 
 <script setup lang="ts">
+import { tableSize } from '@/stores/table'
+import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { App } from 'ant-design-vue'
+import { App } from '@/components/antd'
 import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { qoderApi } from '@/api/qoder'
@@ -462,7 +473,10 @@ const { message } = App.useApp()
 const loading = ref(false)
 const saving = ref(false)
 const autoBusy = ref(false)
+// 自动签到开关的在途标记：两个开关共用一个锁，避免并发覆盖配置
+const togglingAuto = ref(false)
 const credentialRows = ref<QoderAccount[]>([])
+const credentialsLoading = ref(false)
 const err = ref('')
 const file = ref('')
 const runtime = ref<QoderRuntime>({
@@ -530,6 +544,10 @@ const autoRows = computed(() => (auto.last_result?.results || []).map((r, i) => 
 
 // ---- 模型锁池（P2-19）----
 const locksLoading = ref(false)
+/** 读到了没有（区别于「读到了但没锁」）。失败时保持 false，
+    否则会把「读取失败」显示成绿色的「所有模型均可选」——假结论 */
+const locksLoaded = ref(false)
+const locksErr = ref('')
 const modelLocks = ref<QoderModelLocks>({
   models: [], cleared: true, totalAccounts: 0, lockedAccounts: 0, available: 0, note: '',
 })
@@ -565,13 +583,17 @@ let regionSeq = 0
 async function loadLocks() {
   const seq = ++regionSeq
   locksLoading.value = true
+  locksErr.value = ''
   try {
     const { data } = await qoderApi.modelLocks(regionParam() as 'cn' | 'intl' | undefined)
     if (seq !== regionSeq) return
     modelLocks.value = data
+    locksLoaded.value = true
   } catch (e: any) {
     if (seq !== regionSeq) return
-    err.value = e?.response?.data?.error || '读取模型锁池失败'
+    locksErr.value = e?.response?.data?.error || '读取模型锁池失败'
+    locksLoaded.value = false
+    err.value = locksErr.value
   } finally { if (seq === regionSeq) locksLoading.value = false }
 }
 
@@ -591,8 +613,10 @@ function actionText(a: string) {
   } as Record<string, string>)[a] || a
 }
 function actionColor(a: string) {
+  // 「已领取 / 今日已签」= 成功，与账号卡、批量签到结果同用绿色；
+  // 早先分别用 cyan / default，同一结果在不同页面颜色不一致。
   return ({
-    claim: 'cyan', already: 'default', skipped: 'default',
+    claim: 'green', already: 'green', skipped: 'default',
     unknown: 'orange', backoff: 'blue', refresh: 'red',
   } as Record<string, string>)[a] || 'default'
 }
@@ -654,13 +678,19 @@ async function loadAuto() {
 
 async function loadCredentials() {
   const seq = ++regionSeq
+  credentialsLoading.value = true
+  // 切区域时旧区域的行不能留到新响应回来——否则会被读成新区域的凭证
+  credentialRows.value = []
   try {
     const { data } = await qoderApi.status(regionParam() as 'cn' | 'intl' | undefined)
     if (seq !== regionSeq) return
     credentialRows.value = data.rows || []
+    if (!credentialRows.value.length) err.value = ''
   } catch (e: any) {
     if (seq !== regionSeq) return
     err.value = e?.response?.data?.error || '读取凭证健康状态失败'
+  } finally {
+    if (seq === regionSeq) credentialsLoading.value = false
   }
 }
 
@@ -705,12 +735,16 @@ async function saveRuntime() {
 }
 
 async function resetRuntime() {
+  if (saving.value) return
+  saving.value = true
   try {
     const { data } = await qoderApi.resetRuntime()
     await loadRuntime()
     message.success(data.removed ? '已删除面板配置，回落到 env 默认值' : '面板配置本来就不存在，当前即 env 默认值')
   } catch (e: any) {
     message.error(e?.response?.data?.error || '回落失败')
+  } finally {
+    saving.value = false
   }
 }
 
@@ -731,6 +765,8 @@ async function saveAuto() {
 
 /** 开关切换：打开时后端会立即跑一轮（用户点了就想看到结果） */
 async function toggleAuto(enabled?: boolean, includeIntl?: boolean) {
+  if (togglingAuto.value) return
+  togglingAuto.value = true
   try {
     const payload: any = {}
     if (enabled !== undefined) payload.enabled = enabled
@@ -739,8 +775,11 @@ async function toggleAuto(enabled?: boolean, includeIntl?: boolean) {
     if (data.ok === false) { message.error(data.error || '保存失败'); return }
     copyAuto(data)
     if (enabled === true) message.success('已启用，正在跑一轮（结果稍后刷新）')
+    else if (enabled === false) message.success('已关闭自动签到')
   } catch (e: any) {
     message.error(e?.response?.data?.error || '保存失败')
+  } finally {
+    togglingAuto.value = false
   }
 }
 
@@ -767,8 +806,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .cfg-cell {
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  border-radius: 8px;
+  border: 1px solid var(--lab-border);
+  border-radius: var(--lab-radius-8);
   padding: 8px 12px;
 }
 .field-line {
