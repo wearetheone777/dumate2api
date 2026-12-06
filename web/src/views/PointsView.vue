@@ -900,7 +900,7 @@
         <a-spin v-if="wbUsageOfficialLoading" size="small" />
         <div v-else-if="!wbUsageOfficial" class="text-xs text-slate-400">尚未拉取（窗口可选 72h / 7d / 30d）</div>
         <div v-else-if="!wbUsageOfficial.ok" class="text-xs text-red-600">
-          拉取失败：{{ wbUsageOfficial.errors.map((e) => e.error).filter(Boolean).join('；') || '上游未说明原因' }}
+          拉取失败：{{ (wbUsageOfficial.errors || []).map((e) => e.error).filter(Boolean).join('；') || '上游未说明原因' }}
         </div>
         <div v-else class="text-xs space-y-2">
           <div class="flex flex-wrap gap-x-6 gap-y-1">
@@ -1999,6 +1999,19 @@ async function loadWbUsageOfficial() {
     const r = regionParam() as 'cn' | 'intl' | undefined
     const { data } = await workbuddyApi.usageOfficial({ hours: wbUsageOfficialHours.value, region: r })
     if (seq !== subCardSeq.wbUsageOfficial) return
+    // 后端「没有可拉取账号」是 HTTP 200 + { ok:false, error }，不带 errors 数组。
+    // 直接赋值会让模板的 errors.map 崩在 undefined 上——归一化成与 catch 同形状。
+    if (data && data.ok === false && !Array.isArray(data.errors)) {
+      wbUsageOfficial.value = {
+        ok: false,
+        window_hours: wbUsageOfficialHours.value,
+        start: '', end: '',
+        totals: { requests: 0, credits: 0, creditsUnknown: 0, accounts: 0, active: 0, truncated: false },
+        by_account: [], by_model: [], series: [],
+        errors: [{ id: 0, name: '', error: (data as any).error || '没有可拉取账号' }],
+      }
+      return
+    }
     wbUsageOfficial.value = data
   } catch (e: any) {
     if (seq !== subCardSeq.wbUsageOfficial) return

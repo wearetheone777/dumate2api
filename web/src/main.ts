@@ -44,8 +44,25 @@ window.addEventListener('unhandledrejection', (ev) => {
 // 其中 Affix/Calendar/Carousel/Tree/Typography 等几十个一次都没用过。
 registerAntd(app)
 
-app.use(router).mount('#app')
+function mount() {
+  app.use(router).mount('#app')
 
-// 表头 scope 后处理：AntD 不给 <th> 输出 scope，屏幕阅读器在长表里
-// 读不出列名。装在 mount 之后（要观察后续渲染出的表格）。
-installTableScope()
+  // 表头 scope 后处理：AntD 不给 <th> 输出 scope，屏幕阅读器在长表里
+  // 读不出列名。装在 mount 之后（要观察后续渲染出的表格）。
+  installTableScope()
+}
+
+// 开发态假数据（`npm run dev:mock`）：用一批写死的数据顶替后端，页面有内容可看。
+// 两个条件在普通构建里都被静态折叠成 false，mock 目录整个不进产物。
+// 必须先装拦截再挂载——路由守卫的首次导航就会请求 /auth/me，晚一步就漏到网络。
+if (import.meta.env.DEV && import.meta.env.MODE === 'mock') {
+  import('@/mock')
+    .then((m) => m.installMock())
+    .then(mount)
+    .catch((e) => {
+      console.error('[mock] 假数据装载失败', e)
+      mount()
+    })
+} else {
+  mount()
+}

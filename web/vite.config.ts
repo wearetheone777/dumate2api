@@ -2,7 +2,9 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import path from 'path'
 
-export default defineConfig({
+// `--mode mock`（npm run dev:mock）= 前端假数据模式。代理指向死端口 9：
+// 没被假数据拦到的请求只会得到 ECONNREFUSED，不可能漏到真实的 9081（生产数据）
+export default defineConfig(({ mode }) => ({
   plugins: [vue()],
   resolve: {
     alias: {
@@ -33,9 +35,9 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:9081',
+        target: mode === 'mock' ? 'http://127.0.0.1:9' : 'http://127.0.0.1:9081',
         changeOrigin: true,
       },
     },
   },
-})
+}))
