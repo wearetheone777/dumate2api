@@ -1063,6 +1063,13 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
     left: 0 !important;
     margin-left: 0 !important;
     visibility: visible;
+    /* 打开方向的 visibility 不走过渡。过渡属性按「变化后的状态」取：这里若沿用
+       上面那条的 0.22s，类名生效的同一刻计算值仍是 hidden（实测：mobile-open
+       已挂上、visibility 仍为 hidden、left 仍在 -216px），而不可见元素拿不到
+       焦点——toggleMobileNav 在 nextTick 里 focus() 第一个菜单项就成了空操作，
+       焦点停在 ≡ 上，「打开后把焦点送进菜单」没有兑现。
+       关闭方向仍由 .lab-sider 那条的 0.22s 负责：滑出动画期间保持可见。 */
+    transition: left 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s;
   }
   /* 侧栏移出视口后，它仍是 .lab-shell 的 flex 项，会占掉布局宽度；
      负 margin 把那份宽度还回去。折叠态同样处理（80px）。 */
