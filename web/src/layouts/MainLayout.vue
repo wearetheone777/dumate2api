@@ -1034,6 +1034,12 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   .theme-btn-text {
     display: none;
   }
+  /* 文字一隐藏只剩 15px 的图标，按钮宽度掉到 29px（高度已是触屏 44px 档）——
+     命中宽度同样补到 44px。右对齐的控件组多 15px，390px 下仍是两行。 */
+  .theme-btn {
+    justify-content: center;
+    min-width: 44px;
+  }
   /* 账号标签在手机上不显示：控件组里再放一个最多 110px 的标签，390px 下会折成
      第三行。登录身份在「账户管理」页仍可见，顶栏这里让位给两行布局。 */
   .user-tag {

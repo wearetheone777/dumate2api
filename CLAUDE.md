@@ -781,6 +781,8 @@ Vue 3 + Vite + ant-design-vue 4 + Tailwind + ECharts（按需引入，不用全�
 - **空态区分「筛选太窄」「正在读取」「真没数据」**——三种情况用户该做的动作不同，generic 的「暂无数据」会把加载窗口读成故障（TRAE 段曾把加载中显示成「通道不可用」）。参照 `ReqLogsView` 的 `reqlogsEmpty` 与 `PointsView` 的三态 description。
 - **通道与区域都要 watch 重拉**：页面把 `regionParam()` 传给接口却不 watch `regionStore.current`，切区域就看到旧区域残留（2026-11-30 补了 Usage/ReqLogs/Points/QoderRuntime 四处）。新页面带 region 参数的，通道与区域两个 watch 一个都不能省；搭子/千问没有国际版，用 `regionParam()` 真值守卫避免空拉。
 - **深色下的 Tailwind 状态色**：`text-*-600/700` 是为白底校准的，近黑底上对比不足——style.css 的 `html.dark` 块已按 slate 同款模式重映射 15 个槽位（与 `--lab-*` 深色信号色同值）。新增状态色若不在清单里，先在 `html.dark` 补映射再使用。
+- **开发态假数据：`cd web && npm run dev:mock`**（2026-12-06）：有数据才看得出的布局问题（超长账号名、几十列日志、坏行）靠它复现，不用拿生产 9081 的数据试。做法是在 axios 适配器层拦截（`web/src/mock/`，契约见 `mock/types.ts`，各页数据在 `mock/handlers/*.ts`）。三条硬约定：① 只在 dev server + `--mode mock` 下装载——`main.ts` 里 `import.meta.env.DEV && import.meta.env.MODE === 'mock'` 两个条件在生产构建里都被静态折叠成 false，产物里搜不到 `__mockMisses`；别把它改成运行时条件。② 该模式下 `vite.config.ts` 把 `/api` 代理指向死端口 9，没被假数据覆盖的接口只会得到 501 +「假数据没覆盖这个接口（METHOD path）」，并在控制台与 `window.__mockMisses` 各记一笔，照着补即可——**任何请求都不可能漏到真实的 9081**。③ 假数据要故意放空库永远不会给的形态：80+ 字符的长串、CJK + emoji、超大数字、空值、失败行。已覆盖登录、仪表盘全部、请求日志 / 积分记录 / 操作流水；模型、账号管理、Key、运维等页还没写（打开会看到「假数据没覆盖」提示条）。
+- **触屏命中尺寸是「宽高都不小于 44px」**：`style.css` 的触屏规则只给按钮补了 `min-height`，文字标签一隐藏就只剩图标宽（主题按钮在 ≤768px 下实测 29×44）。图标按钮要同时补 `min-width`（见 `MainLayout.vue` 的 `.theme-btn`）。
 
 **通道切换是全局状态，不是各页各存一份。** `web/src/stores/channel.ts` 管「当前在看哪个通道」，持久化到 localStorage，顶栏切（不是侧栏——侧栏可折叠，折叠后切换器会消失，而通道是任何时候都不该丢的上下文）。`CHANNELS` 里的 `menuKeys` 是该通道**有意义**的菜单白名单：千问与 TRAE 都没有「操作流水」（无签到/抽奖/任务体系），账号管理只做只读展示。
 
