@@ -65,6 +65,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | **TRAE 调研（2026-11-16）的落地总览 + 发布评估** | `docs/LANDING-2026-11-16.md`（调研：`docs/GITHUB-TRAE-RESEARCH-2026-11-16.md`）。**问「这一轮做了什么/能不能发版」先看它** |
 | 完整使用说明（面向使用者，非开发向） | `docs/USER_MANUAL.md` |
 | **2026-11 各落地批次全文**（实测依据、验证命令、踩坑细节；2026-11-23 从 CLAUDE.md 逐字归档） | `docs/LANDING-ARCHIVE-2026-11.md`。**查某项行为「为什么是这样」先看它** |
+| **离线验证脚本索引**（改完哪块该单点跑哪个脚本、它锁哪条不变量、两个共同坑） | `docs/TEST-INDEX.md`。57 个 `test/verify-*.js` 由 `npm run verify` 自动发现，**不用照它手抄整套回归** |
 | 新上游接入模板（通道七件套骨架 + 五步清单） | `templates/channel-skel/README.md`（底本 `src/qoder/`） |
 
 ### 改动前必读的五条
@@ -184,135 +185,15 @@ DUMATE2API_PORT=9080 node src/server.js
 
 另有两个一键脚本：`start-dev.bat`（同时起网关 9080 + 管理端 9081）、`start-web-gateway.bat`（起 9084）。
 
-**`node test/verify-channel.js` 是通道过滤的离线验证**：不依赖任何运行中的服务，直接复用管理端路由与 qwenwork 模块读落盘数据，跑 12 项断言（搭子/千问过滤、历史记录归属、积分 req_id 配对）。改完通道相关代码先跑它。
-
-另有两个同样离线的千问专项验证（都不需要起服务）：
-`node test/verify-qwen-discipline.js`（执行纪律的注入条件与幂等）、
-`node test/verify-truncated-toolcall.js`（工具参数截断判定 + 纯工具调用轮次不误报 incomplete）。
-以及 `node --test test/unit/qwen-billing.test.js`（计费自检纯函数：三池差值口径、
-负值坏读、每千 token 成本、消耗归属）与 `test/unit/qwen-billing-probe.test.js`
-（探针路由编排打桩）。
-
-另有两个 TRAE 专项离线验证（都不需要起服务）：
-`node test/verify-traework-gained.js`（签到到账差值计算，含 0/负数/快照缺失三种边界）、
-`node test/verify-traework-repair.js`（「播报即收尾」修复：判据、幂等、正文缓冲门语义、
-端到端「首轮只播报→重试带工具调用」；打桩 postStream/readStream，不需要账号与网络）。
-以及 `node --test test/unit/trae-billing.test.js`（计费自检的纯函数：期望倍率选择、
-实测倍率换算、消耗增量归属）。
-
-**「播报即收尾」的四通道验证**（都离线、都打桩 `chat.postStream`/`chat.post`）：
-`node --test test/unit/repair-gate.test.js`（共享模块：判据、配置、追加修复指令、
-标准 OpenAI chunk 缓冲门 11 项）、`node test/verify-qwen-repair.js`（36 项）、
-`node test/verify-qoder-repair.js`（36 项）、`node test/verify-workbuddy-repair.js`
-（39 项，2026-11-04）。四者都自带 `DUMATE_POOL_STATE` 临时文件，
-但**用例之间仍要 `pool.revive()`**——驱动 402/500 的用例会把账号打进冷却，
-后面的用例会先撞「没有可用账号」而测不到目标路径。
-
-另一个搭子专项离线验证（不需要起服务）：
-`node test/verify-display-name.js`（账号显示名解析：占位名识别、优先级、空值边界）。
-
-另一个千问专项离线验证（不需要起服务，假上游按账号返回预设余额）：
-`node test/verify-qwen-daily-aggregate.js`（每日额度多账号合计口径：分子分母同源、
-`/credits` 与 `/accounts` 两处相等、失败账号如实报出、每账号按各自峰值算）。
-
-另一个千问专项离线验证（不需要起服务，拦截 https 层喂预设响应）：
-`node test/verify-qwen-wallets-zero.js`（「每日额度被读成 0」的两层纠错：重试恢复、
-`account-context` 交叉验证还原真实 daily、真实归零如实上报并标 retried、
-免费扣完转付费不误判）。
-
-**Qoder 专项**（都离线，不需要起服务）：
-
-- `node test/verify-qoder-cosy.js`——签名算法，用**参考实现（Go）生成的确定性测试向量**
-  逐字节比对（Encode / AES-128-CBC / MD5 / 身份 JSON 的 key 字母序），22 项。
-  RSA 只验长度（PKCS#1 v1.5 padding 随机，无法逐字节比对）。
-- `node test/verify-qoder-channel.js`——通道逻辑：模型 key 解析、body 构造（模型 key
-  同时进 body 与请求头）、工具过滤、执行纪律注入幂等、信封错误解析、SSE 聚合含 credits、
-  区域端点与归一化。
-- `node test/verify-qoder-grants.js`——积分批次账本：到期时刻推导（RELATIVE_DAYS /
-  缺字段 / 领取失败）、幂等（同 grantId 不重复写）、时间窗与账号过滤、正好到期的边界、
-  「amount 是领取额不是剩余额」的数据缺口。
-- `node test/verify-qoder-throttle.js`——限流处置：`isThrottle` 识别、`retryAfterSeconds`/
-  `waitTime` 取大、classify 分类边界（限流→soft，模型不可用仍是 model）、池不再把 30 秒
-  放大成 30 分钟、重试时刻到点即恢复、403 限流换号、全部限流时下游 429、
-  排队挂起用 5 秒短冷却、账号轮完一遍后等冷却重试同一账号。
-- `node test/verify-qoder-read-idle.js`——读空闲与「无内容」两个计时器（10 项，见 `docs/CHANNEL-QODER.md`）。
-- `node test/verify-qoder-error-surface.js`——上游失败必须报错而不是静默空回答。
-  **自带临时池文件**（`DUMATE_POOL_STATE`）：它会造 429/5xx 惩罚态，写真实池会让
-  后续用例选不到账号。
-
-**Qoder 2026-11-08 融合批（P0-1/P0-2/P0-3/P1-6/P1-7/P1-8/P1-11/P2-18）**——七套单测，
-全离线：
-
-- `node --test test/unit/qoder-runtime.test.js`（18 项）——运行期配置热生效、白名单、
-  越界拒绝、并发闸门读面板值、`Store` 在全新数据目录下不 ENOENT。
-- `node --test test/unit/qoder-autocheckin.test.js`（17 项）——时点/只后延抖动/补跑、
-  三态判定（已签/可签/无可领 skipped/**未知不签**）、当日 30 分钟退避与跨日重置、
-  换票失败如实报 refresh、签成写账本。
-- `node --test test/unit/qoder-claim-verify.test.js`（16 项）——归属核验三态
-  （claimed / same_person / **unverified 不猜**）、核验端点是 GET 且**只调 /reward
-  不调 /claim**、grantId 不一致不认账、核验失败不改变签到结论。
-- `node --test test/unit/qoder-balance-probe.test.js`（8 项）——轮转探活（每轮一个号、
-  N 轮全覆盖）、有效余额 = addOn + user、`credits==null` 一律不写池。
-- `node --test test/unit/qoder-pick-strategy.test.js`（6 项）——least-inflight 排序、
-  队首冷却时让位、**粘性优先于策略**、env 按通道隔离。
-- `node --test test/unit/qoder-telemetry.test.js`（11 项）——queued/throttled/rejected
-  三类计数、环形桶清理、`waitOnly` 保守判据、**接线回归**（防「模块写好、无调用方」）。
-- `node --test test/unit/qoder-expiry-distribution.test.js`（8 项）——按自然日聚合、
-  日均需耗量、危险度分级、`null` 不参与合计。
-- `node --test test/unit/qoder-model-locks.test.js`（11 项）——模型锁池视图（P2-19）：
-  按 uid 前缀过滤（池是所有通道共用的）、`earliestInMs` 与 `allClearInMs` 分开给、
-  无锁定是正常态（空数组不造假行）、`available = 总数 − 被锁账号数`。
-- `node --test test/unit/qoder-output-probe.test.js`（15 项）——输出上限主动探测（P2-20）。
-  **真机实测推翻了 workbuddy 那套判据**：Qoder **根本不看 `max_tokens`**（传 4096
-  回来 24706/23363），所以判据改为「`completion > requested × 1.05` → `unbounded`
-  （没有可测的上限）」，且**第一档即停**；同步 HTTP 必然超时（单档 214~256 秒），
-  编排改**触发式**（与 `/autocheckin/run` 同款）。
-
-**Qoder 的 P2 两项**（都离线，另有一个 HTTP 层脚本）：
-`node test/verify-qoder-model-locks-api.js`（7 项，用**真实池单例**造锁，验 HTTP 层）；
-`node test/verify-qoder-runtime-api.js`（10 项，运行期配置与签到排程的端点）。
-
-**协议杂项批**（P2-24 择项落地，2026-11-08）：
-`node --test test/unit/duplicated-v1-hint.test.js`（4 项，重复 `/v1` 的带提示 404，
-**从源码抠正则**锁语义防漂移）、`node --test test/unit/qoder-vl-guard.test.js`
-（10 项，VL 前置校验——**真机实测 Qoder 12/12 模型 `is_vl=true`，当前不触发拦截**，
-保留是为了上游收紧时自动生效）。
-**未做的三项各有实测依据**：`code 115` 按既有定案是「无语义渲染码 → 400 + 不换号」
-（与调研建议的换号处置相反，已由 `verify-qoder-error-surface.js` 锁定）；
-Anthropic 桥 system 改 user 与本项目的前缀缓存实现方向不同（改角色会触及上游对
-system 位置的硬约束）；`/v1/usage` 早已存在（`handleKeyUsage`）。逐条理由见
-`docs/CHANNEL-QODER.md` 的「协议杂项批」节。
-
-**订阅周期统计（P1-10）**：`node --test test/unit/qoder-period.test.js`（10 项）——
-`src/qoder/period.js` 四条边界治理规则（哨兵值 9999 过滤 / 首次保留累计 /
-未推进与后退 ignore、<7 天同周期、≥7 天续期 / 均值只数 billable 帧）。
-**真机实测：Free 账号不存在订阅周期**（`quota/usage` 无周期字段、`/plan` 的
-`end_date=0`），所以 Free 号 `bounded=false` 是正确结论——积分明细页会如实标
-「部分账号未观察到周期边界，此为全量累计口径」。等真出现付费账号再验边界字段；
-**在 Free 号上反复找周期字段是无效劳动**。
-
-**用量分析页（P2-17）**：`GET /api/admin/qoder/usage`——reqlog ⨝ credits 账本
-（按 `req_id`），补 `/usage/overview` 没有的三块：**按账号归因**（埋点前的老行
-如实归「(未标注)」，不猜）、**积分/1M Token 折算**（实测成本密度，错峰折扣与
-缓存命中都体现在实测值里）、**本周期消耗卡**（P1-10 口径）。口径：成功请求才进
-均值、credits 缺失不补 0（折算只将有值的行为分母）、吐字速率只算有值的流式请求。
-真机首批：1183 请求 / 39.4M tokens / 密度 176.62 积分每百万 token / 33.4 tok/s。
-前端在积分明细页 Qoder 区（「用量分析」卡）。
-
-**管理端安全加固（P2-21 收尾）**：`node --test test/unit/admin-security-headers.test.js`
-（9 项）——安全响应头本批补齐（HTML 完整 CSP + 全响应 nosniff/DENY/no-referrer），
-清单其余各项（登录退避/timingSafeEqual/Cookie 属性/body-limit/路径穿越/CORS
-fail-closed/无 v-html）经核对早已落地，本批加**接线自证**防回退。CSP 的
-`style-src 'unsafe-inline'` 是实测必要（Vue :style 与 ECharts 内联样式都是
-style 属性），别盲目收紧——真机回归已过（15 菜单/2 画布/0 破图）。
-**P2-15/16/22/23 经核对已被现有功能覆盖**（聊天测试台、请求日志筛选+
-recordClientInfo、cors.js fail-closed、登录弹窗+文件 mtime 热加载），无需新做。
-至此 Qoder 调研清单**全部处理完毕**：管理端公网化前置清单就绪，公网化只剩改
-监听地址。
-
-`verify-qoder-read-idle.js` 是「运行期配置」改动的**行为回归锚**：它靠「改 env +
-删 require.cache」驱动三种计时器，10 条不变量全绿才说明「模块加载时读一次」确实
-改成现读且语义没变。细节见 `docs/CHANNEL-QODER.md` 的「运行期配置与自动签到」节。
+**专项离线验证脚本的索引在 `docs/TEST-INDEX.md`**——改完某块代码该单点跑哪个脚本、
+它锁的是哪条不变量、以及两个共同坑（repair 系列**用例之间要 `pool.revive()`**，
+`verify-qoder-error-surface.js` **必须自带临时池文件**否则后续用例选不到账号）。
+**不需要照它手动执行**：57 个 `test/verify-*.js` 由 `npm run verify` 自动发现并跑，
+`test/unit/*.test.js` 与顶层 `test/*.test.js` 由 `npm test` 跑。每项行为的实测依据与
+口径推导在对应通道文档（Qoder 2026-11-08 融合批、P2-19/P2-20、P2-24 协议杂项批、
+P1-10 订阅周期、P2-17 用量分析、P2-21 安全加固——全在 `docs/CHANNEL-QODER.md` 同名节）。
+两个**行为回归锚**值得单记：`verify-qoder-read-idle.js` 锚住「运行期配置改成现读」，
+`verify-stream-error-termination.js` 锚住「直连通道失败让翻译器收尾」——改这两块行为前先看断言。
 
 **`node test/qoder-cli.js` 是不开管理端也能验证 Qoder 通道的入口**（与 `traework-login.js` 同定位）：
 `login [cn|global]` 生成授权链接 → `status` → `models`（带倍率排序）→ `quota` →
@@ -717,6 +598,28 @@ per-key 限流（低价值场景）。
 
 ## 环境变量
 
+**全表在 `docs/ENV-VARS.md`**（115 行逐字搬入，按通道分节，另含动态拼名族、命名陷阱、
+未覆盖的缺口清单与重扫命令）。本节只留「**误用会把行为说反**」的 13 条——要查某个
+`DUMATE_*` 的默认值去全表，**别在本节再抄一份**（同一事实写两份迟早不一致）。
+
+先记住三条全表通用的读法：
+
+1. **优先级普遍是「管理端面板 > 环境变量 > 代码默认」**：风控类参数（重试次数、限流冷却上限、
+   并发闸门、选号策略、图片上限）都能在「通道风控」页热改，解析单一实现 `src/throttle.js`，
+   改完不需要重启任何进程。反例只有两个，都会在本节或全表的行里标注：
+   `DUMATE_POOL_CREDIT_FLOOR`（createPool 定死、改要重启网关）与
+   `DUMATE_TRAEWORK_LOGIN_PORT`（改要重启管理端）。另有一族**刻意不进面板**：`*_HOLD_CAP`
+   （它是「多长算真回答」的判据阈值，不是节奏参数，上台只会被误调）。
+2. **有些名字 grep 不到**：三族变量名是运行时拼出来的——`DUMATE_<CHANNEL>_REPAIR_RETRY` 与
+   `_HOLD_CAP`（`src/repair.js` 的 `envCaps`）、`DUMATE_<CHANNEL>_FEFO_DAYS`（`src/expiring.js`，
+   **env 每次现读**）、`DUMATE_<CHANNEL>_PICK_STRATEGY`（`src/channel-pool.js`）。
+   还有一个设了不生效的：搭子凭证来源全名是 `DUMATE_DUMATE_SOURCE`（通道名拼在 `DUMATE_` 后），
+   `DUMATE_SOURCE` 只活在注释里。
+3. **新增变量同步改三处**：代码读取点、`docs/ENV-VARS.md` 对应通道节、若属运行期配置还要进面板。
+   **`data/*-runtime.json` 那批没有独立 env**——路径 = `DUMATE_ADMIN_DATA` + 代码里的常量文件名
+   （如 `src/trae-runtime.js` 的 `FILE`）；旧表把 TRAE 运行期配置写成「`DUMATE_ADMIN_DATA`（TRAE
+   运行期配置）」是名实不符，已在全表里改正。
+
 | 变量 | 默认 | 作用 |
 |---|---|---|
 | `DUMATE2API_PORT` / `DUMATE2API_HOST` | `9080` / `127.0.0.1` | 网关监听 |
@@ -725,115 +628,16 @@ per-key 限流（低价值场景）。
 | `DUMATE_ADMIN_DATA` | `<repo>/data` | 覆盖数据目录（管理端与网关必须一致） |
 | `DUMATE_MIN_MAX_TOKENS` / `DUMATE_MAX_MAX_TOKENS` | `65536` / `131072` | 输出预算钳制区间（`0` 关闭下限策略） |
 | `DUMATE_AUTOSTART` | `auto` | `auto`=无实例才拉起 / `always`=总是自己拉起 / `off`=只用已有实例 |
-| `DUMATE_UPSTREAM_PORT` | `8980` | 自建后端端口 |
-| `DUMATE_INSTALL_DIR` | DuMate 默认安装路径 | 安装目录不在默认位置时设置 |
-| `DUMATE_UPSTREAM_TIMEOUT_MS` | `600000` | 上游请求超时 |
-| `DUMATE_UPSTREAM_LOG` / `DUMATE_DEBUG` | - | 设为 `1` 输出后端日志 / 发现过程调试信息 |
 | `DUMATE_ADMIN_GATEWAY_PORT` | `9080` | **管理端去读哪个网关的状态**。端口已统一，默认即对；并行跑第二个实例时才需要错开 |
 | `DUMATE_WEB_GATEWAY_PORT` / `_HOST` | `9084` / `127.0.0.1` | 多账号网关（网页凭证）监听 |
-| `DUMATE_TASK_POLL_MINUTES` | `30` | 任务自动轮询间隔（`0` 关闭）；**低于 5 分钟会被拒绝**——过密轮询无收益只有封号风险 |
 | `DUMATE_AUTO_CHECKIN_HOUR` / `_MINUTE` | `9` / `17` | 每日自动签到时刻（**两个都要**，只设 HOUR 不生效） |
-| `DUMATE_BROWSER_PATH` | 自动探测 Edge/Chrome | 登录器找不到浏览器时手动指定 |
-| `DUMATE_QWENWORK_AUTOSTART` | `auto` | `auto`=启用千问通道 / `off`=关闭（进程内直连，不拉起外部服务） |
-| `DUMATE_QWENWORK_USE_WASM` | 未设（本地签名） | 设 `1` 切回官方 wasm 签名（本地签名被上游拒时的退路；需要装千问办公客户端） |
-| `DUMATE_QWENWORK_INSTALL` | 自动探测 | 千问办公安装根（**仅 wasm 模式用**；wasm 探测失败时手动指定） |
-| `CB_QWENWORK_WASM` | 自动探测 | 直接指定 `qoder_auth_wasm_bg.wasm` 的完整路径（**仅 wasm 模式用**） |
-| ~~`DUMATE_QWENWORK_DAILY_CREDITS`~~ | 已停用 | 千问每日免费额度的配置兜底。**2026-11-01 起上游不再发放每日额度**（实测 `daily_credits` 恒 0），整套「观测峰值 + 配置兜底推断上限」已删除，该变量不再被读取 |
-| `DUMATE_QWENWORK_MIN_MAX_TOKENS` | `16384` | 千问输出预算下限（与搭子的 `DUMATE_MIN_MAX_TOKENS` 分开） |
-| `DUMATE_QWENWORK_DEFAULT_MAX_TOKENS` | `131072` | 千问**默认**输出预算（客户端未给 `max_tokens` 时；搭子用 `DEFAULT_BUDGET=32768`，但会被 FLOOR 抬到 65536——**下限优先于默认值**）。取上游上限，见 `docs/CHANNEL-QWENWORK.md` |
-| `DUMATE_QWENWORK_AGENT_DISCIPLINE` | 未设（注入） | 设 `0` 关闭「执行纪律」注入（见 `docs/CHANNEL-QWENWORK.md`） |
-| `DUMATE_QWENWORK_CREDIT_CACHE_MS` | `30000` | 千问余额缓存时长，避免每次请求都打站点接口 |
-| `DUMATE_QWENWORK_ACCOUNT` | 未设 | 千问指定用哪个账号（填账号 **id**）。优先级：**环境变量 > 账号文件里的 `preferred` 标记 > 池里第一个**。环境变量是临时覆盖（改启动参数不改文件），删号后「第一个」会变，所以只作兜底 |
-| `DUMATE_TRAEWORK_AUTOSTART` | `auto` | `auto`=启用 TRAE 通道 / `off`=关闭（与 `DUMATE_QWENWORK_AUTOSTART` 同形） |
-| `DUMATE_TRAEWORK_MIN_MAX_TOKENS` | `16384` | TRAE 输出预算下限（三通道各一套，不要互相套用） |
-| `DUMATE_TRAEWORK_MODELS_CACHE_MS` | `300000` | TRAE 模型表缓存时长（5 分钟）。模型表只在登录/刷新时变，不必每次打上游 |
-| `DUMATE_TRAEWORK_MODELS_CACHE_SCOPES` | `8` | 模型表缓存的**作用域条数上限**（每区每账号一条，LRU 淘汰最久未用）。作用域 = 区域+账号+`raw_chat_function`+客户端版本；写小会让账号多的人反复重拉，写大只多内存 |
-| `DUMATE_TRAEWORK_MODELS_WARM_MAX` | `3` | 启动预热时**每区**按账号预热的个数上限。预热是批量请求，账号多不能变成上游风暴；没预热的号在它第一次接请求时按需拉（带单飞） |
-| `DUMATE_TRAEWORK_LOGIN_PORT` | `18080` | 登录**回环回调**的监听端口（`oauth-callback.js`）。默认 18080 = 2026-11-03 真机验证过的那条 `auth_callback_url`；**改了要重启管理端**，`auth_callback_url` 会跟着变。被占用时 `/login/start` 明确返回 503 并让前端退回手动粘贴，**不静默换端口** |
-| `DUMATE_TRAEWORK_REPAIR_RETRY` | `1` | 「播报即收尾」的重试次数上限。`0` 关闭整个修复（见 `docs/CROSS-CHANNEL.md`）。**可被管理端「通道风控」面板覆盖，面板值现读、无需重启** |
-| `DUMATE_TRAEWORK_HOLD_CAP` | `600` | 正文缓冲门的阈值（字符）。超过就转直发，避免长回答被扣住等判定 |
-| `DUMATE_QWENWORK_REPAIR_RETRY` / `DUMATE_QODER_REPAIR_RETRY` | `1` | 同上，千问与 Qoder 各一套（`src/repair.js` 的 `envCaps`）。互不影响。**可被管理端「通道风控」面板覆盖** |
-| `DUMATE_QWENWORK_HOLD_CAP` / `DUMATE_QODER_HOLD_CAP` | `600` | 同上，千问与 Qoder 各一套 |
-| `DUMATE_WORKBUDDY_REPAIR_RETRY` / `_HOLD_CAP` | `1` / `600` | 同上，WorkBuddy 一套（2026-11-04 接入共享修复） |
-| `DUMATE_WORKBUDDY_TASKS_SWEEP` | 未设（关闭） | 成长任务补领清扫的**自动化**开关（autocheckin 第四腿：accept 幂等报名 + claim 完成未领 + 连登兑换）。默认关——写操作独立开关纪律；管理端 `/tasks/*` 手动按钮不受它管。端点定案与安全形状见 `docs/CHANNEL-WORKBUDDY.md` 11.5 |
-| `DUMATE_WORKBUDDY_WINDOW_PROBE` | 未设（开启） | 设 `0` 关闭 6004 模型额度窗口探针（批次十，`src/workbuddy/windowprobe.js`）：登记侧在 model_cap 分支（带重置墙钟才登记），执行侧网关进程内 30s 巡检、到点发最小请求（auxiliary，真实计费）钉住窗口起点；探针过选号闸门、不喂池。管理端 `/api/admin/workbuddy/windows[/run]` 可查表/立即探针。见 `docs/CHANNEL-WORKBUDDY.md` 11.12 |
-| `DUMATE_WORKBUDDY_DAILY_MODELS` | 未设（自动） | 网页打卡候选模型序列（批次十一，逗号/分号/换行分隔）。显式序列**整体优先且不重排**；未设 = 自动模式：实时目录免费模型在先（探针实证 `hy4flash-free` 被沙箱接受，rate 0）+ `deepseek-v4.1-flash` 收尾保连登；目录拉不到 → [flash] 兜底。额度/限流失败自动换候选，11140/401 立即停。见 `docs/CHANNEL-WORKBUDDY.md` 11.13 |
-| `DUMATE_WORKBUDDY_WEB_BUDGET_MS` | `600000` | 单账号网页打卡总预算（ms），0 不限：每轮等待与退避都从它里扣，剩余 <30s 不再开新轮，用尽回 phase=budget 明确结论 |
-| `DUMATE_WORKBUDDY_WEB_RETRY_BACKOFF` / `_MAX` | `5` / `30` | 打卡候选轮次间退避基数/封顶（**秒**，指数 ×2^n）；只补 create/session 阶段（turn 已等满 waitMs）。0 = 关退避 |
-| `DUMATE_WORKBUDDY_MIN_MAX_TOKENS` | `16384` | WorkBuddy 输出预算下限（`budget.js` 的 `WB_FLOOR`，reasoning 与正文抢预算） |
-| `DUMATE_WORKBUDDY_MODELS_CACHE_MS` | `600000` | WorkBuddy 模型表缓存时长（10 分钟，按区域分缓存） |
-| `DUMATE_WORKBUDDY_APP_VERSION` | 未设（按区域兜底 5.5.6 / 5.5.2） | 覆盖客户端版本号（进 `X-IDE-Version` 与 chat UA） |
-| `DUMATE_WORKBUDDY_CLI_UA` | `CLI/2.63.2 CodeBuddy/2.63.2` | 模型目录/刷新请求的 UA（上游按它识别 CLI 客户端形态） |
-| WorkBuddy 融合批（2026-11-08）九项 | 见文档 | 连坐四参数（`DUMATE_WORKBUDDY_RESTRICTION_*` / `_RESTRICTED_ROTATE_MAX`，**运行期配置**`data/workbuddy-runtime.json`）、取证（`DUMATE_WORKBUDDY_DUMP_11_128` = `1` 摘要 / `full` 原文、`_DUMP_CODES`）、护栏快照（`_CREDITS_TTL_MS` / `_CREDITS_SNAPSHOT_FILE`）、签到排程（`_CHECKIN_HOUR` / `_MINUTE`）——**逐项口径见 `docs/CHANNEL-WORKBUDDY.md` 第 11 条** |
-| `DUMATE_BODY_DRAIN_MS` | `5000` | 请求体超限后「先回 413」的排空时限（ms），到期 destroy。`0` = 立即断开。原实现读完才回，大包上传中的 RST 会把 413 吞成「连接被重置」 |
-| `DUMATE_POOL_CREDIT_FLOOR` | 未设（`0` 关闭） | pool 层**保留积分下限**：写进池的余额低于它时该账号不进候选（`floorBlockedFor`）。数据源是 `channel-pool.noteCredits`（WorkBuddy 由 `keepalive.persistSnapshots` 顺带写入）。**`createPool` 时定死，改它要重启网关**——`/api/admin/workbuddy/guard` 会回 `poolFloor` 报当前实际生效值，界面在两边不一致时标红提示。与 `guard.threshold` 不是一回事（那个是快照级选号过滤、有 6h TTL） |
-| `DUMATE_PORT_PROBE` | 未设（开启） | 启动前端口占用检查（能连上即算占用，`/health` 不回话也算）。`0` 关闭——容器/编排里端口由外部占用时用 |
-| `DUMATE_QODER_FIRST_BYTE_MS` | `60000` | Qoder 上游**首字节**超时（ms），挡「连响应头都不给」的挂起。`0` 关闭 |
-| `DUMATE_QODER_CONTENT_MS` | `90000` | Qoder 上游**无内容**超时（ms）：排队时上游先回一个空 ack 帧再沉默，首字节计时器会被它清掉，只有这个计时器兜底。只在**还没转发过真实内容**时计时，有内容即撤销。**90s 的依据是成功请求首字实测 > 6s 占 14.4%、> 30s 占 7.6%、max 63.9s**——旧的 12s/6s 会把大上下文 prefill 当成排队误杀（详见 `docs/CHANNEL-QODER.md`）。真排队由 10605 信封在 200~680ms 内识别，不走这个计时器。`0` 关闭 |
-| `DUMATE_QODER_QUEUE_PATIENCE_MS` | `6000` | 排队重试的**总预算**（ms）。实测推翻了「按上游时长耐心等」的旧结论：排队是请求级随机，等 30 秒也不保证放行，所以改为快速轮询几轮（信封本身 150~1000ms 就到）仍失败就如实回 429。`0` = 拿到限流立刻回 429 |
-| `DUMATE_QODER_QUEUE_STEP_MS` | `1500` | 排队轮询间隔（ms）。过长恰恰是用户感知的「慢」（原 3000ms × 5 轮 = 15 秒纯等待） |
-| `DUMATE_QODER_READ_IDLE_MS` | `120000` | Qoder 上游**读空闲**超时（ms），每块数据重置，挡「先响应后沉默」的限流排队（见 `docs/CHANNEL-QODER.md`）。**必须大于首字节超时**，否则两计时器抢跑。`0` 关闭 |
-| `DUMATE_CONTINUE_RETRY` | 未设（开启） | 设 `0` 关闭搭子的**长度截断无缝续写**（批次二十三，`src/continue.js`）：网页凭证链路上 `finish_reason=length` 且纯文本时同账号补发续写、帧接进同一条 SSE；工具参数截断不续；续写失败降级放出已扣收尾帧（截断但完整收口） |
-| `DUMATE_CONTINUE_MAX` | `3` | 续写的最大追加段数（每段都是完整的一轮上游调用，撞各自的单次输出上限）。`0` = 关闭续写 |
 | `DUMATE_THROTTLE_MAX_MS` | `600000` | 排队/限流冷却的**上限**（ms，千问与 Qoder 共用）。上游按自己的队列长度给 `waitTime`（实测 7015 秒），照单全收会把账号锁近两小时；封顶后最多等这么久再探一次。**管理端「通道风控」页可热改覆盖**（面板 > env > 默认，解析单一实现 `src/throttle.js`），改完不需要重启任何进程 |
-| `DUMATE_IMAGE_MAX_MB` | 未设（不限） | **单张内联图片**上限（MB）。超限回 413 并指认「第几张、多大、上限多少」，默认不限（没有实测依据的阈值只会挡住能用的场景）。管理端「通道风控」页可覆盖（面板按字节存，优先级 面板 > env > 不限），解析在 `src/image-budget.js` |
-| `DUMATE_IMAGE_MAX_TOTAL_MB` | 未设（不限） | **单请求内联图片合计**上限（MB）。与单张上限是两回事：多张小图加起来照样能把请求体撑到 32MB 的 `DUMATE_MAX_BODY_MB` 线上 |
-| `DUMATE_IMAGE_MAX_EDGE` | 未设（不缩） | **长边像素**上限。设了才会压缩：超限的内联 **PNG** 就地缩到这个长边并重编码（`src/png.js`，纯 JS + 内置 zlib）。**JPEG 不缩**（要 huffman 解码，另开一批）。管理端「通道风控」页可覆盖 |
-| `DUMATE_IMAGE_CACHE_MB` | `32` | 图片压缩结果的缓存上限（MB，`0` = 关缓存）。键是**原图指纹**，会话每轮重发同一张图时直接复用——实测同一张 1.3MB 截图：首次 264ms（含缩放+重编码），命中后 11ms |
-| `DUMATE_QODER_COSY_VERSION` | `1.1.75` | Qoder 的 cosy 版本（进 payload 与请求头）。默认对齐官方 CLI；上游行为变化时可覆盖回退，不用改代码 |
-| `DUMATE_QODER_UA` | `undici` | Qoder 推理请求的 User-Agent（官方 CLI 由 undici 补默认值） |
-| `DUMATE_QODER_MACHINE_OS` | 按 Windows/其他取 `x86_64_win32` / `x86_64_linux` | `cosy-machineos` 头的值。`auto` 按当前系统与架构识别，也可直接指定 |
-| `DUMATE_QODER_OS_HEADERS` | 未设（发送） | 设 `0` 关闭 `cosy-machineos` / `cosy-machinehostname` 两个身份头（见 `docs/CHANNEL-QODER.md`） |
-| `DUMATE_QODER_INTL_GATEWAY` | 未设（候选链） | 钉死国际版推理主机（替代 api3→api2→api1 候选链）。上游服务端「选举」导流端点时用它 |
-| `DUMATE_QODER_FEFO_DAYS` | `3` | FEFO 选号的临期窗口（天）：账号有 N 天内到期的积分批次时优先接流量。`0` 关闭 |
-| `DUMATE_DUMATE_FEFO_DAYS` / `DUMATE_TRAEWORK_FEFO_DAYS` / `DUMATE_QWENWORK_FEFO_DAYS` / `DUMATE_WORKBUDDY_FEFO_DAYS` | `30` / `7` / `30` / `7` | 各通道的 FEFO 窗口（天），`0` 关闭。数据源是管理端刷新的临期快照 `data/expiring-snapshot.json`（`DUMATE_EXPIRING_SNAPSHOT_TTL_MS` 默认 6 小时陈旧退回普通轮询；`DUMATE_EXPIRING_SNAPSHOT_FILE` 改路径，测试用） |
-| `DUMATE_QODER_QUEUE_POLL` | 未设（开启） | 设 `0` 关闭官方排队轮询协议（信封型限流按 `retryAfterSeconds` 睡眠后重发 + queue/status 放行信号），回到纯快速轮询（429 交还客户端） |
-| `DUMATE_QODER_QUEUE_POLL_BUDGET_MS` | `60000` | 排队等待的**整次请求**预算（ms，所有账号共享）。耗尽后 throttle 错误按旧路交回（429） |
-| `DUMATE_QODER_QUEUE_POLL_INTERVAL_MS` | 按 `retryAfterSeconds`（夹 [5s, 20s]） | 每轮排队等待的睡眠时长。仅供测试注入短间隔，生产别调小——上游明说的等待要尊重 |
-| `DUMATE_QODER_INFLIGHT_MAX` | `0`（= 池默认 4） | **单号并发闸门**（`channel-pool` 的通道级在途帽）。Qoder 的 10605 排队是请求级随机，并发越高越容易撞；设 `1` = 单号串行、超出在**本地排队**。调大无意义（超过上游并发窗口就是撞限流）。面板 `concurrency.inflightMax` 优先于本变量 |
-| `DUMATE_QODER_MIN_INTERVAL_MS` | `0`（关） | 单号最小请求间隔（ms）：上次选号后不足间隔的账号本轮跳过（busy，不惩罚）。约束**发射节奏**不是请求时长。面板 `concurrency.minIntervalMs` 优先 |
-| `DUMATE_QODER_PICK_STRATEGY` | 未设（池默认加权抽签） | 设 `least-inflight` = **最少在途优先**（同分按最久未被选）。加权抽签会把流量压到余额高的号，那恰是最容易排队的时候。**粘性优先于本策略**（前缀缓存命中率比排队概率更值钱）。面板 `concurrency.pickStrategy` 优先 |
-| `DUMATE_QODER_CHECKIN_HOUR` / `_MINUTE` | `10` / `15` | 自动签到排程的每日时点。**取 10:15 而不是 00:00**：上游活动 `Daily reset: 10:00 (UTC+8)`，00:00 去签会撞在「昨天已领、今天没开」的格子里。开关默认关，面板 `#/qoder-runtime` 打开 |
+| `DUMATE_POOL_CREDIT_FLOOR` | 未设（`0` 关闭） | pool 层**保留积分下限**：写进池的余额低于它时该账号不进候选（`floorBlockedFor`）。数据源是 `channel-pool.noteCredits`（WorkBuddy 由 `keepalive.persistSnapshots` 顺带写入）。**`createPool` 时定死，改它要重启网关**——`/api/admin/workbuddy/guard` 会回 `poolFloor` 报当前实际生效值，界面在两边不一致时标红提示。与 `guard.threshold` 不是一回事（那个是快照级选号过滤、有 6h TTL） |
 | `DUMATE_DUMATE_SOURCE` | 未设（`web`） | 搭子凭证来源。未设 = **只用网页凭证**（桌面链路不参与，跳过启动那次约 3 秒的探测；池子不可用时路由层直接拒绝并说明原因，不静默退回桌面链路）。设 `auto`（别名 `desktop`）= 桌面优先、不可用时回落网页池。**无法识别的值按 `web` 处理并在启动日志告警** |
-| `DUMATE_WEB_FALLBACK` | 未设（开启） | 设 `0` 关闭「桌面凭证不可用时回落到网页池」（见 `docs/CREDENTIALS-ACCOUNTS.md`）。关闭后桌面凭证失效即请求全失败 |
-| `DUMATE_POINTS_METER` | 未设（开启） | 设 `0` 关闭搭子的余额游标采集（`points-cursor.js`）。关闭后请求日志不再有逐条消耗 |
-| `DUMATE_LAG_MONITOR` | 未设（开启） | 设 `0` 关闭事件循环卡顿监控（`startLagMonitor`）。开启时同步代码卡顿超阈值会打日志 |
-| `DUMATE_LAG_WARN_MS` | `2000` | 卡顿监控的告警阈值（ms）。低于此值的 GC 停顿与大请求编码不报 |
-| `DUMATE_WEB_BASE` | `https://www.dumate.cn` | 搭子网页端基址。只在需要指向测试环境时改。**生产域下 `src/dumate-web.js` 遇到网关层裸 403 `{"error":"forbidden"}`（如 growth-plan 的 tasks/draw）会自动换 `dumate.baidu.com` 重试一次**（issue #19）；自建/测试 base 不追加生产域 |
-| `DUMATE_WEB_TIMEOUT` | `20000` | 搭子网页接口超时（ms）。**注意前端 axios 是 30s**，改大这里会让整页请求先超时 |
-| `DUMATE_GATEWAY_HOST` | `dumate-svc.baidu.com` | 网页凭证换模型 token 的目标主机。上游换域名时改这里 |
-| `DUMATE_UPSTREAM_CWD` | DuMate 安装根 | 拉起 `dumate-main-server.exe` 时的工作目录。后端读相对路径配置时用得上 |
-| `DUMATE_ADMIN_SECURE_COOKIE` | 未设（不置 Secure） | 设 `1` 才给会话 cookie 加 Secure（本地 http 下会被浏览器丢弃） |
-| `DUMATE_EXPOSE_CATALOG` | 未设（开启） | 设 `0` 关闭「/v1/models 追加桌面端模型清单条目」（回到只列 exposed 三条）。只在 `DUMATE_SOURCE=web` 云端链路生效 |
-| `DUMATE_OPENCODE_CONFIG` | 自动探测 | 钉死客户端 `opencode.json` 绝对路径（模型清单真相源；探测路径见 `src/dumate-catalog.js`） |
-| `DUMATE_DESENSITIZE` | 未设（关闭） | 设 `1` 开启系统提示词合规词零宽空格脱敏（词表 `data/desensitize-words.txt`，见 prompt-guard.js） |
-| `DUMATE_TOOL_OUTPUT_CAP` | 未设（关闭） | 历史 role:'tool' 输出超过此字符数截断并标注原始长度（0/未设关闭） |
-| `DUMATE_TRAEWORK_CONNECT_TIMEOUT_MS` | `10000` | TRAE 基址候选轮转的连接超时（tnc.js 候选链；黑洞主机不占满 600s） |
-| `DUMATE_TRAEWORK_REMOTE` | 未设（关闭） | 设 `1` 开启 TRAE Remote 链路（auto 档纯文本）；设 `2` 显式模型走 manual 策略。详见 `docs/CHANNEL-TRAEWORK.md`「TRAE Remote 链路已通」节与 `docs/LANDING-ARCHIVE-2026-11.md` 11-05 批次。utils_chat 仍是默认主力 |
-| `DUMATE_TRAEWORK_SOLO` | 未设（关闭） | 设 `1` 开启 TRAE SOLO/IDE raw 链路（`llm_raw_chat`，显式模型纯文本；原生 tools 槽待证据暂不接）。**纯国内链路**——启用时池层强制国内选号 |
-| `DUMATE_TRAEWORK_SESSION_BILLING` | 开启 | TRAE 逐轮精确账单（`get_session_usage` 查单请求扣费 + 缓存计数）异步 enrichment；设 `0` 关闭（退回纯差值口径） |
-| `DUMATE_TRAEWORK_REMOTE_MAX_MODE` | 未设（关闭） | 设 `1` 全局开启 remote 1M Max 档（descriptor `max_mode` 硬门仍生效）；`_MAX_MODELS` 白名单（逗号分隔，`*` 全放行）；`_MAX_MODE_TYPE` 默认 `1` |
-| `DUMATE_TRAEWORK_9074_RETRY_SECONDS` / `_MAX_BACKOFF_SECONDS` | `60` / `3600` | 签到 9074 自愈的退避基数 / 封顶（换一代设备立即重试一次，仍失败才进退避） |
-| `DUMATE_TRAEWORK_REMOTE_CONNECT_MS` / `_FIRST_EVENT_MS` | `15000` / `120000` | Remote 建会话连接超时 / 首模型事件超时（排队与心跳帧不算模型活动） |
-| `DUMATE_ALERTS_SCHEDULE_MINUTES` | `0`（关闭） | 运维告警后台规则评估间隔；`0` 只在管理端手动评估时跑。推送仍受 `/keepalive/notify` 的 webhook 配置控制 |
-| `DUMATE_METRICS_TOKEN` | 未设 | 设了才要求 `/api/admin/metrics` 带 `Bearer <token>`；未设时沿用管理端会话鉴权 |
-| `DUMATE_METRICS_WINDOW_MS` | `86400000` | `/metrics` 默认回看窗口（ms）；端点 `?hours=` 可单次覆盖 |
-| `DUMATE_ADMIN_DATA`（TRAE 运行期配置） | `data/traework-runtime.json` | 降级 / Max / 选号策略 / 护栏 / 全站暂停的落盘位置；管理端 `#/trae-runtime` 写入，网关按 mtime 热读，全部默认关闭 |
-| `DUMATE_DUMATE_CAPS_FILE` | 未设 | 搭子按模型 max_tokens 上限学习表的落盘路径覆盖（测试用） |
-| `DUMATE_MEDIA_POLL_TIMEOUT_MS` | `120000` | 生图异步任务的轮询总超时（ms），超时回 504 |
-| `DUMATE_MEDIA_POLL_INTERVAL_MS` | `1500` | 生图轮询间隔（ms） |
-| `DUMATE_MEDIA_VIDEO_POLL_TIMEOUT_MS` | `900000` | 视频生成轮询总超时（ms）——视频是分钟级任务，与生图的 120s 分开。超时回 504 + taskId，任务在上游继续 |
-| `DUMATE_MEDIA_VIDEO_POLL_INTERVAL_MS` | `10000` | 视频轮询间隔（ms） |
-| `DUMATE_QWENWORK_COSY_VERSION` | `1.1.71` | 千问的 cosy 版本（进 payload 与请求头，2026-10-31 对齐官方 1.4.0）。上游做版本门时可覆盖回退 |
-| `DUMATE_QWENWORK_IDE_VERSION` / `_RELEASE_VERSION` / `_BUILD` | `1.4.0` / `1.4.0-26102705` / `26102705` | 千问客户端身份（进 `X-QwenWork-*` 头）。release 与 build **必须成对改**（build 由 release 派生） |
-| `DUMATE_QWENWORK_OS_HEADERS` | 未设（发送） | 设 `0` 关闭 `X-QwenWork-*` 六个身份头（排障对照用） |
-| `DUMATE_QWENWORK_MAAS` | 未设（关闭） | 设 `1` 启用千问 MaaS 直连备选链路。默认走应用链路；凭证不可用时如实回落。Windows/WSL 凭证来自 `%USERPROFILE%\.qwenworkcn\engine-maas-key.dat` + `%APPDATA%\QwenWorkCN\Local State`（DPAPI + AES-256-GCM），只读取不修改 |
-| `DUMATE_QWENWORK_MAAS_BASE` | `https://api9.qwenwork.cn/v1` | MaaS 基址覆盖（缓存文件里的 `baseUrl` 优先） |
-| `DUMATE_QWENWORK_MAAS_CRED` / `_CRED_WIN` | `%USERPROFILE%\.qwenworkcn\engine-maas-key.dat` | PowerShell 侧缓存文件路径覆盖（两个变量都认；`_CRED_WIN` 优先）。WSL 下要写 Windows 可见路径 |
-| `DUMATE_QWENWORK_LANGFUSE` / `DUMATE_LANGFUSE` | 未设（关闭） | 设 `1` 开启请求埋点导出到 Langfuse。需同时设 URL 与 KEY；失败吞掉，不影响网关 |
-| `DUMATE_LANGFUSE_URL` / `_KEY` | 未设 | Langfuse 基址与 API key。POST `{URL}/api/public/ingestion`，不导出正文/token/IP/UA |
-| `DUMATE_LANGFUSE_QWENWORK_ONLY` | `1` | 默认只导 qwenwork 通道；设 `0` 导出全部通道 |
-| `DUMATE_LANGFUSE_LOCAL_LOG` | `<data>/langfuse-local.jsonl` | Langfuse 投递失败时的本地日志（只记事件 id 与时间，不记正文/凭证）；1MB 轮转留最近 500 条 |
+| `DUMATE_QWENWORK_ACCOUNT` | 未设 | 千问指定用哪个账号（填账号 **id**）。优先级：**环境变量 > 账号文件里的 `preferred` 标记 > 池里第一个**。环境变量是临时覆盖（改启动参数不改文件），删号后「第一个」会变，所以只作兜底 |
+
+> 单独提醒一次：`DUMATE_ADMIN_DATA` **管理端与网关必须一致**，不一致的症状是「管理端显示空账号、
+> 但请求明明成功」——先核对两边的数据目录，别先怀疑代码。任何把代码复制到别处启动的做法都要显式带它。
 
 ## 数据文件（`data/`，已 gitignore）
 
