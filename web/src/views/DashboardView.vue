@@ -28,7 +28,7 @@
         <a-col :xs="12" :sm="12" :xl="5">
           <a-card :bordered="false" class="h-full">
             <a-statistic title="账号总数" :value="twSummary?.total ?? '—'">
-              <template #suffix><span class="text-sm text-slate-400">个</span></template>
+              <template v-if="twSummary?.total != null" #suffix><span class="text-sm text-slate-400">个</span></template>
             </a-statistic>
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="twSummary">今日已签 {{ twSummary.checkedIn }} 个</template>
@@ -39,7 +39,7 @@
         <a-col :xs="12" :sm="12" :xl="5">
           <a-card :bordered="false" class="h-full">
             <a-statistic title="有效期内" :value="twSummary?.valid ?? '—'" value-style="color:var(--lab-ok)">
-              <template #suffix><span class="text-sm text-slate-400">个</span></template>
+              <template v-if="twSummary?.valid != null" #suffix><span class="text-sm text-slate-400">个</span></template>
             </a-statistic>
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="twSummary">
@@ -386,7 +386,7 @@
         <a-col :xs="12" :sm="12" :lg="8" :xl="4">
           <a-card :bordered="false" class="h-full">
             <a-statistic title="账号总数" :value="wbSummary?.total ?? '—'">
-              <template #suffix><span class="text-sm text-slate-400">个</span></template>
+              <template v-if="wbSummary?.total != null" #suffix><span class="text-sm text-slate-400">个</span></template>
             </a-statistic>
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="wbSummary">启用 {{ wbSummary.enabled }} 个</template>
@@ -428,7 +428,7 @@
         <a-col :xs="12" :sm="12" :lg="8" :xl="4">
           <a-card :bordered="false" class="h-full">
             <a-statistic title="今日请求" :value="usage?.cards.today.requests ?? '—'">
-              <template #suffix><span class="text-sm text-slate-400">次</span></template>
+              <template v-if="usage?.cards.today.requests != null" #suffix><span class="text-sm text-slate-400">次</span></template>
             </a-statistic>
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="usage"><span class="num">{{ usage.cards.today.tokens }}</span> Token</template>
@@ -451,7 +451,7 @@
               :value="wbSummary?.refreshExpired ?? '—'"
               :value-style="(wbSummary?.refreshExpired ?? 0) > 0 ? 'color:var(--lab-warn)' : ''"
             >
-              <template #suffix><span class="text-sm text-slate-400">个</span></template>
+              <template v-if="wbSummary?.refreshExpired != null" #suffix><span class="text-sm text-slate-400">个</span></template>
             </a-statistic>
             <div class="text-xs text-slate-500 mt-2">
               过期账号无法自动续期，需重新登录
@@ -625,7 +625,7 @@
         <a-col :xs="12" :sm="12" :lg="8" :xl="4">
           <a-card :bordered="false" class="h-full">
             <a-statistic title="账号总数" :value="qdSummary?.total ?? '—'">
-              <template #suffix><span class="text-sm text-slate-400">个</span></template>
+              <template v-if="qdSummary?.total != null" #suffix><span class="text-sm text-slate-400">个</span></template>
             </a-statistic>
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="qdSummary">启用 {{ qdSummary.enabled }} 个</template>
@@ -636,7 +636,7 @@
         <a-col :xs="12" :sm="12" :lg="8" :xl="4">
           <a-card :bordered="false" class="h-full">
             <a-statistic title="有效期内" :value="qdValid ?? '—'">
-              <template #suffix><span class="text-sm text-slate-400">个</span></template>
+              <template v-if="qdValid != null" #suffix><span class="text-sm text-slate-400">个</span></template>
             </a-statistic>
             <div class="text-xs text-slate-500 mt-2">凭证可用</div>
           </a-card>
@@ -679,7 +679,7 @@
         <a-col :xs="12" :sm="12" :lg="8" :xl="4">
           <a-card :bordered="false" class="h-full">
             <a-statistic title="今日请求" :value="qdToday?.requests ?? '—'">
-              <template #suffix><span class="text-sm text-slate-400">次</span></template>
+              <template v-if="qdToday?.requests != null" #suffix><span class="text-sm text-slate-400">次</span></template>
             </a-statistic>
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="qdToday"><span class="num">{{ qdToday.tokens }}</span> Token</template>
@@ -961,6 +961,7 @@
     <!-- ============ 千问办公：积分卡片。它是另一套账——不消耗搭子积分、不进账号池，
          所以整块替换而不是与搭子的指标卡混排。 ============ -->
     <template v-else-if="isQw">
+      <a-alert v-if="qwNotice && !loading" type="warning" show-icon :message="`积分数据取不到：${qwNotice}`" />
       <!-- 顶部指标卡：口径与搭子/TRAE 对齐（账号总数 / 有效期内 / 即将过期 /
            积分余额）。千问独有的三池放在下面，不塞进这一排——否则切通道时
            这排数字的含义会变。 -->
@@ -968,7 +969,7 @@
         <a-col :xs="12" :sm="12" :xl="5">
           <a-card :bordered="false" class="h-full">
             <a-statistic title="账号总数" :value="qwSummary?.total ?? '—'">
-              <template #suffix><span class="text-sm text-slate-400">个</span></template>
+              <template v-if="qwSummary?.total != null" #suffix><span class="text-sm text-slate-400">个</span></template>
             </a-statistic>
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="qwSummary">
@@ -981,7 +982,7 @@
         <a-col :xs="12" :sm="12" :xl="5">
           <a-card :bordered="false" class="h-full">
             <a-statistic title="有效期内" :value="qwSummary?.valid ?? '—'" value-style="color:var(--lab-ok)">
-              <template #suffix><span class="text-sm text-slate-400">个</span></template>
+              <template v-if="qwSummary?.valid != null" #suffix><span class="text-sm text-slate-400">个</span></template>
             </a-statistic>
             <div class="text-xs text-slate-500 mt-2">
               <!-- 千问没有订阅到期日（免费版无 next_due_date），所以这里的
@@ -1087,7 +1088,7 @@
         <a-col v-for="w in qwWallets" :key="w.id" :xs="12" :sm="12" :lg="6" :xl="6">
           <a-card :bordered="false" class="h-full">
             <a-statistic :title="w.label" :value="w.balance ?? '—'" :precision="smartPrecision(w.balance, 4)">
-              <template #suffix><span class="text-sm text-slate-400">积分</span></template>
+              <template v-if="w.balance != null" #suffix><span class="text-sm text-slate-400">积分</span></template>
             </a-statistic>
             <div class="text-xs text-slate-500 mt-2">
               <a-tag color="orange" class="mr-1">付费</a-tag>
@@ -1130,9 +1131,9 @@
 
         <a-col :xs="12" :sm="12" :lg="6" :xl="6">
           <a-card :bordered="false" class="h-full">
-            <a-statistic title="经本网关消耗" :value="qw?.today.total ?? '—'" :precision="smartPrecision(qw?.today.total, 4)" />
+            <a-statistic title="经本网关消耗" :value="qw?.today?.total ?? '—'" :precision="smartPrecision(qw?.today?.total, 4)" />
             <div class="text-xs text-slate-500 mt-2">
-              <template v-if="qw">
+              <template v-if="qw?.today">
                 <a-tag :color="(qw.today.total ?? 0) > 0 ? 'orange' : 'green'" class="mr-1">
                   {{ (qw.today.total ?? 0) > 0 ? '已扣费' : '未扣费' }}
                 </a-tag>
@@ -1140,7 +1141,7 @@
               </template>
               <span v-else>—</span>
             </div>
-            <div v-if="qw?.today.scope === 'gateway'" class="text-xs text-slate-500 mt-1">
+            <div v-if="qw?.today?.scope === 'gateway'" class="text-xs text-slate-500 mt-1">
               仅统计经本网关的请求（唯一有实测依据的消耗口径）；
               客户端/网页里的对话不计入
             </div>
@@ -1316,8 +1317,10 @@
         </template>
         <a-row :gutter="[16, 16]" class="mb-3">
           <a-col :xs="24" :sm="12" :lg="6">
-            <a-statistic title="今日消耗（经网关）" :value="fmtQw(qw?.today.total ?? 0)" />
-            <div class="text-xs text-slate-500 mt-1">{{ qw?.today.requests ?? 0 }} 次请求</div>
+            <!-- 与上方「经本网关消耗」卡是同一个量：那边取不到显示 —，这里也得是 —。
+                 写 ?? 0 会把「不知道」说成「今天没花钱」（项目口径：未知不等于 0） -->
+            <a-statistic title="今日消耗（经网关）" :value="qw?.today ? fmtQw(qw.today.total ?? 0) : '—'" />
+            <div class="text-xs text-slate-500 mt-1">{{ qw?.today ? `${qw.today.requests} 次请求` : '—' }}</div>
           </a-col>
           <a-col :xs="24" :lg="18">
             <div class="text-xs text-slate-500 leading-relaxed">
@@ -1481,7 +1484,7 @@
       <a-col :xs="12" :sm="12" :xl="5">
         <a-card :bordered="false" class="h-full">
           <a-statistic title="账号总数" :value="dash?.summary.total ?? '—'">
-            <template #suffix><span class="text-sm text-slate-400">个</span></template>
+            <template v-if="dash?.summary.total != null" #suffix><span class="text-sm text-slate-400">个</span></template>
           </a-statistic>
           <div class="text-xs text-slate-500 mt-2">
             <template v-if="dash">
@@ -1495,7 +1498,7 @@
       <a-col :xs="12" :sm="12" :xl="5">
         <a-card :bordered="false" class="h-full">
           <a-statistic title="有效期内" :value="dash?.summary.valid ?? '—'" value-style="color:var(--lab-ok)">
-            <template #suffix><span class="text-sm text-slate-400">个</span></template>
+            <template v-if="dash?.summary.valid != null" #suffix><span class="text-sm text-slate-400">个</span></template>
           </a-statistic>
           <div class="text-xs text-slate-500 mt-2">
             <template v-if="dash">
@@ -2272,6 +2275,9 @@ const twToday = computed(() => twDash.value?.today || null)
 // 到期数据要打上游，而 /dashboard 刻意不打）。原来的 twTotals 是前端
 // 自己把 rows 加起来算的——现在后端直接给，两边口径统一由后端保证。
 const qw = ref<QwCredits | null>(null)
+/** /credits 回 ok:false 时的原因（如「尚未添加千问账号」）。qw 为 null 本身
+ *  说明不了为什么是空的——卡片全显示 — 却不给原因，会被当成接口坏了来排查 */
+const qwNotice = ref('')
 const qwDaily = ref<QwDailyRow[]>([])
 // 账号健康快照用——千问现在也是多账号池，每个账号一张卡
 const qwAccounts = ref<QwAccount[]>([])
@@ -2564,7 +2570,18 @@ async function refreshQw(seq = 0) {
       client.get(`/usage/overview?days=14&channel=qwenwork`).catch(() => ({ data: null })),
     ])
     if (seq && seq !== dashSeq) return // 旧通道的慢响应，作废
-    qw.value = c.data
+    // /credits 在「未添加账号」等情况下不 reject，而是 200 + {ok:false,error}
+    // （与模型管理页同一约定，那边已按 !qw?.ok 判空）。整体赋值会让 qw.today
+    // 为 undefined，而模板只护了 qw? 这一层——渲染即崩，切到千问的第一眼就是
+    // 「页面出错」横幅（全新安装必现）。按「取不到」处理并留下原因。
+    const credits = c.data as Partial<QwCredits> & { ok?: boolean; error?: string }
+    if (credits && credits.ok === false) {
+      qw.value = null
+      qwNotice.value = credits.error || ''
+    } else {
+      qw.value = credits as QwCredits
+      qwNotice.value = ''
+    }
     qwDaily.value = d.data.rows
     qwAccounts.value = (a.data && a.data.accounts) || []
     qwSummary.value = (a.data && a.data.summary) || null

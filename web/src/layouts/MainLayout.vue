@@ -122,7 +122,7 @@
          菜单打开后既不能点击别处关闭、也说不清当前是浮层还是页面。 -->
     <div v-if="mobileNavOpen" class="lab-nav-mask" @click="closeMobileNav" />
     <a-layout>
-      <a-layout-header :ref="setHeaderEl" class="lab-header">
+      <a-layout-header :ref="setHeaderEl" class="lab-header" :class="{ 'has-region': regionVisible }">
         <!-- 顶栏放面包屑而不是重复页名：页内已有大标题（PageHeader），
              两处都写会并排出现两个同名标题；写成「控制台 / 页面」则读作
              导航位置，同时补上侧边栏折叠后丢失的上下文 -->
@@ -144,14 +144,17 @@
           </button>
           <!-- 通道切换器放顶栏而不是侧栏：侧栏可折叠，折叠后它会消失，
                而「当前在看哪个通道」是全局上下文，任何时候都不该丢。
-               顶栏是 sticky 的，滚动时始终可见。 -->
-          <div class="ch-switch">
+               顶栏是 sticky 的，滚动时始终可见。
+               aria-pressed 把「当前选中」告诉读屏与辅助技术：此前只有颜色
+               （.on 类），不带 title 以外的任何状态语义。 -->
+          <div ref="chSwitchRef" class="ch-switch" role="group" aria-label="通道切换">
             <button
               v-for="c in CHANNELS"
               :key="c.id"
               class="ch-btn"
               :class="{ on: channelStore.current === c.id }"
               :title="titleFor(c.id)"
+              :aria-pressed="channelStore.current === c.id"
               @click="onChannel(c.id)"
             >
               <span class="ch-dot" :class="dotClass(c.id)" />
@@ -161,10 +164,12 @@
           <!-- 区域切换器（2026-11-03）：TRAE/Qoder 有国内、国际两套独立账号，
                页面按区域整体切换——这是「两个不同的页面」，不是一页里打标签。
                纯国内通道（搭子/千问）没有区域概念，切换器隐藏 -->
-          <div v-if="regionVisible" class="ch-switch region-switch">
+          <div v-if="regionVisible" class="ch-switch region-switch" role="group" aria-label="区域切换">
             <button
               class="ch-btn region-btn"
               :class="{ on: regionStore.current === 'cn' }"
+              title="只看国内版账号"
+              :aria-pressed="regionStore.current === 'cn'"
               @click="regionStore.set('cn')"
             >
               国内版
@@ -172,6 +177,8 @@
             <button
               class="ch-btn region-btn intl"
               :class="{ on: regionStore.current === 'intl' }"
+              title="只看国际版账号"
+              :aria-pressed="regionStore.current === 'intl'"
               @click="regionStore.set('intl')"
             >
               国际版
@@ -183,13 +190,15 @@
             <span class="crumb-cur">{{ currentTitle }}</span>
           </div>
         </div>
-        <a-space :size="10">
+        <a-space :size="10" class="lab-right">
           <!-- 主题切换：三态下拉而不是单键翻转。
                单键只能两态，而 'auto' 是默认值——用户首次进站时是「跟随系统」，
                单键翻转会把他从 auto 里拽出来，之后就再也不跟随系统了。
-               图标按**生效**主题画（不是按选择），这样 auto 下也能一眼看出现在是什么颜色。 -->
+               图标按**生效**主题画（不是按选择），这样 auto 下也能一眼看出现在是什么颜色。
+               aria-label 与 title 同文案：窄屏下文字标签会隐藏（见 .theme-btn-text），
+               没有它按钮就没有可访问名 -->
           <a-dropdown :trigger="['click']" placement="bottomRight">
-            <a-button size="small" class="ghost-btn theme-btn" :title="themeTitle">
+            <a-button size="small" class="ghost-btn theme-btn" :title="themeTitle" :aria-label="themeTitle">
               <template #icon>
                 <svg v-if="isDark" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
                   <path
@@ -225,7 +234,18 @@
             :options="REFRESH_OPTIONS"
             :title="`自动刷新：${refreshingCount ? '正在更新' : '按间隔重新拉取当前页数据'}`"
           />
-          <a-tag v-if="refreshingCount" color="processing" class="refresh-tag">更新中</a-tag>
+          <!-- 「更新中」在自动刷新开启期间常驻占位、空闲时不可见：v-if 会让它每轮
+               刷新都插入/移除，右侧控件组整体左右跳 60px——开着 10 秒自动刷新时
+               按钮一直在抖，正要点的目标会从指针下挪走。占位后布局恒定，只有可见性
+               变化。没开自动刷新时它永远不会出现，也就不占位（否则 1367~1500px 下
+               带区域切换器的通道，面包屑会被挤成「Qoder 运行策…」） -->
+          <a-tag
+            v-if="autoRefreshMs"
+            color="processing"
+            class="refresh-tag"
+            :class="{ 'is-idle': !refreshingCount }"
+            aria-live="polite"
+          >更新中</a-tag>
           <!-- 阅读模式：只改排版（侧栏收起 + 字号/数字放大），**不隐藏任何数据** -->
           <a-button
             size="small"
@@ -396,6 +416,19 @@ function onChannel(id: string) {
   const key = String(route.meta.key || 'dashboard')
   if (!showMenu(key)) router.push('/')
 }
+const chSwitchRef = ref<HTMLElement | null>(null)
+/** 窄屏下通道切换器自身横滚（见 ≤768px 样式）。切到屏外的通道后把它滚回
+ *  可见——否则选中态停在滚动条外，看起来像没切成功。只调 scrollLeft 不用
+ *  scrollIntoView：后者会连带滚动页面，把顶下的内容顶走。桌面端不溢出，无副作用。 */
+function revealActiveChannel() {
+  const box = chSwitchRef.value
+  const btn = box?.querySelector<HTMLElement>('.ch-btn.on')
+  if (!box || !btn) return
+  const b = box.getBoundingClientRect()
+  const r = btn.getBoundingClientRect()
+  if (r.left < b.left) box.scrollLeft -= b.left - r.left + 4
+  else if (r.right > b.right) box.scrollLeft += r.right - b.right + 4
+}
 
 function titleFor(id: string): string {
   const i = channelStore.infos[id]
@@ -475,7 +508,18 @@ onMounted(() => {
   mobileMq = window.matchMedia('(max-width: 768px)')
   mobileMq.addEventListener?.('change', onMobileMqChange)
   window.addEventListener('keydown', onGlobalKeydown)
+  // 上面的 ?channel= 直达在 watch 挂上之前就已写入，初始值也要对齐一次
+  nextTick(revealActiveChannel)
+  // 视口跨过 900px（手机转屏、拖窗口）时切换器会从「放得下」变成「要横滚」，
+  // scrollLeft 停在 0，选中的通道（如 WorkBuddy）就落在可视区外——布局变化
+  // 不触发通道 watch，只能跟着 resize 再对齐一次。防抖：拖动窗口期间连发。
+  window.addEventListener('resize', onResize, { passive: true })
 })
+let resizeTimer: ReturnType<typeof setTimeout> | null = null
+function onResize() {
+  if (resizeTimer) clearTimeout(resizeTimer)
+  resizeTimer = setTimeout(() => { resizeTimer = null; revealActiveChannel() }, 150)
+}
 // 顶栏高度实测：换行/折叠/窗口缩放都会改高度，ResizeObserver 全覆盖
 // （比 window.resize 可靠——顶栏高度由内容决定，窗口没变也可能变高，
 // 比如通道名变长、右侧控件组折行）
@@ -486,7 +530,11 @@ onBeforeUnmount(() => {
   mobileMq = null
   window.removeEventListener('keydown', onGlobalKeydown)
   document.body.style.overflow = ''
+  window.removeEventListener('resize', onResize)
+  if (resizeTimer) clearTimeout(resizeTimer)
 })
+// 切通道后把选中的按钮滚进可视区（仅窄屏横滚时有动作）
+watch(() => channelStore.current, () => nextTick(revealActiveChannel))
 // 切通道时角标跟着换（TRAE 之外恒 0），切区域时 TRAE 账号集合也会变
 watch(() => channelStore.current, () => { loadAccountAlerts() })
 // 路由一旦变化，移动端浮层必须收起（含浏览器后退/前进与程序内跳转）
@@ -623,11 +671,14 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   box-shadow: var(--lab-shadow-ok-glow-strong);
 }
 
-/* 顶栏左区：切换器 + 面包屑 */
+/* 顶栏左区：切换器 + 面包屑。面包屑可缩（超出出省略号）、切换器不可缩：
+   挤压时先牺牲重复的页名（页内 PageHeader 还有一次），不牺牲通道入口。
+   「控制台 /」前缀与页名本身都按顶栏容器宽度决定去留（见下方 @container）。 */
 .lab-left {
   display: flex;
   align-items: center;
   gap: 18px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 /* 移动端菜单入口：只在 ≤768px 出现（桌面侧栏常驻，不需要第二个入口） */
@@ -636,6 +687,59 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
 }
 .lab-nav-mask {
   display: none;
+}
+.lab-crumb {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  /* 行高定死：CJK 与拉丁字形的行盒不同（「API Key」比「仪表盘」矮 4px），
+     不定死的话顶栏高度逐页变，切页时整页上下跳 */
+  line-height: 20px;
+}
+/* 页名在自己的盒子里出省略号：父级是 flex 容器，text-overflow 管不到
+   flex 子项，写在 .lab-crumb 上不会生效 */
+.crumb-cur {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 「控制台 /」前缀：顶栏自身宽度不够时先让它退场（页名比前缀重要）。
+   按容器宽度判而不是视口：带区域切换器的通道（TRAE/Qoder/WorkBuddy）
+   比其他通道多出约 139px，按视口取阈值要么挤掉页名、要么白白藏掉前缀；
+   阅读模式收起侧栏后同一视口下顶栏又宽出 136px。实测 1400px 视口 +
+   区域切换器：完整面包屑 113px 时右侧控件组右缘到 1370（顶栏内缘 1380），
+   「更新中」一出现就溢出。不支持容器查询的浏览器只是前缀常显，靠上面的
+   nowrap + 省略号兜住，不溢出。容器名不设：@container 匹配最近的祖先容器。 */
+@container (max-width: 1230px) {
+  .crumb-root,
+  .crumb-sep {
+    display: none;
+  }
+}
+/* 页名在左区放不下时整体隐藏，而不是省略成「用…」。
+   左区第一行的组成是固定的：通道切换器 466 + 间距 10（+ 区域切换器 121 +
+   间距 10）+ 页名基准 112。页名能完整显示的前提是左区分到「切换器 + 最长
+   页名（TRAE / Qoder 运行策略 ≈ 91px）」以上；再窄就只剩一两个字加省略号——
+   读不出来，还挤占通道切换器的宽度（实测 820px 下切换器要横滚 31px）。
+   实测口径：无区域切换器时左区 < 567、有区域切换器时 < 719 开始截断。
+   **容器查询量的是内容盒**（不含顶栏左右各 14px 内边距），所以下面两条写的是
+   再减去 28 之后的值；换内边距时这两条要跟着动。
+   页名在页头紧挨着还有一次，隐藏不丢信息——与 ≤768px 的做法一致。
+   同样按容器宽度判（理由见上一条）：阅读模式收起侧栏后顶栏变宽，页名自动回来。 */
+@container (max-width: 566px) {
+  .lab-crumb {
+    display: none;
+  }
+}
+@container (max-width: 718px) {
+  .has-region .lab-crumb {
+    display: none;
+  }
 }
 .ch-switch {
   display: flex;
@@ -707,26 +811,33 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   background: var(--lab-text-mute);
 }
 
-/* 顶栏：半透明 + 毛玻璃，滚动时内容从下面透出来 */
+/* 顶栏：半透明 + 毛玻璃，滚动时内容从下面透出来。
+   基线是单行 58px：高度由 min-height 兜底而不是写死 height，换行后顶栏
+   跟着长高而不是把第二行裁掉（此前 ≤1366px 靠单独一条 height:auto 补救）。
+   单行时**不给上下内边距**，内容垂直居中：高度 = max(58px, 内容高)。
+     · 桌面内容 36px（通道切换器）→ 58px，与长表 `offsetHeader: 58` 严格相等
+       （写成 padding 11px 时是 11 + 36 + 1px 下边框 = 59px，比偏移多 1px）；
+     · 触屏下 style.css 把顶栏按钮放大到 44px 档 → 仍是 58px。写死 11px 内边距
+       的话这里会涨到 72px（实测），粘性表头被顶栏压住一截。
+   换行后的上下留白由 ≤1366px / ≤768px 两条规则的 padding 提供。 */
 .lab-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  /* height:auto 必须显式写：AntD 给 .ant-layout-header 的 64px 定高还在，
+     不覆盖的话换行后的第二行会被裁掉（实测 900px 下控件组压到页面标题上） */
+  height: auto;
   padding: 0 20px;
-  height: 58px;
-  line-height: 58px;
+  min-height: 58px;
+  line-height: normal;
+  column-gap: 12px;
+  /* 顶栏作为容器查询的容器（见下方 @container） */
+  container-type: inline-size;
   background: var(--lab-header-bg);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--lab-border);
   position: sticky;
   top: 0;
   z-index: 10;
-}
-.lab-crumb {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
 }
 .crumb-root {
   color: var(--lab-text-mute);
@@ -768,6 +879,16 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
 .refresh-tag {
   margin-inline-end: 0;
 }
+/* 空闲时不可见但占位（见模板注释） */
+.refresh-tag.is-idle {
+  visibility: hidden;
+}
+/* 右侧控件组：独占一行时靠右。flex-wrap 的后续行默认从左起排——原先在
+   ≤1366px 下「主题/刷新/退出」会从右上角跳到左下角，与宽屏位置对不上 */
+.lab-right {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
 
 /* 阅读模式（P2-12）：**只改排版，不隐藏任何数据**。
    目标是「挂墙/投影时一眼看清数字」：收起侧栏、放大字号与关键数字、
@@ -791,35 +912,62 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   font-size: 13px;
 }
 
-/* 窄屏适配：顶栏允许换行。原来只给 overflow-x:auto，但 flex 子项
-   （通道切换器 / 右侧按钮组）都 nowrap，实测 800px 下互相叠压成一团。
-   改为两行布局：第一行切换器+当前页名，第二行右侧控件组。 */
-/* 顶栏单行放得下的下限实测约 1366px（lab-left 736 + 右侧控制区 ~390 +
-   侧栏 208 + 边距，2026-11-29 实测 1100px 下 lab-left 被压到 455px、
-   内部换行撑到 174px 高被 58px 顶栏裁切——通道按钮叠罗汉）。断点从
-   900px 提到 1366px：低于它整体换行（高顶栏），好过裁切。 */
+/* 中等宽度：顶栏允许换行。单行放得下（通道切换器 + 页名 + 右侧控件组）
+   就保持一行；放不下时右侧控件组整体换到第二行并靠右。
+   旧实现在这里让面包屑独占一行（切换器 / 页名 / 控件 三行，106~110px），
+   而页名在页头还有一次——现在它与切换器同行、放不下时整体让位（见下方）。
+   粘性表头的 58px 偏移只在这个断点以上有效，那里顶栏恒为单行（nowrap）。 */
 @media (max-width: 1366px) {
   .lab-header {
     flex-wrap: wrap;
-    height: auto;
-    line-height: normal;
-    padding: 8px 16px;
+    /* 比宽屏收紧内边距与间距：默认通道实测到 1224px 仍是单行（59px），
+       带区域切换器的通道到 1366px——不必让 1280px（最常见的笔记本宽度）
+       这一整档都背两行顶栏 */
+    padding: 11px 14px;
+    column-gap: 8px;
     row-gap: 6px;
-    overflow-x: visible;
   }
   .lab-left {
-    flex-wrap: wrap;
-    row-gap: 6px;
-    width: 100%;
-    /* 同理：lab-left 作为顶栏的 flex 项也要允许收缩 */
-    min-width: 0;
+    gap: 10px;
   }
-  .crumb-root,
-  .crumb-sep {
+  /* 面包屑定宽 112px：右侧控件组换不换行，只取决于视口宽度和通道（有没有
+     区域切换器），不随页名长度变。
+     **必须是 width，只给 flex-basis 不够**：换行判定看的是 .lab-left 的
+     max-content，而 flex 项对父级内容宽度的贡献取「内容宽度 / width」，
+     不取 flex-basis——只写 flex: 0 1000 112px 时，1160px 下「仪表盘」一行
+     放得下（单行 59px）、「聊天测试台」放不下（两行 91px），切页时整页
+     上下跳 32px（实测）。112px 容得下最长的页名（TRAE / Qoder 运行策略）。
+     定宽不等于不能缩：收缩系数给到 1000，第一行不够宽时它先让位
+     （页头还有一次页名），更长的页名在自己的盒子里出省略号。 */
+  .lab-crumb {
+    width: 112px;
+    flex: 0 1000 auto;
+  }
+}
+
+/* 769~900px：侧栏仍占 216px，第一行放不下带区域切换器的通道的
+   「切换器 466 + 区域 121」。不让切换器收缩的话，区域切换器会被顶出顶栏、
+   整页横向溢出 17px（820px 实测）。让通道切换器比内容窄、自身横滚（与手机
+   同一策略，820px 下滚 31px），由 revealActiveChannel() 把选中的通道滚回可见。
+   只放到 ≤900px：更宽时第一行放得下（两行布局下左区独占整行），不需要滚。 */
+@media (max-width: 900px) {
+  .ch-switch {
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    /* 滚动条隐藏；上下各多 1px 内边距并用负外边距抵掉，保住按钮的聚焦环 */
+    padding-block: 4px;
+    margin-block: -1px;
+  }
+  .ch-switch::-webkit-scrollbar {
     display: none;
   }
-  .lab-crumb {
-    width: 100%;
+  /* 区域切换器与通道切换器共用 .ch-switch 的外观，但不吃上面的收缩：
+     它是通道内的二级维度，「国内版 / 国际版」两个选项必须同时可见 */
+  .region-switch {
+    flex: none;
+    min-width: auto;
+    overflow: visible;
   }
 }
 
@@ -829,18 +977,36 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   }
 }
 
-/* ---------- 窄屏（手机）：通道切换器改为可横滚的一行 ----------
-   五个通道按钮一行要 466px，390px 视口下整页被撑出横向滚动条
-   （实测 doc.scrollWidth 562 > 380，所有页面都受影响）。
-   办法：切换器自身横向滚动，页面不滚。按钮保持可点、标签不折行——
-   通道名是固定词组，折行会读成两个通道。 */
+/* ---------- 窄屏（手机）：两行顶栏 ----------
+   第一行 [≡][通道切换器（自身横滚）][区域]，第二行右侧控件组（靠右、可换行）。
+   页名独占一行时这里是三行（切换器 / 页名 / 控件），叠加触屏 44px 的命中高度，
+   390px 视口下 sticky 顶栏实测 252px、带区域切换器的通道 302px。现在固定
+   两行，两种通道都是约 120px（实测 116~121px）。
+   · 切换器 flex:1 与 ≡ 同行，放不下的通道横滚而不是把整页撑出滚动条。
+     按钮保持可点、标签不折行——通道名是固定词组，折行会读成两个通道。
+   · 页名隐藏：页内 PageHeader 紧挨着顶栏再报一次，纯重复。
+   · 主题按钮只留图标、账号标签隐藏，控件组一行放得下。 */
 @media (max-width: 768px) {
+  .lab-header {
+    padding: 8px 12px;
+  }
+  .lab-left {
+    gap: 10px;
+    /* 基准 100% 且不可缩：独占第一行，控件组必然换到第二行。写 flex:1 1 0
+       的话基准是 0，控件组会与它挤同一行，左区被压到 14px（实测） */
+    flex: 1 0 100%;
+  }
+  .lab-crumb {
+    display: none;
+  }
   .ch-switch {
-    max-width: 100%;
+    flex: 1 1 0;
     /* flex 项默认 min-width:auto —— 内容宽 466px 时它不肯缩，
        连带把整个顶栏与页面撑出横向滚动条。必须显式 min-width:0。 */
     min-width: 0;
     overflow-x: auto;
+    /* 4px 内边距容得下按钮的 2px 聚焦环 + 2px 偏移（3px 时上下各被裁 1px） */
+    padding: 4px;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
   }
@@ -850,16 +1016,28 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   .ch-btn {
     flex: none;
   }
-  /* 右侧控件组也允许换行：主题/刷新/阅读模式/账号在 390px 放不下。
-     min-width:0 是关键——flex 项默认 min-width:auto，不写它就不肯收缩到
-     容器宽度以下，即使开了 flex-wrap 也还是按内容宽度撑出去（实测 373px）。 */
-  .lab-header > .ant-space {
+  .region-switch {
+    flex: none;
+    padding: 2px;
+  }
+  /* 右侧控件组允许换行：极窄视口（< 360px）放不下时折行，min-width:0 是关键
+     —— flex 项默认 min-width:auto，不写它就不肯收缩到容器宽度以下。 */
+  .lab-right {
     flex-wrap: wrap;
     row-gap: 6px;
+    justify-content: flex-end;
     min-width: 0;
   }
-  .lab-header > .ant-space > .ant-space-item {
+  .lab-right > .ant-space-item {
     min-width: 0;
+  }
+  .theme-btn-text {
+    display: none;
+  }
+  /* 账号标签在手机上不显示：控件组里再放一个最多 110px 的标签，390px 下会折成
+     第三行。登录身份在「账户管理」页仍可见，顶栏这里让位给两行布局。 */
+  .user-tag {
+    display: none;
   }
   /* 手机宽度：侧栏即使折叠也还占 80px，内容只剩 310px——而且那 80px 里
      只有一个图标，值不回本。直接移出视口（保留 DOM 与聚焦顺序，
@@ -936,13 +1114,6 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   }
   .region-btn {
     height: 38px;
-  }
-  /* 长用户名不能把顶栏撑出横向滚动条 */
-  .user-tag {
-    max-width: 110px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   /* 页内浮动的「返回顶部」z-index 60 高于遮罩，会浮在菜单浮层上被误点 */
   .lab-shell.nav-open :deep(.pn-top) {
