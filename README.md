@@ -37,7 +37,7 @@ Claude Code ──── Anthropic ────────┼──→ DuMate2A
 **方式一：下载发行包（推荐）**——[Releases](https://github.com/wearetheone777/dumate2api/releases) 里的 `dumate2api-v<版本>.zip` 解压即跑，只需本机有 **Node 18+**（前端已构建、唯一运行期依赖 `playwright-core` 已打进包，不需要 git / pnpm）：
 
 ```bash
-unzip dumate2api-v2.1.0.zip && cd dumate2api-v2.1.0
+unzip dumate2api-v2.2.0.zip && cd dumate2api-v2.2.0
 ./start.sh              # macOS / Linux（Windows 双击 start.bat）
 ```
 

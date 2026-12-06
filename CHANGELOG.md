@@ -8,6 +8,39 @@
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-06
+
+> 自 2.1.0 起 8 个提交：前端两批系统性续轮（13 轮自驱 + 续轮 14-18）、搭子 growth-plan
+> 网关裸 403 自动换域、两处管理端/前端修复，以及仓库瘦身与文档拆分。
+
+### Added
+
+- **前端自驱改进 13 轮**（全部限定前端，后端/接口/构建配置零改动）：三档断点响应式修复、
+  7 个共享组件（CredentialSummary/StatCard/EmptyState/StatusTag/TokenExpiryTag/LastErrorCell/ErrorBanner）、
+  耗时操作在途锁与竞态序号守卫、`--lab-*` token 体系统一、AntD 按需注册（首屏 −360kB）、
+  ECharts 移出首屏（−572kB）、117 处 `aria-label` 与 ≥44px 触屏命中区、
+  行密度切换/CSV 导出/数值列排序/长文本截断。
+- **前端续轮 14-18**：浅色主题选中态与焦点环、移动端导航浮层与软键盘弹窗、
+  首次引导与危险操作确认、图标一致性、表格密度 padding 与日期/CSV 共享设施。
+
+### Fixed
+
+- **搭子 growth-plan 网关裸 403 自动换域重试**（#19）：生产域返回 `403 {"error":"forbidden"}`
+  （无 code/message）时自动换 `dumate.baidu.com` 重试一次；业务 403/401/5xx/网络错误不换。
+  换域后 Referer/Origin 跟随实际候选域、POST 保留 body；`web-pool` 把 `dumate.baidu.com`
+  纳入生产域。附离线验证 17 项（`test/verify-dumate-web-host-fallback.js`）。
+- **手动添加搭子账号校验失败不再跳登录页**（#18）：verify 接口对无效 Cookie 改回 400，
+  401 只保留给管理端会话失效；前端拦截器只在 `{error:'unauthorized'}` 时跳登录。
+- **国际版选中态浅色主题对比度**：`--lab-intl-on` 浅色由 `#c084fc` 改为 `#7e22ce`
+  （2.04:1 → 5.38:1），深色块覆盖回 `#c084fc`。
+
+### Changed
+
+- **内部调研/过程文档不再入库**：`.gitignore` 忽略 `FRONTEND_STATE` / `CODE_REVIEW` /
+  `QODER_HANDOFF` / `CHANGES-*` 与 docs 下调研/计划/清单类文档（本地文件保留）。
+- **CLAUDE.md 瘦身**：环境变量全表拆到 [`docs/ENV-VARS.md`](docs/ENV-VARS.md)、
+  离线验证脚本索引拆到 [`docs/TEST-INDEX.md`](docs/TEST-INDEX.md)。
+
 ## [2.1.0] - 2026-12-02
 
 > 自 2.0.0 起 85 个提交：全平台运行、WorkBuddy 通道大幅补全、管理端十四个落地批次、
@@ -108,6 +141,7 @@
 五通道（搭子 / 千问办公 / TRAE Work / Qoder / WorkBuddy）+ 三协议网关，逐批落地记录见
 [docs/LANDING-ARCHIVE-2026-11.md](docs/LANDING-ARCHIVE-2026-11.md)。
 
-[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.2.0
 [2.1.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.1.0
 [2.0.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.0.0
