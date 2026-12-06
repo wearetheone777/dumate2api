@@ -23,7 +23,9 @@ import { useTabQuery } from '@/utils/useTabQuery'
 const KeysView = defineAsyncComponent(() => import('./KeysView.vue'))
 const AgentSetupView = defineAsyncComponent(() => import('./AgentSetupView.vue'))
 
-const tab = useTabQuery(isAdmin ? ['keys', 'setup'] : ['keys'])
+// isAdmin 是 ComputedRef：script 层不会自动解包，必须取 .value——漏了它
+// viewer 的 tabs 里会混入隐藏的 setup，深链 #/setup 时落到空白 tab 上。
+const tab = useTabQuery(isAdmin.value ? ['keys', 'setup'] : ['keys'])
 const visited = reactive(new Set<string>([tab.value]))
 // 深链/后退改 query 时 useTabQuery 会改 tab 但不走 @change，补一处 watch
 watch(tab, (t) => visited.add(t))

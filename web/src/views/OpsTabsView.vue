@@ -24,7 +24,9 @@ import { useTabQuery } from '@/utils/useTabQuery'
 const ServerLogsView = defineAsyncComponent(() => import('./ServerLogsView.vue'))
 const OpsAlertsView = defineAsyncComponent(() => import('./OpsAlertsView.vue'))
 
-const tab = useTabQuery(isAdmin ? ['logs', 'alerts'] : ['alerts'])
+// isAdmin 是 ComputedRef：script 层不会自动解包，必须取 .value——漏了它
+// 会恒走 truthy 分支，viewer 的 tabs 里混入隐藏的 logs，落到空白 tab 上。
+const tab = useTabQuery(isAdmin.value ? ['logs', 'alerts'] : ['alerts'])
 const visited = reactive(new Set<string>([tab.value]))
 // 深链/后退改 query 时 useTabQuery 会改 tab 但不走 @change，补一处 watch
 watch(tab, (t) => visited.add(t))
