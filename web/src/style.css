@@ -239,6 +239,30 @@ body::before {
 .ant-card-extra {
   color: var(--lab-text-sub);
 }
+/* 窄屏卡片头：标题 + 右侧操作放不下时，操作组整体换到下一行（仍靠右），
+   而不是伸出卡片——账户管理页的审计筛选组 362px 宽、卡内宽只有 326px，
+   实测把整页撑出 18px 横向滚动。
+   · 标题改按内容宽参与换行判定：AntD 给它的是 flex:1（基准 0），操作组再宽
+     也判得成「放得下」，结果是标题被挤成 0 宽、操作组原地溢出。
+   · 操作组里的 a-space 自己也要会换行，否则只是换个盒子继续溢出。
+   桌面端卡片够宽，不走这条，标题省略号的既有行为不变。 */
+@media (max-width: 768px) {
+  .ant-card-head-wrapper {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .ant-card-head-title {
+    flex: 0 1 auto;
+  }
+  .ant-card-extra {
+    max-width: 100%;
+    min-width: 0;
+  }
+  .ant-card-extra .ant-space {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+}
 
 /* 指标卡：悬停时轻微抬起，让「一排卡片」有反馈 */
 .ant-card.h-full:hover,
@@ -302,6 +326,12 @@ body::before {
     position: static !important;
     top: auto !important;
   }
+  /* 粘性表头在上面已禁用，带 :sticky 的表在这里同样可以交给 wrapper 横滚
+     （769~1366px 侧栏仍占 216px，半宽列里的表照样可能比卡片宽） */
+  .ant-table-wrapper {
+    max-width: 100%;
+    overflow-x: auto;
+  }
 }
 .ant-table-tbody > tr > td {
   border-bottom: 1px solid var(--lab-border);
@@ -326,12 +356,34 @@ body::before {
 .ant-table-tbody > tr.row-selected > td {
   background: var(--lab-primary-dim) !important;
 }
+/* 没有粘性表头的表（.ant-table-header 只有设了 :sticky 才渲染）：任何宽度下
+   都在卡片内横滚。表比卡片宽时（半宽列里的表、不设 scroll.x 的宽表）AntD
+   不会自己裁，溢出直接把整页撑出横向滚动条——登录态页「账号列表」在 900px
+   视口下实测溢出 24px。
+   有粘性表头的表不能这样包：overflow 会把 wrapper 变成滚动容器，sticky 表头
+   就钉在 wrapper 里而不是视口上（≤1366px 粘性已统一禁用，那边另有一条兜底）。 */
+.ant-table-wrapper:not(:has(.ant-table-header)) {
+  max-width: 100%;
+  overflow-x: auto;
+}
 /* 窄屏下宽表在卡片内横向滚，而不是把整页撑出横向滚动条：
    操作列按钮被裁一半 + 页面能左右晃几十 px（实测 /keys 640px 横向 scrollWidth 670/630）。
    只压 ≤768px——桌面端宽表有粘性表头接管，横滚会破坏列对齐的阅读流。 */
 @media (max-width: 768px) {
+  .ant-table-wrapper,
+  .ant-table-container,
+  .ant-table-content,
+  .ant-table-body {
+    min-width: 0;
+    max-width: 100%;
+  }
   .ant-table-wrapper {
     overflow-x: auto;
+  }
+  /* 设了 :scroll="{x}" 的表由 antd 自己给 .ant-table-body 横滚；这里只兜底
+     不设 scroll 的宽表（模型信息表等），避免它把卡片和文档一起撑宽。 */
+  .ant-table-body {
+    overflow-x: auto !important;
   }
   /* ECharts 容器用 canvas，内部不参与 flex 收缩；页面里 <div ref style="height:…">
      的裸图表容器没有 min-width:0 时在 390px 下会把卡片顶宽。 */
@@ -446,6 +498,19 @@ html.dark .ant-tag[role='button']:hover {
 .ant-tag[role='button']:active {
   transform: scale(0.96);
 }
+/* 表格以外的长标签：放不下时在标签内换行，不撑破卡片——
+   「claude-3-5-sonnet → model-text」这类别名标签 400px 宽，900px 视口下把
+   模型页撑出 97px 横向滚动（实测）。
+   **表格里的标签除外**，保持 AntD 默认的不换行：标签可断行会让单元格的
+   min-content 缩到一个字宽，自动布局随之把整列压窄——密钥表的「仅 WorkBuddy」
+   被拆成四行、「启用中」拆成两行（实测）。表里的溢出交给上方 wrapper 横滚。
+   用 break-word 不用 anywhere：前者不计入 min-content，窄容器里仍先按词换行，
+   只有单个词本身就放不下时才在词内断开。 */
+.ant-tag:not(table .ant-tag) {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
 
 /* ---------- 描述列表：标签/值分明 ---------- */
 .ant-descriptions-item-label {
@@ -472,6 +537,23 @@ html.dark .ant-tag[role='button']:hover {
 .ant-empty {
   padding: 18px 0;
   opacity: 0.92;
+}
+/* 表格空态文字与输入占位符：AntD 用 colorTextQuaternary 画它们（浅色 #bfc9d5，
+   白底上对比只有 ≈1.7:1；深色 #55657c ≈2.9:1）。占位符淡一点无妨，但表格空态
+   里的说明是**正文**——各页按「筛选太窄 / 正在读取 / 真没数据」写的提示正落在
+   .ant-table-placeholder 里，1.7:1 等于写了没人看得见（2026-12-06 实测：空数据下
+   「所选天数内没有请求日志…」「网关列表为空…」全部中招）。
+   统一抬到 --lab-text-mute（浅色 4.76:1、深色 ≈5.2:1）：仍比实际填入的值
+   （--lab-text）浅两档，不会被读成「已经填了内容」。
+   必须 !important：AntD 的 css-in-js 样式注入晚于本文件，同权重会被盖掉。
+   注意 .ant-empty 自带的插图说明不走这里——上一段已给它单独指定了颜色。 */
+.ant-table-placeholder > td,
+.ant-select-selection-placeholder,
+.ant-select-selection-search-input::placeholder,
+.ant-input::placeholder,
+.ant-input-number-input::placeholder,
+.ant-picker-input > input::placeholder {
+  color: var(--lab-text-mute) !important;
 }
 
 /* ---------- 抽屉 / 弹窗 ---------- */
@@ -718,6 +800,19 @@ button:focus-visible,
    作为外层的一个直接子元素照常浮起。 */
 .page .page > * {
   animation: none;
+}
+/* 系统级减弱动效：除入场错峰外，各页面还有卡片辉光、消息气泡、计时点等
+   十余处 animation/transition。只在 style.css 兜底一次，避免每个组件各写
+   一份 @media 后漏掉新增项；组件里已有的更具体规则仍然生效。 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* ============================================================

@@ -12,12 +12,16 @@
         **悬停态与键盘展开态分开**：原先两者共用一个 expanded，
         鼠标移出就会把键盘用户刚展开的导航收掉，aria-expanded 也跟着
         翻回 false——键盘操作的结果被鼠标动作无端撤销。现在 hovered 只管
-        悬停展开，expanded 只管键盘翻转，两个来源任一为真就显示。 -->
+        悬停展开，expanded 只管显式翻转，两个来源任一为真就显示。
+
+        **≡ 也绑 @click**：触屏没有 hover，只靠 mouseenter 展开等于点了没反应
+        （部分浏览器点按会合成一次 mouseenter，但那样就再也收不起来）。 -->
     <div class="pn-chips" :class="{ 'pn-open': hovered || expanded }"
       @mouseenter="hovered = true" @mouseleave="hovered = false">
       <div class="pn-toggle" title="页面区块导航" role="button" tabindex="0"
-        :aria-label="expanded ? '收起页面区块导航' : '展开页面区块导航'"
-        :aria-expanded="expanded"
+        :aria-label="(hovered || expanded) ? '收起页面区块导航' : '展开页面区块导航'"
+        :aria-expanded="hovered || expanded"
+        @click="toggleNav"
         @keydown.enter.prevent="toggleNav"
         @keydown.space.prevent="toggleNav">
         <AppstoreOutlined />
@@ -58,11 +62,11 @@ const route = useRoute()
 const anchors = ref<Anchor[]>([])
 const showTop = ref(false)
 const activeKey = ref('')
-/** 键盘翻转的展开态（与 aria-expanded 同源） */
+/** 显式翻转的展开态（键盘 Enter/空格、鼠标与触屏点击共用） */
 const expanded = ref(false)
-/** 鼠标悬停的展开态，与上面的键盘态分开（见模板注释） */
+/** 鼠标悬停的展开态，与上面的显式态分开（见模板注释） */
 const hovered = ref(false)
-/** 切换键盘态时清掉悬停态，否则鼠标还停在上面会让「收起」立刻又被展开 */
+/** 翻转显式态时清掉悬停态，否则鼠标还停在上面会让「收起」立刻又被展开 */
 function toggleNav() {
   expanded.value = !expanded.value
   hovered.value = false
@@ -78,7 +82,7 @@ function refreshVisible() {
   visible.value = h > window.innerHeight * 2.2 && anchors.value.length >= 3
 }
 
-const short = (s: string) => (s.length > 7 ? s.slice(0, 7) : s)
+const short = (s: string) => (s.length > 7 ? `${s.slice(0, 7)}…` : s)
 
 /** 扫描主内容区的区块头。卡片标题取 ant-card-head-title，散标题取 .section-title；
  *  各自落到所属卡片（或标题自身）作为滚动目标。去重、限量 12 个。
@@ -111,12 +115,24 @@ function scan() {
   refreshVisible()
 }
 
+/** 滚动到区块时给顶栏留的余量：顶栏实高 + 18px。
+ *  原来写死 76（= 单行顶栏 58 + 18），只在宽屏下成立；≤1366px 顶栏会换成
+ *  两行（91px），标题滚到位后有 15px 压在 sticky 顶栏底下。 */
+function headerOffset() {
+  const hdr = document.querySelector('.lab-header')
+  return (hdr ? hdr.getBoundingClientRect().height : 58) + 18
+}
+
 function go(a: Anchor) {
-  const y = a.el.getBoundingClientRect().top + window.scrollY - 76
-  window.scrollTo({ top: Math.max(0, y), behavior: 'smooth' })
+  const y = a.el.getBoundingClientRect().top + window.scrollY - headerOffset()
+  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  window.scrollTo({ top: Math.max(0, y), behavior: reduceMotion ? 'auto' : 'smooth' })
+  // 触屏没有 hover：点选锚点后收起列表，下次要跳再点 ≡
+  if (window.matchMedia?.('(hover: none)').matches) expanded.value = false
 }
 function toTop() {
-  window.scrollTo({ top: 0, behavior: 'smooth' })
+  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' })
 }
 
 /** 滚动时点亮当前区块（最后一个上边距 < 120px 的锚点） */

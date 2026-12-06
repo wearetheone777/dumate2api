@@ -143,7 +143,11 @@
             </template>
           </template>
           <template v-else-if="column.key === 'client'">
-            <span class="text-xs">{{ record.key || (record.key_id ? `key-${record.key_id}` : '未用密钥') }}</span>
+            <!-- 密钥名单行省略 + tooltip 看全（与路径、账号列同一做法）：
+                 密钥名没有长度约束，长名字折成五六行会把整张表的行高撑乱 -->
+            <a-tooltip :title="record.key || (record.key_id ? `key-${record.key_id}` : '未用密钥')">
+              <span class="text-xs block truncate">{{ record.key || (record.key_id ? `key-${record.key_id}` : '未用密钥') }}</span>
+            </a-tooltip>
             <!-- 链路来源：搭子上游有两条不同的路——桌面 auth.json 与网页凭证池。
                  模型名与计费相同（都是搭子），但凭证来源与轮询行为不同，
                  排查「为什么这次用了另一个账号」时要看这个 -->
@@ -199,7 +203,9 @@
             <span v-else class="text-xs text-slate-400">—</span>
           </template>
           <template v-else-if="column.key === 'ip'">
-            <span class="text-xs">{{ record.ip || '—' }}</span>
+            <!-- 等宽 + 不折行：地址是一整个标识，折成「127.0.0 / .1」就不再是
+                 一个能扫读、能比对的值了 -->
+            <span class="num text-xs whitespace-nowrap">{{ record.ip || '—' }}</span>
           </template>
         </template>
       </a-table>
@@ -641,20 +647,25 @@ const dayOptions = [
 ]
 
 const columns = [
-  { title: '时间', key: 'ts', width: '12%', sorter: (a: any, b: any) => new Date(a.ts).getTime() - new Date(b.ts).getTime(), defaultSortOrder: 'descend' },
-  { title: '路径', key: 'path', width: '14%' },
+  // 列宽合计 100%。表格是固定布局（设了 scroll.x），百分比直接换算成像素：
+  // 最小表宽 1180 下 IP 列原先只分到 5%（59px），「127.0.0.1」被折成
+  // 「127.0.0 / .1」；调用方 7%（83px）里密钥名折成多行、把整行撑高
+  // （1440 视口实测）。这两列给到 8% / 10%，从时间、路径、模型、Token、
+  // 扣费各让 1%（都是本来就单行省略或内容很短的列）。
+  { title: '时间', key: 'ts', width: '11%', sorter: (a: any, b: any) => new Date(a.ts).getTime() - new Date(b.ts).getTime(), defaultSortOrder: 'descend' },
+  { title: '路径', key: 'path', width: '13%' },
   { title: '通道', key: 'channel', width: '6%' },
-  { title: '模型', key: 'model', width: '11%' },
+  { title: '模型', key: 'model', width: '10%' },
   // 这条请求实际用了哪个上游账号。搭子/千问是当前登录的那个，
   // TRAE 是多账号池里轮询选中的那个——由 provider 上报，不是猜的
-  { title: '账号', key: 'account', width: '10%' },
+  { title: '账号', key: 'account', width: '9%' },
   // 状态列带「流式」标记（从路径列挪来），宽度给足
   { title: '状态', key: 'status', width: '10%' },
   { title: '耗时', key: 'ms', width: '8%', sorter: (a: any, b: any) => (a.ms || 0) - (b.ms || 0) },
-  { title: 'Token（总/入/出）', key: 'tokens', width: '10%', sorter: (a: any, b: any) => (a.total_tokens || 0) - (b.total_tokens || 0) },
-  { title: '扣费', key: 'points', width: '7%' },
-  { title: '调用方', key: 'client', width: '7%' },
-  { title: 'IP', key: 'ip', width: '5%' },
+  { title: 'Token（总/入/出）', key: 'tokens', width: '9%', sorter: (a: any, b: any) => (a.total_tokens || 0) - (b.total_tokens || 0) },
+  { title: '扣费', key: 'points', width: '6%' },
+  { title: '调用方', key: 'client', width: '10%' },
+  { title: 'IP', key: 'ip', width: '8%' },
 ]
 
 // 上游消费明细的列。上游只给「时间 + 金额 + 包 ID」，
