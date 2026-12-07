@@ -342,6 +342,10 @@
               <span class="font-mono text-xs">{{ record.prefixed }}</span>
               <div class="text-xs text-slate-400">调用时使用的全名</div>
             </template>
+            <template v-else-if="column.key === 'rate'">
+              <span v-if="record.rate != null" class="font-medium num">{{ record.rate.toFixed(2) }}×</span>
+              <span v-else class="text-xs text-slate-400">—</span>
+            </template>
             <template v-else-if="column.key === 'usage'">
               <div v-if="record.usage" class="qw-model-usage">
                 <span class="font-medium num">{{ record.usage.requests }}</span>
@@ -1659,7 +1663,7 @@ async function clearTwModelCache() {
 }
 
 // 千问模型：直接问 /qwenwork/models，不再从 /models/map 的 channels 里蹭
-const qwModels = ref<Array<{ id: string; name: string; prefixed: string; free?: boolean }>>([])
+const qwModels = ref<Array<{ id: string; name: string; prefixed: string; free?: boolean; rate?: number | null }>>([])
 const qwError = ref('')
 // 逐模型开关 + 能力覆盖层（A1）：effective* 是合并后的最终值
 const qwOverrides = ref<import('@/api/qwenwork').QwModelOverrideView[]>([])
@@ -1875,13 +1879,16 @@ const fmtReset = (iso?: string | null) => {
 // 直接在前端算——数据量小（百行级），不必走后端聚合。
 const modelRows = computed(() => {
   // 只统计合计消耗：上游停发每日免费额度后，free/paid 分列恒为 0 与全额
-  const map: Record<string, { id: string; name: string; prefixed: string; free: boolean; requests: number; last: number | null; total: number; disabled: boolean; dirty: boolean; effectiveContext: any; effectiveVision: boolean; effectiveReasoning: any }> = {}
+  const map: Record<string, { id: string; name: string; prefixed: string; free: boolean; rate: number | null; requests: number; last: number | null; total: number; disabled: boolean; dirty: boolean; effectiveContext: any; effectiveVision: boolean; effectiveReasoning: any }> = {}
   const ovMap: Record<string, import('@/api/qwenwork').QwModelOverrideView> = {}
   for (const o of qwOverrides.value) ovMap[o.key] = o
   for (const m of qwModels.value) {
     const ov = ovMap[m.id]
     map[m.id] = {
-      id: m.id, name: m.name, prefixed: m.prefixed, free: m.free === true, requests: 0, last: null, total: 0,
+      id: m.id, name: m.name, prefixed: m.prefixed, free: m.free === true,
+      // 上游模型表的 price_factor（标称倍率）。目录拉取失败时为 null
+      rate: typeof m.rate === 'number' && Number.isFinite(m.rate) ? m.rate : null,
+      requests: 0, last: null, total: 0,
       disabled: ov?.disabled || false,
       dirty: ov?.dirty || false,
       effectiveContext: ov?.effectiveContext ?? null,
@@ -1912,11 +1919,24 @@ const modelRows = computed(() => {
 const qwUsage = ref<Array<{ model: string; ts: number; qw_total?: number }>>([])
 
 const modelColumns = [
-  { title: '启用', key: 'enabled', width: '8%' },
-  { title: '显示名', key: 'name', width: '16%' },
-  { title: '模型 ID', key: 'id', width: '14%' },
-  { title: '调用前缀', key: 'prefixed', width: '14%' },
-  { title: '近 7 天', key: 'usage', width: '20%' },
+  { title: '启用', key: 'enabled', width: '7%' },
+  { title: '显示名', key: 'name', width: '14%' },
+  { title: '模型 ID', key: 'id', width: '13%' },
+  { title: '调用前缀', key: 'prefixed', width: '13%' },
+  // 倍率 = 上游模型表的 price_factor（标称相对倍率）。点表头排序：
+  // 升/降两态，null（目录拉取失败）恒排最后
+  {
+    title: '倍率',
+    key: 'rate',
+    width: '9%',
+    sorter: (a: any, b: any) => {
+      const av = a.rate ?? -1
+      const bv = b.rate ?? -1
+      return av - bv
+    },
+    sortDirections: ['descend', 'ascend'],
+  },
+  { title: '近 7 天', key: 'usage', width: '16%' },
   { title: '最近调用', key: 'last', width: '14%' },
   { title: '操作', key: 'test', width: '14%' },
 ]
