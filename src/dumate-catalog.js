@@ -2,7 +2,7 @@
 //
 // 2026-11-15 融合 P0-1。动机：本仓的模型面是**手工登记**的（modelmap.js 的
 // MODEL_NAMES + DEFAULT_EXPOSED 三条），而搭子客户端自己有一份**带完整元数据**
-// 的模型清单——22 个对话入口，每个都有 context / output / 视觉 / 工具标记。
+// 的模型清单——对话入口每个都有 context / output / 视觉 / 工具标记。
 // 社区三个 magpie 插件（2026-11-13）都改成读这份清单，本仓此前只有 3 条对外
 // 暴露、缺 10 个可对话模型（豆包 / 文心 / Qwen3.5 系 / Qwen3.8-max / kimi-k3）。
 //
@@ -19,7 +19,7 @@
 //
 // 2. **快照独立、原子写、失败降级不撒谎**。三级降级：真相源 → 本地快照
 //    （data/dumate-catalog.json）→ 包内默认（**src/dumate-catalog.default.json**，
-//    asOf 2026-11-13）。包内默认必须与代码一起入库：`data/` 整个目录被
+//    asOf 2026-12-07）。包内默认必须与代码一起入库：`data/` 整个目录被
 //    gitignore，放在那里等于干净检出上根本不存在这个兜底
 //    （review #4）。降级时 `source` 字段如实标注，界面照实显示。
 //
@@ -41,10 +41,32 @@ const SNAPSHOT = 'dumate-catalog.json';
 // 干净检出的第三级降级会直接落到 source:'none'。
 const DEFAULT_FILE = path.join(__dirname, 'dumate-catalog.default.json');
 
-/** 与社区实现一致的排除规则：内部任务路由 / mock / OCR / 向量 / 重排 / 专用生图 */
-const EXCLUDE_KEY_RE = /(?:embedding|reranker|ocr|^llm-mock$|^dumate-image)/i;
+// 内部任务路由 / mock / OCR / 向量 / 重排 / 专用生图 / 客户端临时槽位。
+// tmp* 是客户端调试用的占位（2026-12-07 实测 tmp1-model-text 的 modalities.output
+// 是 image，不是对话入口）——不把它当可选模型暴露。
+const EXCLUDE_KEY_RE = /(?:embedding|reranker|ocr|^llm-mock$|^dumate-image|^tmp\d*-)/i;
 
 const VALID_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,159}$/;
+
+// 客户端 2026-12-07 起带 `thinking: {mode, levels, default_effort}`。
+// thinking 元数据只保留「可枚举的档位」：mode=always/switchable 且给了 levels
+// 才认，mode=never / 无 levels 的条目一律不标 reasoning（避免把全部条目画成推理模型）。
+function thinkingVariants(value) {
+  // 快照读回时字段已经是 variants（从Snapshot → importModels），照原样保留
+  if (value && value.variants && typeof value.variants === 'object' && !Array.isArray(value.variants)) {
+    return value.variants;
+  }
+  const t = value && value.thinking;
+  if (!t || (t.mode !== 'always' && t.mode !== 'switchable') || !Array.isArray(t.levels)) return null;
+  const levels = t.levels.filter((x) => typeof x === 'string' && /^[a-z0-9_-]{1,32}$/i.test(x));
+  if (!levels.length) return null;
+  const variants = Object.create(null);
+  for (const level of levels) variants[level] = {};
+  if (typeof t.default_effort === 'string' && variants[t.default_effort]) {
+    variants[t.default_effort].default = true;
+  }
+  return variants;
+}
 
 const posInt = (n) => Number.isSafeInteger(n) && n > 0;
 
@@ -116,16 +138,17 @@ function importModels(config) {
     if (!posInt(context) || !posInt(output)) continue;
     const input = modalitiesOf(value.modalities && value.modalities.input);
     if (!input.includes('text')) continue;
+    const variants = thinkingVariants(value);
     models[key] = {
       id,
       // 显示别名 → 带上真实 id（实例：旧的 glm-5 键实际指向 model-text）
       name: key === id ? id : `${key} (API: ${id})`,
       limit: { context, output },
       tool_call: value.tool_call !== false,
-      // 「能思考」的判据：白名单后端，或客户端/新配置显式声明
-      reasoning: id === 'deepseek-v41-flash' || value.reasoning === true
-        || (value.capabilities && value.capabilities.reasoning === true),
-      ...(id === 'deepseek-v41-flash' ? { variants: { none: {}, low: {}, high: {}, max: {} } } : {}),
+      // reasoning 只看可枚举档位；客户端声明 mode 但没 levels 的条目不猜档位
+      ...(variants ? { reasoning: true, variants } : {}),
+      ...(value.reasoning === true || (value.capabilities && value.capabilities.reasoning === true)
+        ? { reasoning: true } : {}),
       attachment: input.some((x) => x !== 'text'),
       modalities: { input, output: ['text'] },
     };
