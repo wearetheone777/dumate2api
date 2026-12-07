@@ -421,13 +421,15 @@
       </template>
     </a-card>
 
-    <!-- 千问模型信息：上下文 / 输出上限。**没有倍率**——千问按积分池计费，
-         本地拿不到单价，如实显示「无此数据」 -->
+    <!-- 千问模型信息：上下文 / 输出上限 / 倍率（price_factor，上游下发）。
+         拉表失败（凭证过期等）时显示横幅说明为什么倍率为空 -->
     <a-card v-if="isQw" :bordered="false">
       <template #title>
         <span class="section-title">模型信息</span>
         <a-tag class="ml-2" color="cyan">上游下发 · 可覆盖</a-tag>
       </template>
+      <a-alert v-if="qwInfoError" type="warning" show-icon class="mb-3"
+        :message="withActionHint(`模型目录拉取失败，倍率/上下文不可得：${qwInfoError}`)" />
       <ModelInfoTable :channel="'qwenwork'" :preloaded="qwInfoRows" />
     </a-card>
 
@@ -1519,6 +1521,8 @@ const twRateNote = ref('')
 // 由 /models/info 拉一次，三条通道共用同一个展示组件
 const twInfoRows = ref<ModelInfoRow[] | null>(null)
 const qwInfoRows = ref<ModelInfoRow[] | null>(null)
+/** 模型目录拉取失败原因（空 = 正常）。驱动「模型信息」卡的横幅 */
+const qwInfoError = ref('')
 const dumateInfoRows = ref<ModelInfoRow[] | null>(null)
 
 // 搭子的可读名与别名目标：来自 /models/info?channel=dumate（后端已按
@@ -2005,6 +2009,7 @@ async function load() {
       qwStatus.value = status.data as any
       qwUsage.value = (usage.data.rows || []) as any
       qwInfoRows.value = info.data.rows || []
+      qwInfoError.value = (info.data as any).error || ''
       await loadQwOverrides()
       return
     }
