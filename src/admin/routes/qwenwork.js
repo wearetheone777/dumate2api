@@ -70,6 +70,48 @@ async function walletsOf(account) {
 }
 
 /**
+ * 余额全账号查询失败时，把「裸 HTTP 错误」换成账号记录里的根因。
+ *
+ * fetchWallets 只看得见上游的返回码（`HTTP 401`）——「为什么 401」在账号
+ * 记录里：refresh token 被上游明确判废（refreshRetiredAt）、access token
+ * 过期、以及换票失败的原文（`INVALID_REFRESH_TOKEN` 等）。不把它带出来，
+ * 界面横幅只有一句 `积分数据取不到：HTTP 401`，用户不知道该重新登录还是
+ * 该查网络（2026-12-07 实测踩到：access token 过期 6 小时后才被发现）。
+ *
+ * 返回 '' 表示记录里也没有更多信息——调用方保留原始错误，不编原因。
+ */
+function diagnoseAllFailed(a) {
+  const raw = (a && authStore.get(a.id)) || {};
+  const retired = !!raw.refreshRetiredAt;
+  const atExp = Number(raw.expiresAt);
+  const atExpired = Number.isFinite(atExp) && atExp > 0 && atExp <= Date.now();
+  // 去掉存盘时加的固定前缀，以及当时写下的「访问令牌仍可用到…」——
+  // 那句在写入时刻成立，之后必然过期；这里按**现在**的 expiresAt 重新判，
+  // 两句并存会自相矛盾（2026-12-07 实测：lastError 说「仍可用到 21:11:30」
+  // 而界面此刻报 401）
+  const reason = String(raw.lastError || '')
+    .replace(/^凭证失效（需重新登录）:\s*/, '')
+    .replace(/；?访问令牌仍可用到[^；]*；?网关请求暂不受影响/, '')
+    .replace(/^[；;]+|[；;]+$/g, '')
+    // 「换票失败（X）」→ 取内层 X：外层在这一行已经有语境了，再套一层括号
+    // 会变成「凭证已失效（换票失败（INVALID_REFRESH_TOKEN…））」这种读不顺的形态
+    .replace(/^换票失败（(.*)）$/, '$1')
+    .trim();
+  if (retired) {
+    const tail = atExpired
+      ? '；访问令牌也已过期'
+      : (Number.isFinite(atExp) && atExp > 0
+        ? `；访问令牌可用到 ${new Date(atExp).toLocaleString('zh-CN', { hour12: false })}`
+        : '');
+    return `凭证已失效，需重新登录千问账号${reason ? `（${reason}）` : ''}${tail}`;
+  }
+  if (atExpired) {
+    return `访问令牌已过期，且换票失败${reason ? `（${reason}）` : ''}，需重新登录千问账号`;
+  }
+  return reason ? `余额查询失败：${reason}` : '';
+}
+
+/**
  * 全账号合计的三池视图。
  *
  * 为什么是「合计」：三池是**账号级**的——每个账号各有一份自己的余额。
@@ -102,7 +144,16 @@ async function aggregateWallets() {
   const ok = rows.filter((r) => r.w && r.w.ok);
   if (!ok.length) {
     const bad = rows.find((r) => r.w && r.w.error);
-    return { ok: false, error: (bad && bad.w.error) || NO_ACCOUNT };
+    const baseErr = (bad && bad.w.error) || NO_ACCOUNT;
+    // 根因优先：账号记录里有更具体的说明（凭证失效/需重新登录）就用它，
+    // 裸「HTTP 401」对用户没有行动价值。多账号时取第一个能诊断出原因的
+    // ——某个账号记录干净（刚换过票）不代表其它账号没有话说
+    let hint = '';
+    for (const r of rows) {
+      hint = diagnoseAllFailed(r.a);
+      if (hint) break;
+    }
+    return { ok: false, error: hint ? `${hint}（上游：${baseErr}）` : baseErr };
   }
 
   // 池子合计只累加**已知**的余额：坏读给 null，加法会把它当 0 加进去，

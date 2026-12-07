@@ -256,7 +256,8 @@ function dumateRows() {
         jsonModeSource: 'measured',
         jsonModeNote: 'response_format 仅 qianfan/ 前缀（千帆原生透传）支持；应用别名链路不支持',
         links: { app: true, qianfanRaw: false },
-        // 只有 deepseek-v41-flash 在清单里带 variants（2026-11-13 社区实测的四档）
+        // 客户端清单 2026-12-07 起多款带 thinking.levels；meta.variants 是
+        // 清单声明的档位，不是本仓实测（source 字段仍标 desktop）
         capability: meta.reasoning ? 'reasoning_model' : 'chat_model',
         reasoningEfforts: meta.variants ? Object.keys(meta.variants) : null,
         verified,
@@ -291,8 +292,8 @@ function dumateRows() {
       merged.push(r);
       continue;
     }
-    // 档位信息要跨合并保留：`deepseek-v41-flash` 是唯一带 variants 的名字，
-    // 它被并进 `model-text` 后如果不管，界面上「档位 none/low/high/max」就消失了。
+    // 档位信息要跨合并保留：`deepseek-v41-flash` 的四档并进 `model-text` 后
+    // 如果不管，界面上「档位 none/low/high/max」就消失了。
     const mergeEfforts = (a, b) => {
       const set = new Set([...(a || []), ...(b || [])]);
       return set.size ? [...set] : null;

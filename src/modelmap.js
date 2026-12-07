@@ -419,15 +419,20 @@ function toCloudModel(name) {
 // 靠限定词区分（名字完全相同的话客户端列表里分不清谁是谁）。
 // 注意：真实后端串保持 X-Dumate-Gw-Realmodel 的原样小写（忠实于上游回传）。
 const MODEL_NAMES = {
+  // —— 有真机身份依据（X-Dumate-Gw-Realmodel 回传 / 同后端实测）——
   'model-text': 'deepseek-v4.1-flash-low-latency（上游默认档）',
   'model-artifact-validate': 'model-artifact-validate（制品校验，后端未实测）',
   'glm-5': 'glm-5.2',
+  // —— 2026-12-07 客户端新增的云端路由名：名称照客户端 ID 原样显示，
+  //     「云端路由」是客户端清单的来源标注，不是本仓真机实测后端身份 ——
+  'glm-54': 'glm-54（云端路由）',
   'dm-auto-model/text.L0': 'deepseek-v4.1-flash-low-latency（自动档 L0）',
   'dm-auto-model/text.L1': 'kimi-k3（自动档 L1）',
   'dm-auto-model/text.L2': 'qwen3.8-max（自动档 L2）',
   // mm 命名空间（2026-10-31 实测：视觉由文本后端直接承担）
   'model-mm': 'deepseek-v4.1-flash-low-latency（视觉）',
   'dm-auto-model/mm.L0': 'deepseek-v4.1-flash-low-latency（视觉 L0）',
+  'dm-auto-model/mm.L1': 'kimi-k3（视觉 L1）',
   'dm-auto-model/mm.L2': 'qwen3.8-max（视觉 L2）',
   // 云端网关路由名（2026-11-06 真机实测，X-Dumate-Gw-Realmodel 回传值）
   'kimi-k31': 'kimi-k3.1-pro（云端路由）',
@@ -435,7 +440,18 @@ const MODEL_NAMES = {
   'glm-53-flash': 'glm-5.3-flash（云端路由）',
   'deepseek-v4-pro': 'deepseek-v4-pro-0813（云端路由）',
   'deepseek-v41-flash': 'deepseek-v4.1-flash-low-latency（云端路由，与 model-text 同后端）',
+  'deepseek-v4-flash-0731': 'deepseek-v4-flash-0731（客户端路由，后端未实测）',
   'qwen38-flash': 'qwen3.8-flash（云端路由）',
+  'qwen4-max': 'qwen4-max（客户端路由，后端未实测）',
+  'gpt-6-sol': 'gpt-6-sol（客户端路由，后端未实测）',
+  'gpt-6-astra': 'gpt-6-astra（客户端路由，后端未实测）',
+  'gpt-6-1-sol': 'gpt-6-1-sol（客户端路由，后端未实测）',
+  'gpt-6-2-astra': 'gpt-6-2-astra（客户端路由，后端未实测）',
+  'gpt-5-6-sol': 'gpt-5-6-sol（客户端路由，后端未实测）',
+  'gpt-5-6-terra': 'gpt-5-6-terra（客户端路由，后端未实测）',
+  'minimax-m4': 'minimax-m4（客户端路由，后端未实测）',
+  'ernie-v55-flash-preview': 'ernie-v55-flash-preview（客户端路由，后端未实测）',
+  'doubao-seed-2-1-lite': 'doubao-seed-2-1-lite（客户端路由，后端未实测）',
 };
 
 /** 上游 ID → 可读名；没有标注就原样返回（别名表里的 claude-* / gpt-* 属于客户端协议名） */
