@@ -30,6 +30,20 @@ const TIMEOUT = parseInt(process.env.DUMATE_WEB_TIMEOUT || '20000', 10);
 const PROD_WEB_HOSTS = new Set(['www.dumate.cn', 'dumate.cn']);
 const PROD_FALLBACK_BASE = 'https://dumate.baidu.com';
 
+/**
+ * 该响应是否值得换另一条生产域重试。两种都是「网关层换域有意义」的情形：
+ *  - 裸 403（issue #19）：www.dumate.cn 对 growth-plan 动作固定 403，
+ *    dumate.baidu.com 同源 cookie 200。
+ *  - GET 空 200（issue #26）：www.dumate.cn 对 quota_overview 返回
+ *    content-length:0，另一条域有完整 JSON。判据限「生产域 + GET 空 200」，
+ *    POST/204/自建 base 都不换，避免把副作用动作重放两次或把凭证发到别处。
+ */
+function shouldFailover(res, method) {
+  if (!res) return false;
+  if (isBareForbidden(res)) return true;
+  return method === 'GET' && res.status === 200 && res.empty === true;
+}
+
 function baseCandidates() {
   const base = String(BASE || '').replace(/\/+$/, '');
   const out = [base];
@@ -50,6 +64,38 @@ function isBareForbidden(r) {
   const d = r.data;
   return !!d && typeof d === 'object' && d.error === 'forbidden' &&
     d.code === undefined && !d.message && !d.msg;
+}
+
+/**
+ * 把一次 HTTP 响应归一化成调用方拿到的形状（纯函数，便于离线钉住判据）。
+ *
+ * 2026-12-11 起 `www.dumate.cn` 的 `quota_overview` 变成 HTTP 200 +
+ * `content-length: 0`（同一 Cookie 换 `dumate.baidu.com` 拿到完整 JSON）。
+ * GET 空 200 不能再判成功：那样下游会把「查不到」当成余额 0 显示——
+ * 与「余额 null ≠ 0」是同一类静默故障。204 是合法的无内容，不按异常处理。
+ * POST 有副作用（签到/抽奖/任务），空 body 保持原判据，避免误改动作语义。
+ */
+function normalizeResult(statusCode, data, method) {
+  const text = typeof data === 'string' ? data : String(data == null ? '' : data);
+  const empty = text.trim() === '';
+  let parsed = null;
+  if (!empty) {
+    try { parsed = JSON.parse(text); } catch (e) { parsed = null; }
+  }
+  const expired = statusCode === 401 ||
+    (parsed && (parsed.code === 10001 || parsed.code === 10006));
+  const emptyGet = method === 'GET' && statusCode === 200 && empty;
+  const ok = statusCode >= 200 && statusCode < 300 &&
+    (!parsed || parsed.code === 0 || parsed.success !== false) && !emptyGet;
+  return {
+    ok,
+    status: statusCode,
+    expired: !!expired,
+    data: parsed,
+    raw: parsed ? null : text.slice(0, 300),
+    empty,
+    error: emptyGet ? `上游返回空响应（HTTP ${statusCode}）` : undefined,
+  };
 }
 
 function requestOnce(cookie, method, urlPath, body, opts, base) {
@@ -94,18 +140,7 @@ function requestOnce(cookie, method, urlPath, body, opts, base) {
         res.setEncoding('utf8');
         res.on('data', (c) => { data += c; });
         res.on('end', () => {
-          let parsed = null;
-          try { parsed = JSON.parse(data); } catch (e) { parsed = null; }
-          // 上游用 code 10001 表示登录态失效，单独标出来便于界面提示重新登录
-          const expired = res.statusCode === 401 ||
-            (parsed && (parsed.code === 10001 || parsed.code === 10006));
-          resolve({
-            ok: res.statusCode >= 200 && res.statusCode < 300 && (!parsed || parsed.code === 0 || parsed.success !== false),
-            status: res.statusCode,
-            expired: !!expired,
-            data: parsed,
-            raw: parsed ? null : data.slice(0, 300),
-          });
+          resolve(normalizeResult(res.statusCode, data, method));
         });
       }
     );
@@ -122,9 +157,9 @@ async function request(cookie, method, urlPath, body, opts = {}) {
   let res;
   for (let i = 0; i < candidates.length; i += 1) {
     res = await requestOnce(cookie, method, urlPath, body, opts, candidates[i]);
-    // 只对「网关层裸 403」换域重试；业务 403 / 401 / 5xx / 网络错误都不换
-    // （换域对登录态失效与业务拒绝无意义，多打一次只是拉长失败路径）
-    if (!isBareForbidden(res) || i === candidates.length - 1) break;
+    // 裸 403 与 GET 空 200 才换域；两域候选只在生产 base 下存在，
+    // 自建 base 只有一个候选，不会把凭证发到未配置的域（见 baseCandidates）。
+    if (!shouldFailover(res, method) || i === candidates.length - 1) break;
   }
   return res;
 }
@@ -456,4 +491,4 @@ const api = {
   },
 };
 
-module.exports = { BASE, request, pick, errOf, agentFor, splitPools, api };
+module.exports = { BASE, request, pick, errOf, agentFor, splitPools, api, normalizeResult, shouldFailover };

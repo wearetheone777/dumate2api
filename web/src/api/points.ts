@@ -113,6 +113,10 @@ export interface AllPointsData {
   totals: {
     accounts: number
     ok_accounts: number
+    /** 真正有余额读数的账号数；ok_accounts 里可能有 ok:true 但余额 null 的 */
+    known_accounts: number
+    unknown_accounts: number
+    partial: boolean
     left: number
     total: number
     used: number
