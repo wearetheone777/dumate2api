@@ -931,11 +931,16 @@ const routes = [
       try {
         const qw = require('../../qwenwork');
         const entries = await qw.listModelEntries(true);
+        // rate 来自上游模型表的 price_factor（标称倍率，相对值）。拉表失败时
+        // 兜底条目没有该字段 → null（界面如实显示「—」，横幅说明原因）
         models = entries.map((m) => ({
           id: m.key,
           name: m.name || m.key,
           prefixed: `qwen/${m.key}`,
           free: m.free === true,
+          rate: Number.isFinite(m.rate) ? m.rate : null,
+          rateOriginal: Number.isFinite(m.rateOriginal) && m.rateOriginal > 0 ? m.rateOriginal : null,
+          fallback: m.fallback === true,
         }));
       } catch (e) {
         error = e.message;

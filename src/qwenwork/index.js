@@ -508,7 +508,9 @@ async function send(payload, onChunk, opts = {}) {
 // 结果缓存 60 秒：模型页会先后调 /models 与 /models/info，不缓存就是两次网络。
 
 const MODELS_TTL_MS = 60000;
-let modelsCache = { at: 0, entries: [], keys: [] };
+// lastFetchError：最近一次拉表失败的原因（'' 表示没失败）。界面据此在静态
+// 兜底表上显示「为什么没有倍率」——静默回落会让人误以为上游本来不给。
+let modelsCache = { at: 0, entries: [], keys: [], lastFetchError: '' };
 
 function numOrNull(v) {
   const n = Number(v);
@@ -607,16 +609,29 @@ async function fetchModelList(force = false) {
     if (res.status === 200) {
       const entries = parseModelsResponse(JSON.parse(res.raw));
       if (entries.length) {
-        modelsCache = { at: Date.now(), entries, keys: entries.map((e) => e.key) };
+        modelsCache = { at: Date.now(), entries, keys: entries.map((e) => e.key), lastFetchError: '' };
         // A1：目录刷新后清理——目录里没有的模型，禁用与覆盖都清掉（不残留）
         try { modelOverrides.prune(entries.map((e) => e.key)); } catch (e) { /* 清理失败不影响拉取 */ }
         // 成功拉到就告诉 model-info：界面据此把倍率/上下文标成「上游下发」
         try { require('../model-info').setQwenModels(entries); } catch (e) { /* 不影响返回 */ }
         return modelsCache;
       }
+      modelsCache.lastFetchError = '模型表响应无可用条目（HTTP 200）';
+    } else {
+      // 非 200：把上游错误体的 message 带出来（如 401 的 "Login expired"），
+      // 光有状态码用户不知道该重新登录还是查网络
+      let detail = '';
+      try {
+        const j = JSON.parse(res.raw);
+        detail = String(j && (j.message || j.error || j.msg) || '').slice(0, 120);
+      } catch (e) { /* 非 JSON 就不带详情 */ }
+      modelsCache.lastFetchError = `模型表接口 HTTP ${res.status}${detail ? `（${detail}）` : ''}`;
     }
-  } catch (e) { /* 拿不到就用兜底，不阻断 */ }
-  return modelsCache.entries.length ? modelsCache : { at: 0, entries: [], keys: [] };
+  } catch (e) {
+    // 拿不到就用兜底，不阻断；但把原因留住给界面
+    modelsCache.lastFetchError = String(e && e.message || e).slice(0, 200);
+  }
+  return modelsCache;
 }
 
 /** 模型 key → is_vl Map（只取已缓存的目录，不触发网络）。chat.js 用它填 body 的 is_vl */
@@ -645,11 +660,18 @@ async function listModelEntries(force = false) {
     // 静态兜底的能力位：上游没返，给中性默认（reasoning 用全局开关、toolCall 默认开）
     provider: '', protocol: constants.PROTOCOL_DEFAULT, maxOutputTokens: null,
     modalities: ['text'], reasoning: constants.REASONING_ON, toolCall: true,
+    // 标记静态兜底：界面据此显示「无倍率是因为拉表失败」，而不是当成上游本来不给
+    fallback: true,
   }));
 }
 
+/** 最近一次拉表失败原因（'' = 成功或还没拉过）。给模型信息接口如实上报 */
+function modelListError() {
+  return String(modelsCache.lastFetchError || '');
+}
+
 module.exports = {
-  warmup, status, send, listModels, listModelEntries, pickAccount,
+  warmup, status, send, listModels, listModelEntries, pickAccount, modelListError,
   normalizeModelRow, parseModelsResponse, resolveProtocol, cachedModelCapabilities,
   // 额度/模型类错误判定（P2-2）：导出供单测锁分类口径
   isQuotaOrModel,

@@ -401,7 +401,9 @@ function qwenworkRows(entries) {
       maxTokensSource: 'config',
       capability: 'chat_model',
       multimodal: e.multimodal === true,
-      note: source === 'upstream' ? '' : '模型列表接口 403，当前为静态表（pro / flash）',
+      note: e.fallback === true
+        ? '静态兜底表：模型目录拉取失败（凭证过期或接口不可用），倍率/上下文不可得'
+        : (source === 'upstream' ? '' : '模型列表接口 403，当前为静态表（pro / flash）'),
     };
   });
 }
@@ -700,9 +702,12 @@ async function qwenRows() {
   try {
     const qw = require('./qwenwork');
     const entries = await qw.listModelEntries();
-    return qwenworkRows(entries);
+    // 拉表失败时如实上报原因（如 access token 过期 / refresh token 判废）——
+    // 界面横幅据此告诉用户「去客户端重新登录」，而不是静默一排「—」
+    const err = typeof qw.modelListError === 'function' ? qw.modelListError() : '';
+    return { rows: qwenworkRows(entries), error: err };
   } catch (e) {
-    return qwenworkRows();
+    return { rows: qwenworkRows(), error: String(e && e.message || e) };
   }
 }
 
@@ -717,8 +722,8 @@ async function rowsFor(channel, opts = {}) {
     return { rows: opts.visibleOnly ? rows.filter((r) => r.verified !== false) : rows, error: '' };
   }
   if (channel === 'qwenwork') {
-    const rows = await qwenRows();
-    return { rows, error: '' };
+    const r = await qwenRows();
+    return { rows: r.rows, error: r.error };
   }
   if (channel === 'qoder') return { rows: await qoderRows(opts), error: '' };
   if (channel === 'traework') {
