@@ -12,6 +12,14 @@
 每个用例自带 `DUMATE_POOL_STATE` 临时文件隔离；读 livecfg 的模块在测试里必须钉住
 `DUMATE_ADMIN_DATA`，否则本机面板配置会让断言机器相关。
 
+**⚠ 会发请求的测试必须把 `DUMATE_ADMIN_DATA` 指到临时目录（`test/helpers/tmpdir.js` 的
+`tmpDir()`），不许用仓库 `data/`。** 2026-12-16 实测：几个起真 `server.js` / 调 chatlab
+路由的脚本钉在 `data/`，每跑一次回归就往真实 `data/requests.jsonl` 追加假行——累计
+污染 1330 条 `env:DUMATE2API_KEY`（ua/account 全空）+ 388 条 `tok=10+5` 的 chatlab
+固定回包，把日志与 `/sessions` 的 coverage/`switches` 统计一起带偏。已修
+`verify-fallback-stream-pipe` / `verify-dumate-source` / `verify-dumate-discovered-port` /
+`verify-chatlab-channel` 四个，静态防回归在 `test/unit/test-data-isolation.test.js`（3 项）。
+
 ## 跨通道
 
 | 命令 | 锁什么 |

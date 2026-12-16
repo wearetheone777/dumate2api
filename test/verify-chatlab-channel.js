@@ -11,6 +11,13 @@ const path = require('path');
 
 const REPO = path.resolve(__dirname, '..');
 
+// **必须在 require chatlab 之前把 DUMATE_ADMIN_DATA 指到临时目录。**
+// chatlab 路由每次 /chat 都 reqlog.record 一行（path=/admin/chatlab）——不隔离时
+// 每跑一次回归就往真实 data/requests.jsonl 追加测试行，把请求日志和
+// /sessions 的 coverage 一起污染（实测 400 行假的 admin-chatlab 记录）。
+const { tmpDir } = require('./helpers/tmpdir');
+process.env.DUMATE_ADMIN_DATA = tmpDir('chatlab-channel');
+
 let pass = 0;
 let fail = 0;
 function ok(name, fn) {
