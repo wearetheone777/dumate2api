@@ -337,7 +337,7 @@ function catalogExposed() {
     .map((id) => ({ id, meta: cat.models[id], verified: isVerifiedModel(id) }));
 }
 
-/** 清单来源与版本（管理端展示用；'desktop' / 'snapshot' / 'default' / 'none'） */
+/** 清单来源与版本（管理端展示用；'server' / 'desktop' / 'snapshot' / 'default' / 'none'） */
 function catalogStatus() {
   const c = catalogEntry();
   return { source: c.source, asOf: c.asOf, count: Object.keys(c.models).length };

@@ -84,9 +84,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
    清单里 22 个是**云端网关路由名**（`kimi-k31`/`glm-53`…），本地 8980 只认三个。
    云端链路（`DUMATE_SOURCE=web`，默认）直传，桌面链路仍落 fallback——无条件直传会
    推翻 `test/unit/cloud-model-map.test.js` 的回归守卫，让桌面链路把 8980 不认识的名字
-   发过去吃 404。清单三级降级（客户端配置 → `data/dumate-catalog.json` → 包内默认
+   发过去吃 404。清单降级顺序（**网页凭据云端目录** `GET /gateway/apis/v1/models`
+   （source=server，2026-12-16 真机 200：raw 45 → 过滤后 22，`src/dumate-models.js`
+   同步并写快照）→ 桌面客户端配置 → `data/dumate-catalog.json` → 包内默认
    `src/dumate-catalog.default.json`）见 `src/dumate-catalog.js`（包内默认必须随代码入库，
-   不能放 gitignore 的 `data/`）。
+   不能放 gitignore 的 `data/`）。真机差集（2026-12-16）：云端目录里有 `kimi-k31`，
+   **没有** `glm-53`/`glm-53-flash`/`deepseek-v4-pro`/`deepseek-v41-flash`/`minimax-m4`/
+   `BG-*` 这批旧桌面条目——同步后快照从 36 缩到 22。`DEFAULT_CLOUD_UPSTREAM` 仍留着
+   这些名字（历史实测集合），映射判据不受影响，但模型页来源列会如实标「未实测」。
    **三处判据必须一致**：四个协议入口 require 的是 `anthropic.js` 的 `mapModel` 包装
    （必须转发第二个 `opts` 实参）、`server.js` 的 `catalogLink()`（auto 模式下网页池
    可回落也算云端）、`fallback-web` 用的 `toCloudModel`（也要认同一份清单）。任一处漏了，
@@ -340,8 +345,9 @@ Responses / Anthropic / Google）都能用，流式/非流式/工具调用全部
 - **通道归属仍是 `dumate`**（同一份凭证、同一份额度、同一套冷却），不是第五个通道；
 - **不做预算钳制**（`needsBudget: false`）——透传语义是「调用方给什么发什么」；
 - **模型名必须显式**：应用别名在这个端点上回 401 `invalid_model`。`/v1/models`
-  只列实测可用的 `qwen3.5-35b-a3b`（上游没有模型列表接口，`/gateway/v2/models`
-  回 404），其它名字原样透传由上游报错。
+  只列实测可用的 `qwen3.5-35b-a3b`（**千帆原生 v2 端点**没有模型列表接口，
+  `/gateway/v2/models` 回 404；应用链路 apis/v1 的 `/models` 是有的，见上文
+  清单降级顺序——两者不是一个端点，别混），其它名字原样透传由上游报错。
 
 **工具类网关 `/gateway/v2/tools/dumate/*` 用同一份凭证**（2026-10-31 实测）：生图 `image_generate_v3/async`（提交 POST + 查询 GET `?task_id=`）、TTS
 `t2a_v2/sync`、视频 `video_generate/async`、BOS 上传

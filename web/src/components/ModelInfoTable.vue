@@ -28,10 +28,10 @@
           输出上限由网关下发
         </template>
         <template v-else-if="channel === 'qwenwork'">
-          千问的模型表接口会 403，当前为静态表（{{ rows.length }} 个）
+          千问的模型表来自上游下发（刷新强制重拉；接口失败时回落静态表，共 {{ rows.length }} 个）
         </template>
         <template v-else>
-          上游没有模型列表接口；真实后端与上限来自真机实测（{{ rows.length }} 个）
+          模型目录来自网页凭据同步（source=server）或桌面清单；真实后端与上限来自真机实测（{{ rows.length }} 个）
         </template>
       </div>
       <a-space v-if="channel === 'traework' || hasRate" wrap>
@@ -120,13 +120,15 @@
           <div v-if="record.alsoKnownAs?.length" class="text-xs text-slate-400 font-mono">
             也叫 {{ record.alsoKnownAs.join(' / ') }}
           </div>
-          <!-- target === id 时不是「别名」，是直传：桌面清单条目就属于这种，
-               早先只判 !native 会显示成「别名 → 自己」，读起来像配错了 -->
+          <!-- target === id 时不是「别名」，是直传：清单条目就属于这种，
+               早先只判 !native 会显示成「别名 → 自己」，读起来像配错了。
+               来源措辞跟着条目自己的 nameSource 走（云端目录 / 桌面清单）——
+               写死「桌面清单」会把 source=server 的条目也标成桌面来的 -->
           <div v-if="!record.native && record.target !== record.id" class="text-xs text-slate-500">
             别名 → {{ record.target }}
           </div>
           <div v-else-if="!record.native" class="text-xs text-slate-500">
-            直传（桌面清单）
+            直传（{{ record.nameSource === 'server' ? '云端目录' : record.nameSource === 'desktop' ? '桌面清单' : '清单' }}）
           </div>
         </template>
 
@@ -246,7 +248,7 @@
           <div v-if="record.reasoningEfforts?.length" class="text-xs text-slate-400">
             档位 {{ record.reasoningEfforts.join('/') }}
           </div>
-          <!-- verified === false 只出现在桌面清单条目上：名字存在但本仓没实测过 -->
+          <!-- verified === false 出现在清单条目（桌面配置或云端目录）上：名字存在但本仓没实测过 -->
           <a-tag v-if="record.verified === false" color="orange" class="mt-1">未实测</a-tag>
         </template>
 
@@ -351,7 +353,8 @@ const srcText = (s?: ModelFieldSource | null) =>
   s === 'upstream' ? '上游'
     : s === 'measured' ? '实测'
       : s === 'config' ? '配置'
-        : s === 'desktop' ? '清单' : '—'
+        : s === 'desktop' ? '清单'
+          : s === 'server' ? '云端' : '—'
 
 const maxRate = computed(() => {
   const list = rows.value.map((m) => m.rate).filter((r): r is number => r != null)
