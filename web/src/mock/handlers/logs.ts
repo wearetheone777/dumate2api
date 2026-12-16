@@ -1072,7 +1072,7 @@ function listSessions(req: MockRequest): SessionsData {
   const ch = SPECS.some((s) => s.channel === chRaw) ? (chRaw as Channel) : ''
   const since = Date.now() - days * DAY
 
-  const map = new Map<string, SessionGroup & { _accounts: Set<string>; _models: Set<string>; _channels: Set<string>; _msSum: number; _msN: number }>()
+  const map = new Map<string, SessionGroup & { _accounts: Set<string>; _accountEvents: Array<{ ts: number; account: string; seq: number }>; _missingAccountRows: number; _models: Set<string>; _channels: Set<string>; _msSum: number; _msN: number }>()
   let totalRows = 0
   let keyedRows = 0
   for (const r of (reqRows ??= buildReqRows())) {
@@ -1088,7 +1088,8 @@ function listSessions(req: MockRequest): SessionsData {
         session_key: key, turns: 0, failed: 0, tokens: 0, account_count: 0, switches: 0,
         accounts: [], models: [], channels: [], first_ts: r.ts, last_ts: r.ts,
         duration_ms: 0, avg_ms: null,
-        _accounts: new Set(), _models: new Set(), _channels: new Set(), _msSum: 0, _msN: 0,
+        _accounts: new Set(), _accountEvents: [], _missingAccountRows: 0,
+        _models: new Set(), _channels: new Set(), _msSum: 0, _msN: 0,
       }
       map.set(key, s)
     }
@@ -1097,7 +1098,12 @@ function listSessions(req: MockRequest): SessionsData {
     s.tokens += r.total_tokens || 0
     s._msSum += r.ms || 0
     if (r.ms) s._msN++
-    if (r.account) s._accounts.add(r.account)
+    if (r.account) {
+      s._accounts.add(r.account)
+      s._accountEvents.push({ ts: r.ts, account: r.account, seq: s._accountEvents.length })
+    } else {
+      s._missingAccountRows++
+    }
     if (r.model) s._models.add(r.model)
     if (r.channel) s._channels.add(r.channel)
     if (r.ts < s.first_ts) s.first_ts = r.ts
@@ -1105,17 +1111,27 @@ function listSessions(req: MockRequest): SessionsData {
   }
 
   const sessions: SessionGroup[] = Array.from(map.values())
-    .map(({ _accounts, _models, _channels, _msSum, _msN, ...s }) => ({
-      ...s,
-      account_count: _accounts.size,
-      // 与后端同口径：一个账号都没记到 → null（不知道），不是 0（没换）
-      switches: _accounts.size ? Math.max(0, _accounts.size - 1) : null,
-      accounts: Array.from(_accounts).slice(0, 6),
-      models: Array.from(_models).slice(0, 6),
-      channels: Array.from(_channels),
-      duration_ms: s.last_ts - s.first_ts,
-      avg_ms: _msN ? Math.round(_msSum / _msN) : null,
-    }))
+    .map(({ _accounts, _accountEvents, _missingAccountRows, _models, _channels, _msSum, _msN, ...s }) => {
+      // 与后端同口径：时间正序，同毫秒用 seq 反向定序（seq 大 = 更旧）
+      const events = _accountEvents.sort((a, b) => a.ts - b.ts || b.seq - a.seq)
+      let switches: number | null = null
+      if (_missingAccountRows === 0 && events.length > 0) {
+        switches = 0
+        for (let i = 1; i < events.length; i++) {
+          if (events[i].account !== events[i - 1].account) switches++
+        }
+      }
+      return {
+        ...s,
+        account_count: _accounts.size,
+        switches,
+        accounts: Array.from(_accounts).slice(0, 6),
+        models: Array.from(_models).slice(0, 6),
+        channels: Array.from(_channels),
+        duration_ms: s.last_ts - s.first_ts,
+        avg_ms: _msN ? Math.round(_msSum / _msN) : null,
+      }
+    })
     .sort((a, b) => b.last_ts - a.last_ts || b.turns - a.turns)
 
   return {

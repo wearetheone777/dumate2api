@@ -161,8 +161,8 @@ export interface SessionGroup {
   /** 这条会话用到过的不同账号数 */
   account_count: number
   /**
-   * 换号次数 = account_count - 1。1 个账号时确定是 0；
-   * **一个账号都没记到是 null**（历史行不报 account）——显示「—」而不是「未换号」。
+   * 按时间顺序统计相邻轮次实际账号变化；如果有轮次缺少账号归因则为 null，
+   * 因为完整切换次数无法确认。
    */
   switches: number | null
   accounts: string[]

@@ -230,6 +230,7 @@ const routes = [
         if (!s) {
           s = {
             session_key: key, turns: 0, failed: 0, tokens: 0, accounts: new Set(),
+            accountEvents: [], missingAccountRows: 0,
             models: new Set(), channels: new Set(), first_ts: r.ts, last_ts: r.ts,
             ms_sum: 0, ms_samples: 0,
           };
@@ -240,7 +241,14 @@ const routes = [
         s.tokens += r.total_tokens || 0;
         s.ms_sum += r.ms || 0;
         if (r.ms) s.ms_samples++;
-        if (r.account) s.accounts.add(r.account);
+        if (r.account) {
+          s.accounts.add(r.account);
+          // seq 记录迭代序号：read() 返回 newest-first，seq 越小越新。
+          // 同毫秒的行没有别的先后依据，用 seq 做 tie-breaker 让顺序确定。
+          s.accountEvents.push({ ts: r.ts, account: r.account, seq: s.accountEvents.length });
+        } else {
+          s.missingAccountRows++;
+        }
         if (r.model) s.models.add(r.model);
         if (r.channel) s.channels.add(r.channel);
         if (r.ts < s.first_ts) s.first_ts = r.ts;
@@ -248,26 +256,36 @@ const routes = [
       }
 
       const sessions = Array.from(map.values())
-        .map((s) => ({
-          session_key: s.session_key,
-          turns: s.turns,
-          failed: s.failed,
-          tokens: s.tokens,
-          // 换号次数 = 用到的不同账号数 - 1（一轮一号不算换）。
-          // 只有 1 个账号时是 0，不是 null——「没换号」是确定的事实。
-          account_count: s.accounts.size,
-          // 换号次数 = 用到的不同账号数 - 1。但**一个账号都没记到时是 null**：
-          // 历史行与部分通道不报 account，那种情形是「不知道换没换」，
-          // 压成 0 会把「查不到」显示成「确定没换号」（null≠0 同一条纪律）
-          switches: s.accounts.size ? Math.max(0, s.accounts.size - 1) : null,
-          accounts: Array.from(s.accounts).slice(0, 6),
-          models: Array.from(s.models).slice(0, 6),
-          channels: Array.from(s.channels),
-          first_ts: s.first_ts,
-          last_ts: s.last_ts,
-          duration_ms: s.last_ts - s.first_ts,
-          avg_ms: s.ms_samples ? Math.round(s.ms_sum / s.ms_samples) : null,
-        }))
+        .map((s) => {
+          // 日志 read() 按时间倒序返回；切换次数必须按时间正序统计相邻账号变化。
+          // 同毫秒时用 seq 反向定序（seq 大 = 迭代更晚 = 更旧，排前面），避免
+          // 依赖稳定排序的隐式顺序。只要有一轮缺少账号信息，完整切换次数就不可知，
+          // 保留 null 而不报低估值。
+          const accountEvents = s.accountEvents.sort((a, b) => a.ts - b.ts || b.seq - a.seq);
+          let switches = null;
+          if (s.missingAccountRows === 0 && accountEvents.length > 0) {
+            switches = 0;
+            for (let i = 1; i < accountEvents.length; i++) {
+              if (accountEvents[i].account !== accountEvents[i - 1].account) switches++;
+            }
+          }
+          return {
+            session_key: s.session_key,
+            turns: s.turns,
+            failed: s.failed,
+            tokens: s.tokens,
+            account_count: s.accounts.size,
+            // 按相邻轮次实际账号变化计数；有轮次缺账号时无法确认完整次数。
+            switches,
+            accounts: Array.from(s.accounts).slice(0, 6),
+            models: Array.from(s.models).slice(0, 6),
+            channels: Array.from(s.channels),
+            first_ts: s.first_ts,
+            last_ts: s.last_ts,
+            duration_ms: s.last_ts - s.first_ts,
+            avg_ms: s.ms_samples ? Math.round(s.ms_sum / s.ms_samples) : null,
+          };
+        })
         // 活跃优先：最近有轮次的会话排前面（排障看的是「刚才那条」）
         .sort((a, b) => b.last_ts - a.last_ts || b.turns - a.turns);
 

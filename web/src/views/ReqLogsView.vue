@@ -29,7 +29,7 @@
           :options="statusOptions"
         />
         <LabSelect
-          v-else
+          v-else-if="tab === 'points'"
           label="账号筛选"
           v-model:value="filterAccount"
           size="small"
@@ -40,7 +40,7 @@
         <a-button
           size="small"
           class="ghost-btn"
-          :loading="tab === 'gateway' ? loading : pointsLoading"
+          :loading="tab === 'gateway' ? loading : tab === 'sessions' ? sessionsLoading : pointsLoading"
           @click="refresh"
         >
           刷新
@@ -1052,12 +1052,13 @@ function onPointsTableChange(p: { current: number }) {
   loadPoints()
 }
 
-// 天数或账号筛选变了要重新拉；页码回到第一页，否则会停在越界的空页上
-// 天数/账号/状态任一变化都要重拉（2026-11-30 修：原来 days 只在 points
+// 天数/状态筛选变了要重新拉；页码回到第一页，否则会停在越界的空页上。
+// 账号筛选只用于积分明细页；会话分组没有账号筛选控件。
+// 天数/状态变化都要重拉（2026-11-30 修：原来 days 只在 points
 // tab 生效、filterStatus 完全没接 watch——网关日志 tab 改「近 24 小时」
 // 或「仅失败」都停留在上一次查询的旧行，实测 29.5h 前的行顶在「近 24
-// 小时」筛选下不动）。days 三个 tab 共用一份 ref，各自回第一页重拉
-watch([days, filterAccount, filterStatus], () => {
+// 小时」筛选下不动）。days 三个 tab 共用一份 ref，各自重拉
+watch([days, filterStatus], () => {
   if (tab.value === 'points') {
     pointsPage.value = 1
     loadPoints()
@@ -1067,6 +1068,12 @@ watch([days, filterAccount, filterStatus], () => {
   } else {
     page.value = 1
     load()
+  }
+})
+watch(filterAccount, () => {
+  if (tab.value === 'points') {
+    pointsPage.value = 1
+    loadPoints()
   }
 })
 
