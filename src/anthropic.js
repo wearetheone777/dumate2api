@@ -3,9 +3,9 @@
 // ============================================================================
 // 两种工具模式，按入口选
 //
-//   native（主网关 9080/9082 的四条通道全用，2026-10-31 起）：把 Anthropic 的
-//     tools / tool_use / tool_result 真正转成 OpenAI 形状发上去。**必须开**，
-//     依据是实测对照：
+//   native（主网关 9080 的四条通道 2026-10-31 起；9084 多账号网关请求侧
+//     2026-12-17 补齐）：把 Anthropic 的 tools / tool_use / tool_result
+//     真正转成 OpenAI 形状发上去。**必须开**，依据是实测对照：
 //
 //       同一模型（TRAE Doubao-Seed-Evolving）、同一 prompt、同一套 tools：
 //         直连上游（只过 buildBody）→ 结构化 tool_calls
@@ -19,10 +19,10 @@
 //     calling」。2026-10-31 实测推翻：`glm-5` + tools 在应用链路上非流式与
 //     流式都返回标准 tool_calls，所以这个例外取消了。
 //
-//   text（默认值，只剩 9084 多账号网关用）：降级为纯文本
-//     （`[Tool Use: 名字]` / `[Tool Result]`）。9084 的流式翻译器
-//     （web-gateway.js 的 translateStreamToAnthropic）还没有 tool_use 块，
-//     开 native 会让工具调用在流式路径上被丢掉——那里补完之前别改。
+//   text（`nativeTools` 缺省值，现网入口都已显式传 true，仅留作兼容/测试）：
+//     降级为纯文本（`[Tool Use: 名字]` / `[Tool Result]`）。9084 的请求侧
+//     曾漏传 `nativeTools: true`（只在 2026-11-04 补了响应侧翻译器的
+//     tool_use 块），2026-12-17 修正——现在 web-gateway.js 也走 native。
 //
 //   Codex 走 /v1/responses，那条路径的 responses.js 一直有 convertTools，
 //   所以「Codex 用 TRAE 能用工具」掩盖了本文件的问题：两条路径不是同一套代码。
@@ -145,7 +145,8 @@ function toolResultImages(block) {
 
 // Convert Anthropic Messages request to OpenAI Chat Completions request
 //
-// opts.nativeTools=true 时转发结构化工具；默认 false = 文本降级（只有 9084 还在用）。
+// opts.nativeTools=true 时转发结构化工具；缺省 false = 文本降级（现网 9080/9084
+// 都显式传 true，缺省值仅供兼容/测试）。
 function anthropicToOpenAI(anthropicReq, opts = {}) {
   const native = opts.nativeTools === true;
   const messages = [];

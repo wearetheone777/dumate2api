@@ -1,11 +1,14 @@
-// src/web-gateway.js - 网页凭证模型网关（独立进程）
+// src/web-gateway.js - 网页凭证模型网关（独立进程，遗留按需入口）
 //
 // 与 src/server.js 的区别：
-//   9080/9082  本地后端链路：依赖 dumate-main-server.exe，同一时刻只有一份登录态
-//   9084       网页凭证链路：直连云端网关，多账号轮换，不依赖桌面客户端
+//   9080       主网关：五条通道 + 三协议 + Responses；搭子默认也走网页凭证池
+//   9084       遗留的网页凭证独立入口：只打云端搭子网关，多账号轮换，
+//              不依赖桌面客户端；主网关已承接同链路，按需启动即可
 //
-// 对外协议与 9080 保持一致（OpenAI / Anthropic / Google / Responses），
-// 客户端换 base_url 即可切换，不用改配置格式。
+// 对外协议为 OpenAI / Anthropic / Google（不含 Responses），
+// 与 9080 的同名端点保持一致，客户端换 base_url 即可切换。
+// Anthropic 入口自 2026-12-17 起请求侧也显式 nativeTools: true（此前只补了
+// 响应侧翻译器，tools 仍被 anthropicToOpenAI 的缺省值降级成文本）。
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
@@ -228,9 +231,12 @@ async function handleAnthropicMessages(req, res) {
   const info = reqlog.describeRequest(anthropicReq);
   req._logPath = '/v1/messages';
 
-  const openaiReq = anthropicToOpenAI(anthropicReq);
+  // nativeTools: true 必填——缺省 false 会把 tools 丢掉、tool_use/tool_result
+  // 降级成 [Tool Use: …] 文本（2026-11-04 只补了响应侧翻译器，请求侧漏了这个参数，
+  // 2026-12-17 修正；守卫在 test/unit/web-gateway-anthropic-tools.test.js）。
+  const openaiReq = anthropicToOpenAI(anthropicReq, { nativeTools: true });
   // 9084 只有搭子一条通道，没有前缀分流，所以映射在这里补——翻译层已经
-  // 不再自己 mapModel（那会让 `traework/xxx` 这类带前缀的名字在 9080/9082
+  // 不再自己 mapModel（那会让 `traework/xxx` 这类带前缀的名字在 9080
   // 上被提前兜底、前缀丢失）。同文件 OpenAI 路径的映射同一口径。
   // 2026-11-06 改 toCloudModel：9084 打的是云端网关，本地名 glm-5 会 404。
   openaiReq.model = modelmap.toCloudModel(openaiReq.model);
@@ -564,4 +570,4 @@ function start() {
 
 if (require.main === module) start();
 
-module.exports = { server, start, translateStreamToAnthropic };
+module.exports = { server, start, translateStreamToAnthropic, handleAnthropicMessages };

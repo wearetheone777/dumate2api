@@ -61,7 +61,7 @@ npm run admin        # 管理端 :9081（另开终端）
 |---|---|
 | `start.bat` | 启动网关 + 后端 |
 | `start-dev.bat` | 启动网关 :9080 + 管理端 :9081（单窗口，日常用） |
-| `start-web-gateway.bat` | 启动网页凭证独立网关 :9084 |
+| `start-web-gateway.bat` | 启动遗留网页凭证独立网关 :9084（主网关 9080 已默认走网页凭证链路，按需启动） |
 | `stop.bat` | 停止网关进程树（不动 DuMate GUI 与 cc-switch） |
 | `restart.bat` | 重启 |
 
@@ -80,7 +80,7 @@ npm run admin        # 管理端 :9081（另开终端）
 |---|---|---|
 | 9080 | 网关 | 对外服务（OpenAI / Anthropic / Google） |
 | 9081 | 管理端 | `npm run admin` / `start-dev.bat` |
-| 9084 | 网页凭证网关 | 多账号轮换跑模型（按需启动） |
+| 9084 | 网页凭证网关（遗留） | 多账号轮换跑模型（按需启动；主网关 9080 已默认可跑同链路） |
 | 8980 | DuMate 后端 | 网关自动拉起，无需手动管理 |
 
 > 2026-11 起端口统一：不再有「稳定 9080 / 开发 9082」双轨，`stable/` 快照已删除。要并行跑第二个实例时才用 `DUMATE2API_PORT` / `DUMATE_ADMIN_PORT` 显式错开。

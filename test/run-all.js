@@ -1,7 +1,9 @@
-// test/run-all.js - 全量回归聚合器（一条命令跑 unit + 全部离线 verify）
+// test/run-all.js - 全量回归聚合器（一条命令跑 unit + 顶层 test + 全部离线 verify）
 //
-// 背景：test/unit/ 40+ 个单测文件、test/verify-* 30+ 个散装脚本，各自手动跑
-// 容易漏。本文件把两者串起来，汇总退出码——全绿才算过。
+// 背景：test/unit/ 200+ 个单测文件、顶层 test/*.test.js 17 个、test/verify-* 58 个
+// 散装脚本，各自手动跑容易漏。本文件把三者串起来，汇总退出码——全绿才算过。
+// 顶层 test/*.test.js 曾经只在 `npm test` 里跑、release/PR 的 run-all 漏掉它们；
+// 2026-12-17 起一并纳入（CI 与本地是同一条命令）。
 //
 // 用法：
 //   node test/run-all.js              # 全部离线用例（默认）
@@ -71,6 +73,13 @@ const unitFiles = fs.readdirSync(path.join(ROOT, 'test', 'unit'))
   .sort()
   .map((f) => path.join('test', 'unit', f));
 runStep(`${unitFiles.length} 个单测文件`, process.execPath, ['--test', ...unitFiles], PER_UNIT_TIMEOUT_MS);
+
+console.log('=== 顶层单测（node --test test/*.test.js）===');
+const topFiles = fs.readdirSync(path.join(ROOT, 'test'))
+  .filter((f) => f.endsWith('.test.js'))
+  .sort()
+  .map((f) => path.join('test', f));
+runStep(`${topFiles.length} 个顶层单测文件`, process.execPath, ['--test', ...topFiles], PER_UNIT_TIMEOUT_MS);
 
 console.log('=== verify（离线脚本，逐个跑）===');
 const verifyFiles = fs.readdirSync(path.join(ROOT, 'test'))
