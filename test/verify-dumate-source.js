@@ -87,7 +87,12 @@ require.cache[fallbackPath].exports = {
 process.env.DUMATE2API_PORT = String(PORT);
 process.env.DUMATE2API_HOST = '127.0.0.1';
 process.env.DUMATE_AUTOSTART = 'off';
-process.env.DUMATE_ADMIN_DATA = path.join(ROOT, 'data');
+// **隔离数据目录**：本测试真发几条请求，server.js 会把它们写进请求日志。
+// 指到仓库 data/ 等于每跑一次回归就往真实 data/requests.jsonl 追加假行
+// （实测积了上千条 env-key 行，把日志与 /sessions 的统计一起污染）。
+const { tmpDir } = require('./helpers/tmpdir');
+const TMP_DATA = tmpDir('dumate-source');
+process.env.DUMATE_ADMIN_DATA = TMP_DATA;
 // 2026-11-01 起模型端点强制鉴权——测试用 env 密钥，post() 里带上
 //（/ping、/health 豁免，get() 不需要；子进程只看启动日志，也不需要）
 process.env.DUMATE2API_KEY = 'test-key-source';
@@ -242,7 +247,8 @@ function deadPort() {
       discoverPort: async () => { console.log('__PROBED__'); return null; },
     });
     process.env.DUMATE2API_PORT = '${port}';
-    process.env.DUMATE_ADMIN_DATA = path.join(ROOT, 'data');
+    // 子进程同样隔离数据目录（由父进程传入的 TMP_DATA）
+    process.env.DUMATE_ADMIN_DATA = ${JSON.stringify(TMP_DATA)};
     require(path.join(ROOT, 'src/server.js'));
     setTimeout(() => process.exit(0), 4000);
   `;

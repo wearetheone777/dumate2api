@@ -961,6 +961,29 @@ function sendJSON(res, statusCode, data, extraHeaders) {
   res.end(body);
 }
 
+/**
+ * 搭子路径的会话键（2026-12-16）。
+ *
+ * 为什么单独写而不是复用 provider 的回调：`onSessionKey` 随 `providerOpts` 只进
+ * `dispatchDirect`，而搭子走 `forwardWithFallback` 直接转发、从不进 provider，
+ * 于是四条通道里只有三条落得到键。实测后果是请求日志 76% 的行 session_key 为空，
+ * 「按会话分组看这条会话为什么换号」这个界面在搭子（主力通道）上等于没数据。
+ *
+ * 键的推导刻意走 `sessionKeyOf` 同一个函数、同一份已翻译的 OpenAI 形状 payload——
+ * 口径必须与粘性选号一致，否则日志里的「同一个会话」与选号眼里的不是同一个。
+ * 这里**只算不上 sticky**：搭子的选号在 web-pool，粘性绑定不归本函数管，
+ * 写进来只会造出一个没人读的绑定表条目。
+ *
+ * 埋点失败绝不影响转发：整段吞异常，算不出就留空。
+ */
+function noteSessionKey(req, payload) {
+  if (req._sessionKey) return; // 显式键由调用方全权管理，不覆盖
+  try {
+    const key = require('./channel-pool').sessionKeyOf(payload);
+    if (key) req._sessionKey = String(key).slice(0, 40);
+  } catch (e) { /* 埋点失败不影响请求 */ }
+}
+
 // 埋点辅助：把一次请求的结局写进 requests.jsonl。
 // 用 res 上的标记保证同一次请求只记一行——流式路径会同时挂 end/error/aborted
 // 三个收尾点，不挡一下就会记出重复条目。
@@ -1015,7 +1038,9 @@ function logRequest(req, res, startedAt, info, status, usage, extra) {
     // 路由组（P1-7）：命中的组与成员序号。空 = 这条请求没走组。
     route_group: req._routeGroup || '',
     // 会话粘性键（P2-11）：同一条会话的所有请求共享这个值，换号时前后行能对上。
-    // 空 = 这条请求不粘（无首条 user / 非直连通道 / 显式未给）。
+    // 空 = 这条请求不粘（取不到首条 user / 显式键未给）。**四条通道都会落键**：
+    // 直连通道由 provider 的 onSessionKey 回传，搭子由 noteSessionKey 在转发点算
+    // （2026-12-16 前搭子路径恒空，占日志七成的行没有键，按会话分组等于没数据）。
     session_key: req._sessionKey || '',
     model: info.model || '',
     // 映射后的模型：客户端发来的名字经 modelmap 转换后实际打给上游的值。
@@ -2111,6 +2136,7 @@ async function handleOpenAIChat(req, res) {
   // buildBody 不认识这个字段。
   if (reqBody.stream) reqBody.stream_options = { include_usage: true };
 
+  noteSessionKey(req, reqBody);
   const outBody = JSON.stringify(reqBody);
 
   const upstreamReq = forwardWithFallback(target, '/chat/completions', 'POST', {}, outBody, req, (upstreamRes) => {
@@ -2337,6 +2363,7 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
   }
   // 同 handleOpenAIChat：云端只在被显式要求时回流 usage 帧。
   if (isStream) openaiReq.stream_options = { include_usage: true };
+  noteSessionKey(req, openaiReq);
   const outBody = JSON.stringify(openaiReq);
   forwardWithFallback(target, '/chat/completions', 'POST', {}, outBody, req, (upstreamRes) => {
     if (upstreamRes.fakeResponse) {
@@ -2475,6 +2502,7 @@ async function handleOpenAIResponses(req, res) {
   }
   // 同 handleOpenAIChat：云端只在被显式要求时回流 usage 帧。
   if (isStream) openaiReq.stream_options = { include_usage: true };
+  noteSessionKey(req, openaiReq);
   const outBody = JSON.stringify(openaiReq);
   forwardWithFallback(target, '/chat/completions', 'POST', {}, outBody, req, (upstreamRes) => {
     if (upstreamRes.fakeResponse) {
@@ -2602,6 +2630,7 @@ async function handleAnthropicMessages(req, res) {
   // Ask the upstream for a usage-bearing final chunk so we can report real
   // token counts instead of zeroes. Harmless if the upstream ignores it.
   if (anthropicReq.stream) openaiReq.stream_options = { include_usage: true };
+  noteSessionKey(req, openaiReq);
   const outBody = JSON.stringify(openaiReq);
 
   forwardWithFallback(target, '/chat/completions', 'POST', {}, outBody, req, (upstreamRes) => {

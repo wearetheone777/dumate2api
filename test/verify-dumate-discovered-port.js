@@ -35,14 +35,21 @@ function freePort() {
   return listen(srv).then((port) => close(srv).then(() => port));
 }
 
+// 用进程内 tmpDir（test/helpers/tmpdir）建临时数据目录：子进程各自用独立目录，
+// 进程退出自动清理。用仓库 data/ 会让每跑一次回归就往真实请求日志追加假行
+// （实测积了上千条）。
+const { tmpDir } = require('./helpers/tmpdir');
+
 // 用子进程跑真 server.js，注入受控的 discoverPort 结果。
 // extra 在 require('src/server.js') 之前执行。
 function spawnGateway({ port, discovered, extra = '' }) {
+  const dataDir = tmpDir('discovered-port');
   const src = `
     process.env.DUMATE2API_PORT = ${JSON.stringify(String(port))};
     process.env.DUMATE2API_HOST = '127.0.0.1';
     process.env.DUMATE_AUTOSTART = 'off';
-    process.env.DUMATE_ADMIN_DATA = ${JSON.stringify(path.join(ROOT, 'data'))};
+    // **隔离数据目录**（由父进程创建，退出时清理）
+    process.env.DUMATE_ADMIN_DATA = ${JSON.stringify(dataDir)};
     process.env.DUMATE2API_KEY = '{{SECRET_gateway_key}}';
     process.env.DUMATE_DUMATE_SOURCE = 'auto';
     ${extra}

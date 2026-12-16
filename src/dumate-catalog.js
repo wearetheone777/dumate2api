@@ -1,4 +1,4 @@
-// src/dumate-catalog.js - 搭子模型清单（桌面端真相源 + 快照 + 内置默认）
+// src/dumate-catalog.js - 搭子模型清单（网页云端目录 + 桌面配置 + 快照 + 内置默认）
 //
 // 2026-11-15 融合 P0-1。动机：本仓的模型面是**手工登记**的（modelmap.js 的
 // MODEL_NAMES + DEFAULT_EXPOSED 三条），而搭子客户端自己有一份**带完整元数据**
@@ -6,9 +6,12 @@
 // 社区三个 magpie 插件（2026-11-13）都改成读这份清单，本仓此前只有 3 条对外
 // 暴露、缺 10 个可对话模型（豆包 / 文心 / Qwen3.5 系 / Qwen3.8-max / kimi-k3）。
 //
-// 真相源（实测路径，社区三仓一致）：
-//   %APPDATA%\qianfan-desktop-app\qianfan_desk_xdg\<激活账号>\config\opencode\opencode.json
-//     → provider.QianfanPersonalQuota.models
+// 目录来源（按优先级）：
+//   0. 网页凭据：GET https://dumate-svc.baidu.com/gateway/apis/v1/models（source=server）
+//   1. 桌面客户端配置：%APPDATA%\qianfan-desktop-app\qianfan_desk_xdg\<激活账号>\
+//      config\opencode\opencode.json → provider.QianfanPersonalQuota.models
+//   2. 本地快照：data/dumate-catalog.json
+//   3. 包内默认：src/dumate-catalog.default.json
 //
 // 三条设计纪律（改之前先读）：
 //
@@ -17,11 +20,11 @@
 //    把 apiKey 抄进模型清单等于把凭证散落到 data/ 与前端。过滤器在
 //    importModels 里，快照读回时**再走一遍同一过滤器**（防篡改注入）。
 //
-// 2. **快照独立、原子写、失败降级不撒谎**。三级降级：真相源 → 本地快照
-//    （data/dumate-catalog.json）→ 包内默认（**src/dumate-catalog.default.json**，
-//    asOf 2026-12-07）。包内默认必须与代码一起入库：`data/` 整个目录被
-//    gitignore，放在那里等于干净检出上根本不存在这个兜底
-//    （review #4）。降级时 `source` 字段如实标注，界面照实显示。
+// 2. **快照独立、原子写、失败降级不撒谎**。降级顺序：网页云端目录 →
+//    桌面配置 → 本地快照（data/dumate-catalog.json）→ 包内默认
+//    （**src/dumate-catalog.default.json**，asOf 2026-12-07）。包内默认必须
+//    与代码一起入库：`data/` 整个目录被 gitignore，放在那里等于干净检出上
+//    根本不存在这个兜底（review #4）。降级时 `source` 字段如实标注，界面照实显示。
 //
 // 3. **清单存在 ≠ 有调用权限**。这里给出的是「候选集」，不是「可用集」。
 //    有没有权限只能靠实测（test/probe-*.js），别把 catalog 直接当白名单用于
@@ -86,8 +89,24 @@ function filePath() {
 function sourcePath(env = process.env) {
   const override = String(env.DUMATE_OPENCODE_CONFIG || '').trim();
   if (override) return override;
-  const dir = String(env.DUMATE_USER_DATA_DIR || '').trim()
-    || path.join(env.APPDATA || '', 'qianfan-desktop-app');
+  let dir = String(env.DUMATE_USER_DATA_DIR || '').trim();
+  if (!dir) {
+    const appdata = String(env.APPDATA || '').trim();
+    if (appdata) dir = path.join(appdata, 'qianfan-desktop-app');
+  }
+  // WSL 里 APPDATA / DUMATE_USER_DATA_DIR 通常都没有，但 Windows 宿主目录
+  // 是可达的（/mnt/c/Users/<用户>/AppData/Roaming）。只在**唯一候选**时自动
+  // 采用；多个 Windows 用户都装了客户端时不猜，交给显式环境变量。
+  if (!dir && process.platform === 'linux' && fs.existsSync('/mnt/c/Users')) {
+    try {
+      const hits = fs.readdirSync('/mnt/c/Users')
+        .map((u) => path.join('/mnt/c/Users', u, 'AppData', 'Roaming', 'qianfan-desktop-app'))
+        .filter((p) => {
+          try { return fs.statSync(path.join(p, 'auth.json')).isFile(); } catch (e) { return false; }
+        });
+      if (hits.length === 1) dir = hits[0];
+    } catch (e) { /* /mnt/c 不可读：保持未设置 */ }
+  }
   if (!dir) return '';
   // 按当前激活账号找：auth.json 的 activeProfileId 指向 accountProfiles 里的一条，
   // 那条的 bceAccountId 就是 qianfan_desk_xdg 下的目录名。读不到就在唯一账号目录
@@ -183,7 +202,8 @@ let cache = { at: 0, mtime: 0, srcMtime: 0, data: null };
 
 /**
  * 读清单。返回 `{ models, source, asOf, excluded }`：
- *   source = 'desktop'（来自客户端配置）/ 'snapshot'（本地快照）/ 'default'（包内默认）
+ *   source = 'server'（网页凭据同步的云端目录）/ 'desktop'（来自客户端配置）
+ *          / 'snapshot'（本地快照）/ 'default'（包内默认）
  * 任何一步失败都不会抛——降级到下一级，全失败时返回空表（调用方自行兜底）。
  */
 function load(env = process.env) {
@@ -195,9 +215,24 @@ function load(env = process.env) {
   const stamp = `${srcMtime}|${snapMtime}`;
   if (cache.data && cache.mtime === stamp) return cache.data;
 
+  let snap = null;
+  try { snap = readJson(filePath()); } catch (e) { /* 没有快照或坏了 */ }
+
   let result = null;
-  // ① 客户端配置（真相源）
-  if (src) {
+  // ⓪ 网页凭据同步过的云端目录：比客户端配置文件更新时优先。
+  //   （网页链路没有桌面客户端也能用；有客户端时，客户端下次重写配置后
+  //    mtime 更新，自然切回 desktop。）
+  const serverAt = Number(snap && snap.source === 'server' && snap.fetchedAt) || 0;
+  if (serverAt > 0 && (!srcMtime || serverAt > srcMtime)) {
+    try {
+      result = {
+        models: fromSnapshot(snap), excluded: snap.excluded || 0, schema: 1,
+        source: 'server', asOf: snap.asOf || '',
+      };
+    } catch (e) { /* 快照坏了，继续走下面的降级 */ }
+  }
+  // ① 客户端配置（桌面链路真相源）
+  if (!result && src) {
     try {
       const imported = importModels(readJson(src));
       result = { ...imported, source: 'desktop', asOf: '' };
@@ -206,10 +241,12 @@ function load(env = process.env) {
     } catch (e) { /* 落下一级 */ }
   }
   // ② 本地快照
-  if (!result) {
+  if (!result && snap) {
     try {
-      const snap = readJson(filePath());
-      result = { models: fromSnapshot(snap), excluded: snap.excluded || 0, schema: 1, source: 'snapshot', asOf: snap.asOf || '' };
+      result = {
+        models: fromSnapshot(snap), excluded: snap.excluded || 0, schema: 1,
+        source: snap.source === 'server' ? 'server' : 'snapshot', asOf: snap.asOf || '',
+      };
     } catch (e) { /* 落下一级 */ }
   }
   // ③ 包内默认
@@ -226,15 +263,42 @@ function load(env = process.env) {
 
 /** 内容有变化才落快照（桌面配置每次启动都可能重写，mtime 变化不代表内容变化） */
 function saveIfChanged(imported) {
-  try {
-    const cur = readJson(filePath());
+  let cur = null;
+  try { cur = readJson(filePath()); } catch (e) { /* 没有快照或坏了 → 写一份新的 */ }
+  if (cur) {
+    // 桌面链路读出的清单**不要覆盖**网页凭据同步来的 server 快照：
+    // server 快照是「客户端卸载 / 配置不可读」时的回落层（云端目录通常更全），
+    // 而桌面数据每次 load 都会现读 opencode.json，无需落盘服务自己。
+    // 此前无条件覆盖会让「云端独有模型 + source=server 溯源」在客户端重写
+    // 配置后静默丢失（客户端每次启动都会重写 opencode.json，mtime 必然变新）。
+    if (cur.source === 'server') return;
     if (JSON.stringify(cur.models) === JSON.stringify(imported.models)) return;
-  } catch (e) { /* 没有快照或坏了 → 写一份新的 */ }
+  }
   try {
     const now = new Date();
     const asOf = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     writeSnapshot({ schema: 1, models: imported.models, excluded: imported.excluded, asOf });
   } catch (e) { /* 只读目录不该让服务起不来 */ }
+}
+
+/**
+ * 写入一份带来源的清单快照。网页凭据同步用 source='server'，
+ * fetchedAt 是拉取时刻（ms），用于和桌面配置文件的 mtime 比新旧。
+ */
+function saveCatalog(imported, meta = {}) {
+  const now = new Date();
+  const asOf = meta.asOf || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const payload = {
+    schema: 1,
+    models: imported.models,
+    excluded: imported.excluded || 0,
+    asOf,
+    source: meta.source || 'server',
+    fetchedAt: Number(meta.fetchedAt) || Date.now(),
+  };
+  writeSnapshot(payload);
+  resetCache();
+  return { asOf, count: Object.keys(imported.models || {}).length, source: payload.source, fetchedAt: payload.fetchedAt };
 }
 
 /** 对话模型 id 列表（稳定顺序：按 id 字典序，界面与 /v1/models 不抖） */
@@ -254,7 +318,7 @@ function resetCache() {
 }
 
 module.exports = {
-  load, ids, get, resetCache,
+  load, ids, get, resetCache, saveCatalog,
   importModels, sourcePath, filePath,
   SNAPSHOT, DEFAULT_FILE, EXCLUDE_KEY_RE,
 };

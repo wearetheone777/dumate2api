@@ -65,7 +65,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | **TRAE 调研（2026-11-16）的落地总览 + 发布评估** | `docs/LANDING-2026-11-16.md`（调研：`docs/GITHUB-TRAE-RESEARCH-2026-11-16.md`）。**问「这一轮做了什么/能不能发版」先看它** |
 | 完整使用说明（面向使用者，非开发向） | `docs/USER_MANUAL.md` |
 | **2026-11 各落地批次全文**（实测依据、验证命令、踩坑细节；2026-11-23 从 CLAUDE.md 逐字归档） | `docs/LANDING-ARCHIVE-2026-11.md`。**查某项行为「为什么是这样」先看它** |
-| **离线验证脚本索引**（改完哪块该单点跑哪个脚本、它锁哪条不变量、两个共同坑） | `docs/TEST-INDEX.md`。57 个 `test/verify-*.js` 由 `npm run verify` 自动发现，**不用照它手抄整套回归** |
+| **离线验证脚本索引**（改完哪块该单点跑哪个脚本、它锁哪条不变量、两个共同坑） | `docs/TEST-INDEX.md`。全部 `test/verify-*.js` 由 `npm run verify` 自动发现，**不用照它手抄整套回归** |
 | 新上游接入模板（通道七件套骨架 + 五步清单） | `templates/channel-skel/README.md`（底本 `src/qoder/`） |
 
 ### 改动前必读的五条
@@ -84,9 +84,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
    清单里 22 个是**云端网关路由名**（`kimi-k31`/`glm-53`…），本地 8980 只认三个。
    云端链路（`DUMATE_SOURCE=web`，默认）直传，桌面链路仍落 fallback——无条件直传会
    推翻 `test/unit/cloud-model-map.test.js` 的回归守卫，让桌面链路把 8980 不认识的名字
-   发过去吃 404。清单三级降级（客户端配置 → `data/dumate-catalog.json` → 包内默认
+   发过去吃 404。清单降级顺序（**网页凭据云端目录** `GET /gateway/apis/v1/models`
+   （source=server，2026-12-16 真机 200：raw 45 → 过滤后 22，`src/dumate-models.js`
+   同步并写快照）→ 桌面客户端配置 → `data/dumate-catalog.json` → 包内默认
    `src/dumate-catalog.default.json`）见 `src/dumate-catalog.js`（包内默认必须随代码入库，
-   不能放 gitignore 的 `data/`）。
+   不能放 gitignore 的 `data/`）。真机差集（2026-12-16）：云端目录里有 `kimi-k31`，
+   **没有** `glm-53`/`glm-53-flash`/`deepseek-v4-pro`/`deepseek-v41-flash`/`minimax-m4`/
+   `BG-*` 这批旧桌面条目——同步后快照从 36 缩到 22。`DEFAULT_CLOUD_UPSTREAM` 仍留着
+   这些名字（历史实测集合），映射判据不受影响，但模型页来源列会如实标「未实测」。
    **三处判据必须一致**：四个协议入口 require 的是 `anthropic.js` 的 `mapModel` 包装
    （必须转发第二个 `opts` 实参）、`server.js` 的 `catalogLink()`（auto 模式下网页池
    可回落也算云端）、`fallback-web` 用的 `toCloudModel`（也要认同一份清单）。任一处漏了，
@@ -188,7 +193,7 @@ DUMATE2API_PORT=9080 node src/server.js
 **专项离线验证脚本的索引在 `docs/TEST-INDEX.md`**——改完某块代码该单点跑哪个脚本、
 它锁的是哪条不变量、以及两个共同坑（repair 系列**用例之间要 `pool.revive()`**，
 `verify-qoder-error-surface.js` **必须自带临时池文件**否则后续用例选不到账号）。
-**不需要照它手动执行**：57 个 `test/verify-*.js` 由 `npm run verify` 自动发现并跑，
+**不需要照它手动执行**：全部 `test/verify-*.js` 由 `npm run verify` 自动发现并跑，
 `test/unit/*.test.js` 与顶层 `test/*.test.js` 由 `npm test` 跑。每项行为的实测依据与
 口径推导在对应通道文档（Qoder 2026-11-08 融合批、P2-19/P2-20、P2-24 协议杂项批、
 P1-10 订阅周期、P2-17 用量分析、P2-21 安全加固——全在 `docs/CHANNEL-QODER.md` 同名节）。
@@ -340,8 +345,9 @@ Responses / Anthropic / Google）都能用，流式/非流式/工具调用全部
 - **通道归属仍是 `dumate`**（同一份凭证、同一份额度、同一套冷却），不是第五个通道；
 - **不做预算钳制**（`needsBudget: false`）——透传语义是「调用方给什么发什么」；
 - **模型名必须显式**：应用别名在这个端点上回 401 `invalid_model`。`/v1/models`
-  只列实测可用的 `qwen3.5-35b-a3b`（上游没有模型列表接口，`/gateway/v2/models`
-  回 404），其它名字原样透传由上游报错。
+  只列实测可用的 `qwen3.5-35b-a3b`（**千帆原生 v2 端点**没有模型列表接口，
+  `/gateway/v2/models` 回 404；应用链路 apis/v1 的 `/models` 是有的，见上文
+  清单降级顺序——两者不是一个端点，别混），其它名字原样透传由上游报错。
 
 **工具类网关 `/gateway/v2/tools/dumate/*` 用同一份凭证**（2026-10-31 实测）：生图 `image_generate_v3/async`（提交 POST + 查询 GET `?task_id=`）、TTS
 `t2a_v2/sync`、视频 `video_generate/async`、BOS 上传

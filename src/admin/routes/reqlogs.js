@@ -127,6 +127,10 @@ const routes = [
       // 账号名回查账号库纠偏（账号库是权威来源），否则国际视图挂着国内号流量
       const regionRaw = q('region') ? decodeURIComponent(q('region')).toLowerCase() : '';
       const region = regionRaw === 'cn' || regionRaw === 'intl' ? regionRaw : '';
+      // 会话筛选（2026-12-16）：按粘性键精确取一条会话的全部轮次。
+      // 键是 sha1 前缀（`m:<hex>`）或调用方显式键（`k:...`），不含正则元字符，
+      // 但仍走全等比较而不是拼正则——用户贴进来的东西不当模式用。
+      const sessionRaw = q('session') ? decodeURIComponent(q('session')).trim().slice(0, 64) : '';
       let regionByName = null;
       if (region && (ch === 'traework' || ch === 'qoder' || ch === 'workbuddy')) {
         try {
@@ -152,6 +156,7 @@ const routes = [
       const filter = (r) => {
         if (r.ts < since) return false;
         if (!belongs(r, ch)) return false;
+        if (sessionRaw && String(r.session_key || '') !== sessionRaw) return false;
         if (region && (ch === 'traework' || ch === 'qoder' || ch === 'workbuddy')) {
           const fromAccount = regionByName && r.account ? regionByName.get(r.account) : undefined;
           const reg = fromAccount || (r.region === 'intl' ? 'intl' : 'cn');
@@ -181,11 +186,125 @@ const routes = [
         offset,
         channel: ch,
         region: region || undefined,
+        // 回显会话筛选：界面据此显示「只看会话 xxx · 取消」的可取消标记
+        session: sessionRaw || undefined,
         // 提示数据源滚动：日志超 32MB 会轮转，太老的记录可能已被移到 .1
         rotated_file: `${reqlog.LOG_DIR}\\requests.jsonl.1`,
         retention: reqlog.retentionOf(),
         note: `记录由网关逐条落盘，主文件最多 ${Math.round(32 * 1024 * 1024 / 1024 / 1024)}MB；`
           + '归档 .1 可配置天数/行数上限，老记录可能已被清理。',
+      });
+    },
+  },
+  {
+    // 会话分组（2026-12-16）：把同一 session_key 的轮次收成一行，回答
+    // 「这条会话跑了几轮、换过几次号、有没有失败」。
+    //
+    // 必须注册在 '/:ts' 之前（路由锚定整串匹配，否则 'sessions' 会被当成 ts）。
+    //
+    // **只统计有键的行**：session_key 是 2026-12-16 才补齐到搭子路径的，历史行
+    // 恒空。把空键当成「一个会话」会造出一个吞掉全部老数据的巨型桶，
+    // 看起来像分组坏了。所以空键整体排除，另用 with_key/total_rows 如实说明
+    // 覆盖率——用户能看出「这里只覆盖了 X% 的请求」，而不是被一个假桶骗。
+    method: 'GET',
+    path: '/sessions',
+    handler: ({ res, req }) => {
+      const q = (k) => (req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1];
+      const days = clampInt(q('days') && decodeURIComponent(q('days')), 7, 1, 90);
+      const chRaw = q('channel') ? decodeURIComponent(q('channel')) : '';
+      const ch = require('../../channels').normalize(chRaw);
+      const since = Date.now() - days * 86400000;
+      const { rows } = reqlog.read({ limit: 0 });
+
+      const map = new Map();
+      let totalRows = 0;
+      let keyedRows = 0;
+      for (const r of rows) {
+        if (r.ts < since) continue;
+        if (!belongs(r, ch)) continue;
+        totalRows++;
+        const key = String(r.session_key || '');
+        if (!key) continue;
+        keyedRows++;
+        let s = map.get(key);
+        if (!s) {
+          s = {
+            session_key: key, turns: 0, failed: 0, tokens: 0, accounts: new Set(),
+            accountEvents: [], missingAccountRows: 0,
+            models: new Set(), channels: new Set(), first_ts: r.ts, last_ts: r.ts,
+            ms_sum: 0, ms_samples: 0,
+          };
+          map.set(key, s);
+        }
+        s.turns++;
+        if (r.status >= 400 || r.status === 0) s.failed++;
+        s.tokens += r.total_tokens || 0;
+        s.ms_sum += r.ms || 0;
+        if (r.ms) s.ms_samples++;
+        if (r.account) {
+          s.accounts.add(r.account);
+          // seq 记录迭代序号：read() 返回 newest-first，seq 越小越新。
+          // 同毫秒的行没有别的先后依据，用 seq 做 tie-breaker 让顺序确定。
+          s.accountEvents.push({ ts: r.ts, account: r.account, seq: s.accountEvents.length });
+        } else {
+          s.missingAccountRows++;
+        }
+        if (r.model) s.models.add(r.model);
+        if (r.channel) s.channels.add(r.channel);
+        if (r.ts < s.first_ts) s.first_ts = r.ts;
+        if (r.ts > s.last_ts) s.last_ts = r.ts;
+      }
+
+      const sessions = Array.from(map.values())
+        .map((s) => {
+          // 日志 read() 按时间倒序返回；切换次数必须按时间正序统计相邻账号变化。
+          // 同毫秒时用 seq 反向定序（seq 大 = 迭代更晚 = 更旧，排前面），避免
+          // 依赖稳定排序的隐式顺序。只要有一轮缺少账号信息，完整切换次数就不可知，
+          // 保留 null 而不报低估值。
+          const accountEvents = s.accountEvents.sort((a, b) => a.ts - b.ts || b.seq - a.seq);
+          let switches = null;
+          if (s.missingAccountRows === 0 && accountEvents.length > 0) {
+            switches = 0;
+            for (let i = 1; i < accountEvents.length; i++) {
+              if (accountEvents[i].account !== accountEvents[i - 1].account) switches++;
+            }
+          }
+          return {
+            session_key: s.session_key,
+            turns: s.turns,
+            failed: s.failed,
+            tokens: s.tokens,
+            account_count: s.accounts.size,
+            // 按相邻轮次实际账号变化计数；有轮次缺账号时无法确认完整次数。
+            switches,
+            accounts: Array.from(s.accounts).slice(0, 6),
+            models: Array.from(s.models).slice(0, 6),
+            channels: Array.from(s.channels),
+            first_ts: s.first_ts,
+            last_ts: s.last_ts,
+            duration_ms: s.last_ts - s.first_ts,
+            avg_ms: s.ms_samples ? Math.round(s.ms_sum / s.ms_samples) : null,
+          };
+        })
+        // 活跃优先：最近有轮次的会话排前面（排障看的是「刚才那条」）
+        .sort((a, b) => b.last_ts - a.last_ts || b.turns - a.turns);
+
+      return sendJSON(res, 200, {
+        days,
+        channel: ch,
+        sessions,
+        total: sessions.length,
+        // 覆盖率如实给出：界面要能说「这里只覆盖有会话键的请求」
+        coverage: {
+          total_rows: totalRows,
+          keyed_rows: keyedRows,
+          share: totalRows ? Math.round((keyedRows / totalRows) * 1000) / 10 : 0,
+        },
+        // note 只说**语义**（键是内容指纹，不是会话 id）。覆盖率数字由 coverage
+        // 结构字段给出、界面自己排版——同一件事在字符串里再抄一遍，
+        // 数字改了字符串就会过期
+        note: 'session_key 是 system + 首条 user + 首条 assistant 的内容指纹，不是会话 id：'
+          + '同样的开场白隔几天再出现会落进同一行，所以「跨度」可能远大于一次连续对话。',
       });
     },
   },

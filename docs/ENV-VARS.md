@@ -70,7 +70,9 @@
 | `DUMATE_WEB_TIMEOUT` | `20000` | 搭子网页接口超时（ms）。**注意前端 axios 是 30s**，改大这里会让整页请求先超时 |
 | `DUMATE_GATEWAY_HOST` | `dumate-svc.baidu.com` | 网页凭证换模型 token 的目标主机。上游换域名时改这里 |
 | `DUMATE_EXPOSE_CATALOG` | 未设（开启） | 设 `0` 关闭「/v1/models 追加桌面端模型清单条目」（回到只列 exposed 三条）。只在 `DUMATE_SOURCE=web` 云端链路生效 |
-| `DUMATE_OPENCODE_CONFIG` | 自动探测 | 钉死客户端 `opencode.json` 绝对路径（模型清单真相源；探测路径见 `src/dumate-catalog.js`） |
+| `DUMATE_OPENCODE_CONFIG` | 自动探测 | 钉死桌面客户端 `opencode.json` 绝对路径（桌面链路模型清单；网页凭据同步优先走云端 `/gateway/apis/v1/models`） |
+| `DUMATE_DUMATE_MODELS_CACHE_MS` | `60000` | 网页凭据拉取云端模型目录的缓存时长；管理端「刷新」会 `force` 跳过 |
+| `DUMATE_DUMATE_MODELS_BUDGET_MS` | `20000` | 网页凭据刷新云端目录的**总时间预算**（整池账号挨个试的上限）；超预算即返回错误、走本地降级，避免账号多/网络慢时刷新被拖住 |
 | `DUMATE_DUMATE_CAPS_FILE` | 未设 | 搭子按模型 max_tokens 上限学习表的落盘路径覆盖（测试用） |
 
 ## 千问办公

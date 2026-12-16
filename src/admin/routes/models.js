@@ -4,8 +4,9 @@ const modelmap = require('../../modelmap');
 const discovery = require('../../discovery');
 const { sendJSON } = require('../router');
 
-// 实测上游是否接受某个模型 ID。只发最小请求（1 token），
-// 因为上游没有模型列表接口，只能靠这个探针回答「这个名字上游认不认」。
+// 实测上游是否接受某个模型 ID。只发最小请求（1 token）：
+// 云端目录由 /gateway/apis/v1/models 提供，但「目录里有」不等于
+// 「这个账号真的可调用」，这个探针回答后者。
 function probeModel(port, model, timeout = 15000) {
   return new Promise((resolve) => {
     const body = JSON.stringify({
@@ -120,6 +121,9 @@ const routes = [
         // cloud_aliases（本地名 → 云端名回落映射）可编辑，校验见 POST。
         cloud_upstream: cfg.cloud_upstream,
         cloud_aliases: cfg.cloud_aliases,
+        // 搭子模型清单的来源与版本（'desktop' / 'snapshot' / 'default' / 'none'）。
+        // 页面与排障都能据此判断「现在这张表是哪来的」，不再靠猜。
+        catalog: modelmap.catalogStatus(),
         entries: Object.keys(cfg.aliases).sort().map((name) => ({
           name,
           target: cfg.aliases[name],
@@ -264,6 +268,8 @@ const routes = [
             channel: ch,
             rows: r.rows,
             error: r.error,
+            // 搭子刷新时网页凭据同步云端目录的结果（ok / error / count / account）
+            sync: r.sync || null,
             region: region || undefined,
             accountId: accountId || undefined,
             // 作用域：谁取的表、命中没、是否聚合（traework 才有）

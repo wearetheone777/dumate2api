@@ -6,6 +6,12 @@
           网关每条转发的原始记录，点行看详情
           <template v-if="data"> · 共 {{ data.total }} 条</template>
         </template>
+        <!-- 三个页签三种说法。原来只有 v-if/v-else 两支，新加的「按会话分组」
+             落进 else，副标题会说成「上游计费记录」——那是积分明细那一页的事 -->
+        <template v-else-if="tab === 'sessions'">
+          按会话粘性键把同一会话的轮次收成一行，点行看这条会话的逐轮请求
+          <template v-if="sessions"> · 共 {{ sessions.total }} 条会话</template>
+        </template>
         <template v-else>
           上游计费记录（与网页端「积分消费记录」同源）
           <template v-if="points"> · 共 {{ points.total }} 条 · 合计 {{ fmtNum(points.consumed_points) }}</template>
@@ -23,7 +29,7 @@
           :options="statusOptions"
         />
         <LabSelect
-          v-else
+          v-else-if="tab === 'points'"
           label="账号筛选"
           v-model:value="filterAccount"
           size="small"
@@ -34,13 +40,13 @@
         <a-button
           size="small"
           class="ghost-btn"
-          :loading="tab === 'gateway' ? loading : pointsLoading"
+          :loading="tab === 'gateway' ? loading : tab === 'sessions' ? sessionsLoading : pointsLoading"
           @click="refresh"
         >
           刷新
         </a-button>
         <a-button
-          v-if="(tab === 'gateway' && data?.rows?.length) || (tab === 'points' && points?.rows?.length)"
+          v-if="(tab === 'gateway' && data?.rows?.length) || (tab === 'sessions' && sessions?.sessions?.length) || (tab === 'points' && points?.rows?.length)"
           size="small"
           class="ghost-btn"
           @click="exportLogsCsv"
@@ -53,12 +59,22 @@
 
     <a-tabs v-model:activeKey="tab" @change="onTabChange">
       <a-tab-pane key="gateway" tab="网关请求" />
+      <a-tab-pane key="sessions" tab="按会话分组" />
       <!-- 「积分消费明细」是搭子上游的计费账单，两条直连通道都没有这份数据 -->
       <a-tab-pane v-if="!isDirect" key="points" tab="积分消费明细" />
     </a-tabs>
 
     <a-card v-if="tab === 'gateway'" :bordered="false">
       <ErrorBanner :message="loadError" cls="mb-3" />
+      <!-- 会话筛选标记：筛中时必须看得见「正在只看这一条会话」并能一键取消，
+           否则分页总数与行内容对不上，会被读成日志少了 -->
+      <div v-if="filterSession" class="mb-3">
+        <a-tag color="geekblue" class="cursor-pointer select-none" title="点击取消会话筛选"
+          closable @click="clearSession" @close.prevent="clearSession">
+          只看会话 {{ filterSession }}
+        </a-tag>
+        <span class="text-xs text-slate-500">共 {{ data?.total ?? 0 }} 轮</span>
+      </div>
       <a-table
         :size="tableSize()"
         :data-source="data?.rows ?? []"
@@ -209,6 +225,84 @@
           </template>
         </template>
       </a-table>
+    </a-card>
+
+    <!-- 按会话分组（2026-12-16）：一行 = 一条会话的全部轮次。
+         排的是「这条会话跑了几轮、中途换过几次号、哪轮换的」——
+         逐条日志只能前后对比账号列，看不出是不是同一个会话。
+         覆盖率必须显式：session_key 是这次才补齐到搭子路径的，历史行没有键、
+         不参与分组。不写清楚的话「3 个会话」会被读成「你只用了 3 次对话」。 -->
+    <a-card v-if="tab === 'sessions'" :bordered="false">
+      <ErrorBanner :message="sessionsError" cls="mb-3" />
+      <a-spin v-if="sessionsLoading && !sessions" size="small" />
+      <a-empty
+        v-else-if="!sessions || !sessions.sessions.length"
+        :description="sessionsEmpty"
+      />
+      <template v-else>
+        <div class="text-xs text-slate-500 mb-2">
+          窗口内 {{ fmtNum(sessions.coverage.total_rows) }} 条请求，其中
+          <b class="num">{{ fmtNum(sessions.coverage.keyed_rows) }}</b> 条带会话键（
+          <span class="num">{{ sessions.coverage.share }}%</span>）参与分组，共
+          <b class="num">{{ sessions.total }}</b> 条会话——没有键的历史行不分组，
+          所以这里的条数不等于「用过的会话总数」。
+        </div>
+        <!-- 键是内容指纹不是会话 id：同一开场白隔几天再出现会并成一行，
+             「跨 19 天」因此是真实读数，但不等于一次聊了 19 天。这句必须显式，
+             否则读者会拿它当「会话时长」去判断异常 -->
+        <div v-if="sessions.note" class="text-xs text-slate-400 mb-2">
+          {{ sessions.note }}
+        </div>
+        <a-table
+          :size="tableSize()"
+          :data-source="sessions.sessions"
+          :columns="sessionColumns"
+          row-key="session_key"
+          :scroll="{ x: 900 }"
+          :sticky="{ offsetHeader: 58 }"
+          :pagination="{ pageSize: 20, size: 'small', showSizeChanger: false }"
+          :custom-row="sessionRow"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'session_key'">
+              <a-tooltip title="点击只看这一条会话的逐轮请求">
+                <span class="font-mono text-xs">{{ record.session_key }}</span>
+              </a-tooltip>
+            </template>
+            <template v-else-if="column.key === 'turns'">
+              <span class="num">{{ record.turns }}</span>
+              <a-tag v-if="record.failed" color="red" class="ml-1">{{ record.failed }}</a-tag>
+            </template>
+            <template v-else-if="column.key === 'tokens'">
+              <span class="num">{{ compact(record.tokens) }}</span>
+            </template>
+            <template v-else-if="column.key === 'switches'">
+              <!-- 三态：换过号（橙，列出是哪些）/ 确定没换（绿）/ 不知道（—）。
+                   没有账号信息时绝不能显示「未换号」——那是把「查不到」
+                   说成一个肯定结论（null≠0 同一条纪律） -->
+              <a-tooltip v-if="record.switches" :title="`用到 ${record.account_count} 个账号：${record.accounts.join(' / ')}`">
+                <a-tag color="orange" class="num">{{ record.switches }} 次</a-tag>
+              </a-tooltip>
+              <a-tag v-else-if="record.switches === 0" color="green">未换号</a-tag>
+              <a-tooltip v-else title="这些轮次没有记录实际使用的账号，无法判断有没有换号">
+                <span class="text-xs text-slate-400">—</span>
+              </a-tooltip>
+            </template>
+            <template v-else-if="column.key === 'models'">
+              <span class="text-xs truncate block">{{ record.models.join(' / ') || '—' }}</span>
+            </template>
+            <template v-else-if="column.key === 'span'">
+              <span class="text-xs">{{ fmtTime(record.first_ts) }}</span>
+              <div class="text-xs text-slate-500 num">
+                跨 {{ fmtDur(record.duration_ms) }} · 末轮 {{ fmtTimeShort(record.last_ts) }}
+              </div>
+            </template>
+            <template v-else-if="column.key === 'avg_ms'">
+              <span class="num text-xs">{{ record.avg_ms != null ? fmtMs(record.avg_ms) : '—' }}</span>
+            </template>
+          </template>
+        </a-table>
+      </template>
     </a-card>
 
     <!-- 上游积分消费明细：网页端同一份数据，一次转发可能拆成多笔扣费 -->
@@ -547,7 +641,7 @@ import LongErrorCell from '@/components/LongErrorCell.vue'
 import client from '@/api/client'
 import { channelStore, CHANNELS, isDirectChannel, channelParam } from '@/stores/channel'
 import { regionParam, regionStore } from '@/stores/region'
-import type { ReqLogRow, ReqLogsData, PointsRecord, PointsRecordsData } from '@/api/reqlogs'
+import type { ReqLogRow, ReqLogsData, PointsRecord, PointsRecordsData, SessionGroup, SessionsData } from '@/api/reqlogs'
 import { useAutoRefresh } from '@/stores/ui'
 import { App } from '@/components/antd'
 import { useTabQuery } from '@/utils/useTabQuery'
@@ -555,7 +649,7 @@ import LabSelect from '@/components/LabSelect.vue'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { quietError, clearQuietError } from '@/utils/quietToast'
 import { fmtInt } from '@/utils/format'
-import { fmtTime, fmtMs, fmtQw } from '@/utils/format'
+import { fmtTime, fmtMs, fmtQw, fmtDur, fmtTimeShort } from '@/utils/format'
 import { tableSize } from '@/stores/table'
 import { exportRowsCsv } from '@/utils/exportCsv'
 
@@ -573,9 +667,15 @@ const pageSize = 50
 
 // 内层 tab 也进 URL（参数 sub）：原来只是本地 ref，刷新回到「网关请求」、
 // 无法深链。键名与外层的 tab 不同，两个 tab 组才不会互相覆盖。
-const tab = useTabQuery(['gateway', 'points'], 'sub')
+const tab = useTabQuery(['gateway', 'sessions', 'points'], 'sub')
 const points = ref<PointsRecordsData | null>(null)
 const pointsLoading = ref(false)
+// 会话分组（2026-12-16）与逐条日志是两个视图、同一批行：
+// 分组页点一行 → 回到「网关请求」并带上 session 筛选，看这条会话的逐轮
+const sessions = ref<SessionsData | null>(null)
+const sessionsLoading = ref(false)
+const sessionsError = ref('')
+const filterSession = ref('')
 const pointsError = ref('')
 const pointsPage = ref(1)
 const pointsPageSize = 50
@@ -645,6 +745,51 @@ const dayOptions = [
   { label: '近 30 天', value: 30 },
   { label: '近 90 天', value: 90 },
 ]
+
+const sessionColumns = [
+  { title: '会话键', key: 'session_key', width: '16%' },
+  { title: '轮次', key: 'turns', width: '10%', sorter: (a: any, b: any) => a.turns - b.turns },
+  { title: 'Token', key: 'tokens', width: '10%', sorter: (a: any, b: any) => a.tokens - b.tokens },
+  // switches 可空（不知道换没换）：null 参与减法会得 NaN，排序结果不确定，
+  // 所以按 0 参与比较、空值本身交给位置稳定的次级排序
+  { title: '换号', key: 'switches', width: '12%', sorter: (a: any, b: any) => (a.switches || 0) - (b.switches || 0) },
+  { title: '模型', key: 'models', width: '16%' },
+  { title: '首轮 / 跨度', key: 'span', width: '20%' },
+  { title: '平均耗时', key: 'avg_ms', width: '12%', sorter: (a: any, b: any) => (a.avg_ms || 0) - (b.avg_ms || 0) },
+]
+
+/** 分组行可点：跳去「网关请求」看这条会话的逐轮 */
+function sessionRow(record: SessionGroup) {
+  return {
+    onClick: () => pickSession(record),
+    style: { cursor: 'pointer' },
+  }
+}
+
+function pickSession(record: SessionGroup) {
+  filterSession.value = record.session_key
+  tab.value = 'gateway'
+  page.value = 1
+  load()
+}
+
+function clearSession() {
+  if (!filterSession.value) return
+  filterSession.value = ''
+  page.value = 1
+  load()
+}
+
+const sessionsEmpty = computed(() => {
+  if (sessionsError.value) return sessionsError.value
+  const c = sessions.value?.coverage
+  // 一条键都没有 ≠ 「没有会话」：搭子路径的键是 2026-12-16 才补齐的，
+  // 窗口里全是历史行时会说成「没用过对话」，那是假结论
+  if (c && c.keyed_rows === 0) {
+    return `窗口内 ${c.total_rows} 条请求都没有会话键——该字段自 2026-12-16 起四条通道才都落，把时间范围放大或发一条新请求再看`
+  }
+  return '窗口内没有带会话键的请求'
+})
 
 const columns = [
   // 列宽合计 100%。表格是固定布局（设了 scroll.x），百分比直接换算成像素：
@@ -743,15 +888,33 @@ function exportLogsCsv() {
     message.success(`已导出积分明细 ${points.value.rows.length} 行`)
     return
   }
+  if (tab.value === 'sessions') {
+    if (!sessions.value?.sessions?.length) { message.warning('会话分组当前没有可导出的行'); return }
+    exportRowsCsv(
+      `dumate2api-sessions-${days.value}d.csv`,
+      ['会话键', '轮次', '失败数', '总Token', '账号数', '换号次数', '账号', '模型', '通道', '首轮', '末轮', '跨度ms', '平均耗时ms'],
+      sessions.value.sessions,
+      (r: any) => [
+        r.session_key, r.turns, r.failed, r.tokens, r.account_count, r.switches ?? '',
+        r.accounts.join(' / '), r.models.join(' / '), r.channels.join(' / '),
+        new Date(r.first_ts).toISOString(), new Date(r.last_ts).toISOString(),
+        r.duration_ms, r.avg_ms ?? '',
+      ],
+    )
+    message.success(`已导出会话分组 ${sessions.value.sessions.length} 行`)
+    return
+  }
   if (!data.value?.rows?.length) { message.warning('网关请求当前没有可导出的行'); return }
   exportRowsCsv(
     `dumate2api-reqlogs-${days.value}d.csv`,
-    ['时间', '路径', '通道', '模型', '账号', '状态', '耗时ms', '总Token', '输入Token', '输出Token', '扣费', '调用方', 'IP'],
+    ['时间', '路径', '通道', '模型', '账号', '状态', '耗时ms', '总Token', '输入Token', '输出Token', '扣费', '调用方', 'IP', '会话键'],
     data.value.rows,
     (r: any) => [
       fmtTime(r.ts), r.path, r.channel ?? '', r.model ?? '', r.account ?? '', r.status ?? '',
       r.ms ?? '', r.total_tokens ?? '', r.input_tokens ?? '', r.output_tokens ?? '',
       r.points_delta ?? (r.qw_total ?? r.tw_cost ?? r.qoder_cost ?? '') ?? '', r.key ?? '', r.ip ?? '',
+      // 会话键导出才留得住「这几行属于同一条会话」——分组页的结论要能在表格里复核
+      r.session_key ?? '',
     ],
   )
   message.success(`已导出网关请求 ${data.value.rows.length} 行`)
@@ -780,6 +943,7 @@ function onTableChange(p: { current: number }) {
 // 消费明细是独立接口，与主列表各领各的序号（共用一个会互相取消）。
 let reqlogSeq = 0
 let pointsSeq = 0
+let sessionsSeq = 0
 
 function refresh() {
   clearQuietError('reqlogs')
@@ -790,6 +954,9 @@ function refresh() {
 async function load() {
   const seq = ++reqlogSeq
   if (tab.value === 'points') return loadPoints()
+  // 自动刷新与「刷新」按钮都打到这里：停在会话分组页时必须重算分组，
+  // 让它继续打逐条日志接口会把 sessions 的数据结构写进 data，两表一起崩
+  if (tab.value === 'sessions') return loadSessions()
   loading.value = true
   try {
     const params = new URLSearchParams({
@@ -805,6 +972,9 @@ async function load() {
     // 区域视图（顶栏切换）：TRAE/Qoder 的日志按当前区域过滤
     const r = regionParam()
     if (r) params.set('region', r)
+    // 会话筛选走服务端：分页是服务端切的，前端筛只会筛掉当前页的行，
+    // 「共 N 轮」与页面上的行数就会对不上
+    if (filterSession.value) params.set('session', filterSession.value)
     const { data: d } = await client.get('/reqlogs?' + params.toString())
     if (seq !== reqlogSeq) return // 旧条件的慢响应，作废
     data.value = d
@@ -851,9 +1021,30 @@ async function loadPoints() {
   }
 }
 
+async function loadSessions() {
+  const seq = ++sessionsSeq
+  sessionsLoading.value = true
+  try {
+    const params = new URLSearchParams({ days: String(days.value) })
+    const ch = channelParam()
+    if (ch) params.set('channel', ch)
+    const { data: d } = await client.get('/reqlogs/sessions?' + params.toString())
+    if (seq !== sessionsSeq) return // 旧条件的慢响应，作废
+    sessions.value = d
+    clearQuietError('reqlogs-sessions')
+    sessionsError.value = ''
+  } catch (e: any) {
+    sessionsError.value = e?.response?.data?.error || '读取会话分组失败'
+    quietError(message.error, 'reqlogs-sessions', sessionsError.value)
+  } finally {
+    if (seq === sessionsSeq) sessionsLoading.value = false
+  }
+}
+
 function onTabChange(key: string | number) {
-  // 切到消费明细时才请求：两个接口打的是不同上游，没必要一起加载
+  // 切到某个页签时才请求：三个接口打的是不同数据源，没必要一起加载
   if (key === 'points' && !points.value) loadPoints()
+  if (key === 'sessions') loadSessions()
 }
 
 function onPointsTableChange(p: { current: number }) {
@@ -861,18 +1052,28 @@ function onPointsTableChange(p: { current: number }) {
   loadPoints()
 }
 
-// 天数或账号筛选变了要重新拉；页码回到第一页，否则会停在越界的空页上
-// 天数/账号/状态任一变化都要重拉（2026-11-30 修：原来 days 只在 points
+// 天数/状态筛选变了要重新拉；页码回到第一页，否则会停在越界的空页上。
+// 账号筛选只用于积分明细页；会话分组没有账号筛选控件。
+// 天数/状态变化都要重拉（2026-11-30 修：原来 days 只在 points
 // tab 生效、filterStatus 完全没接 watch——网关日志 tab 改「近 24 小时」
 // 或「仅失败」都停留在上一次查询的旧行，实测 29.5h 前的行顶在「近 24
-// 小时」筛选下不动）。days 两个 tab 共用一份 ref，各自回第一页重拉
-watch([days, filterAccount, filterStatus], () => {
+// 小时」筛选下不动）。days 三个 tab 共用一份 ref，各自重拉
+watch([days, filterStatus], () => {
   if (tab.value === 'points') {
     pointsPage.value = 1
     loadPoints()
+  } else if (tab.value === 'sessions') {
+    // 会话分组没有分页概念（一次给全量），但窗口变了必须重算
+    loadSessions()
   } else {
     page.value = 1
     load()
+  }
+})
+watch(filterAccount, () => {
+  if (tab.value === 'points') {
+    pointsPage.value = 1
+    loadPoints()
   }
 })
 
@@ -884,6 +1085,11 @@ watch(() => channelStore.current, () => {
   if (isDirect.value && tab.value === 'points') {
     tab.value = 'gateway'
     load()
+    return
+  }
+  // 会话分组按通道在服务端过滤，切通道必须重算，否则看到的是上一个通道的会话
+  if (tab.value === 'sessions') {
+    loadSessions()
     return
   }
   load()

@@ -26,6 +26,8 @@ export interface ModelMapData {
   exposed: string[]
   fallback: string
   entries: ModelEntry[]
+  /** 搭子模型清单来源/版本（server / desktop / snapshot / default / none） */
+  catalog?: { source: string; asOf: string; count: number }
   /** 通道视图：搭子可编辑，千问办公只读（模型表由上游下发） */
   channels?: ChannelView[]
   defaults: {

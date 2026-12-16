@@ -2,11 +2,11 @@
 //
 // 三个通道能拿到的元信息**完全不同**，所以不能用一个模板套：
 //
-//   搭子（dumate）  上游没有模型列表接口（/models 实测 404），真实模型只有
-//                   model-text / model-artifact-validate / glm-5。上下文与
-//                   输出预算来自本项目实测与配置，不是上游给的。
-//   千问（qwenwork）模型表由 /api/v2/model/list 下发，但**该接口会 403**，
-//                   此时回落静态表（pro / flash）。上下文上限来自实测。
+//   搭子（dumate）  云端目录可由网页凭据 GET /gateway/apis/v1/models 拉取
+//                   （source=server，2026-12-13 实测 200）；桌面 8980 的
+//                   /models 仍 404。真实后端与上下文/输出上限来自实测与配置。
+//   千问（qwenwork）模型表由 /api/v2/model/list 下发（签名覆盖模型表路径）；
+//                   签名/接口失败时回落静态表（pro / flash）。上下文上限来自实测。
 //   TRAE（traework）唯一有完整元信息的：上游下发 42 个模型，带消耗倍率、
 //                   上下文窗口、输出上限、会员折扣。
 //
@@ -25,6 +25,9 @@ const SRC = {
   // 桌面客户端模型清单（dumate-catalog）声明的值。**不是实测**——本仓只真机
   // 验过 7 个云端路由名，清单里另外 15 个是客户端配置写的，界面必须分开标。
   desktop: '清单',
+  // 网页凭据从云端 /gateway/apis/v1/models 拉到的目录。上游下发，但不是
+  // 实测（声明值仍可能与真实上限不同）。
+  server: '云端',
 };
 
 // 搭子：上游没有模型列表接口（/models、/model/list 实测 404）。但**真实后端、
@@ -33,7 +36,7 @@ const SRC = {
 // 直吐范围声明）、二分夹逼（GLM 只报「Prompt 超长」）、响应头
 // X-Dumate-Gw-Realmodel（real_model 埋点同源）。cloud 网关按模型转发，
 // 别名行的数据按**实际落到的 target** 查这张表。
-const DUMATE_NOTE = '上游无模型列表接口（/models 404），真实后端与上限来自真机实测（400 错误体明示 / 二分夹逼 / X-Dumate-Gw-Realmodel 响应头）；此外 qianfan/ 前缀走千帆原生透传通道（独立模型命名空间）。';
+const DUMATE_NOTE = '云端目录可由网页凭据 GET /gateway/apis/v1/models 拉取（source=server）；桌面 8980 无模型列表接口（/models 404）。真实后端与上限来自真机实测（400 错误体明示 / 二分夹逼 / X-Dumate-Gw-Realmodel 响应头）；此外 qianfan/ 前缀走千帆原生透传通道（独立模型命名空间）。';
 const DUMATE_REAL = {
   'model-text': {
     real: 'deepseek-v4.1-flash-low-latency',
@@ -220,6 +223,8 @@ function dumateRows() {
   }
   if (cat && cat.models) {
     const known = new Set(cfg.exposed);
+    const catSource = cat.source === 'server' ? 'server' : 'desktop';
+    const catLabel = catSource === 'server' ? '网页凭据同步的云端模型清单' : '桌面端模型清单';
     for (const id of Object.keys(cat.models).sort()) {
       if (known.has(id)) continue;
       const meta = cat.models[id];
@@ -231,7 +236,7 @@ function dumateRows() {
         id,
         backend,
         name: modelmap.displayName(id),
-        nameSource: modelmap.MODEL_NAMES[id] ? 'config' : 'desktop',
+        nameSource: modelmap.MODEL_NAMES[id] ? 'config' : catSource,
         prefixed: id,
         channel: 'dumate',
         native: false,
@@ -245,13 +250,13 @@ function dumateRows() {
         rateNote: rv ? `实测于 ${new Date(rv.measuredAt).toLocaleString('zh-CN')}：${rv.note}` : null,
         contextWindow: lim.context || null,
         contextWindowMin: null,
-        contextSource: 'desktop',
-        contextNote: `桌面端模型清单声明（${cat.asOf || '未标日期'}），本仓未实测`,
+        contextSource: catSource,
+        contextNote: `${catLabel}（${cat.asOf || '未标日期'}），本仓未实测`,
         maxTokens: lim.output || null,
-        maxTokensSource: 'desktop',
+        maxTokensSource: catSource,
         maxTokensNote: '清单声明的输出上限；与上游 400 错误体的真值冲突时以后者为准（dumate-caps 优先）',
         multimodal: !!meta.attachment,
-        multimodalSource: 'desktop',
+        multimodalSource: catSource,
         jsonMode: false,
         jsonModeSource: 'measured',
         jsonModeNote: 'response_format 仅 qianfan/ 前缀（千帆原生透传）支持；应用别名链路不支持',
@@ -262,8 +267,8 @@ function dumateRows() {
         reasoningEfforts: meta.variants ? Object.keys(meta.variants) : null,
         verified,
         note: verified
-          ? '桌面端清单条目；该名字在本仓实测集合里（云端网关 2026-11-06 真机 200）'
-          : '桌面端清单条目；本仓未实测过这个名字，客户端选它可能 404（清单存在 ≠ 有调用权限）',
+          ? `${catLabel}条目；该名字在本仓实测集合里（云端网关 2026-11-06 真机 200）`
+          : `${catLabel}条目；本仓未实测过这个名字，客户端选它可能 404（清单存在 ≠ 有调用权限）`,
       });
     }
   }
@@ -456,12 +461,13 @@ const fmtCtx = (n) => {
  * **自己拉而不是读快照**：快照由网关进程写入，管理端进程看不到。
  * 取不到时回落静态表（rate 给 null，如实标「无此数据」，不估算）。
  */
-async function qoderRows({ region = '', now = Date.now() } = {}) {
+async function qoderRows({ region = '', now = Date.now(), force = false } = {}) {
   const constants = require('./qoder/constants');
   const budget = require('./budget');
   // 区域视图（2026-11-03 页面区分）：指定区域时**跳过快照直接拉**——
-  // 快照由网关进程按它的主账号写入，区域不保证与本次请求一致
-  let list = region ? null : qoderCachedModels();
+  // 快照由网关进程按它的主账号写入，区域不保证与本次请求一致。
+  // force（管理端刷新）同样跳过快照，并透传给 session.fetchModels 跳过 5 分钟缓存。
+  let list = (force || region) ? null : qoderCachedModels();
   let fromUpstream = !!list;
   if (!list) {
     // 直接问上游（进程内），与 traeworkRows 同一策略
@@ -476,7 +482,7 @@ async function qoderRows({ region = '', now = Date.now() } = {}) {
         acc = authStore.preferred();
       }
       if (acc) {
-        const r = await session.fetchModels(acc);
+        const r = await session.fetchModels(acc, { force });
         if (r.ok && r.models.length) { list = r.models; fromUpstream = true; }
       }
     } catch (e) { /* 拿不到就回落静态表 */ }
@@ -686,10 +692,18 @@ async function traeworkRows({ visibleOnly = false, all = false, force = false, r
 
 /** 全通道一览：把三条通道拼成一张表，每行带 channel 标记 */
 async function allRows({ force = false } = {}) {
+  // 搭子是文件型缓存：force 时先让网页凭据同步云端目录，再清进程内缓存，
+  // 下一次 load 会重新 stat 客户端配置与快照（sourcePath 修好后就能读到最新清单）。
+  let sync = null;
+  if (force) {
+    try { sync = await require('./dumate-models').sync({ force: true }); } catch (e) { sync = { ok: false, error: e.message }; }
+    try { require('./dumate-catalog').resetCache(); } catch (e) { /* 不影响读取 */ }
+  }
   const tw = await traeworkRows({ force });
   return {
-    rows: [...dumateRows(), ...(await qwenRows()), ...tw.rows, ...(await qoderRows())],
-    errors: { traework: tw.error || '' },
+    rows: [...dumateRows(), ...(await qwenRows({ force })), ...tw.rows, ...(await qoderRows({ force }))],
+    errors: { traework: tw.error || '', dumateSync: sync && !sync.ok ? sync.error : '' },
+    sync: sync || null,
   };
 }
 
@@ -698,10 +712,10 @@ async function allRows({ force = false } = {}) {
  * 缓存是模块级的，而 /models/info 跑在管理端进程、拉表发生在网关进程时
  * 那份缓存根本看不到——只读缓存会让倍率/上下文在界面上永远是空的。
  */
-async function qwenRows() {
+async function qwenRows({ force = false } = {}) {
   try {
     const qw = require('./qwenwork');
-    const entries = await qw.listModelEntries();
+    const entries = await qw.listModelEntries(force === true);
     // 拉表失败时如实上报原因（如 access token 过期 / refresh token 判废）——
     // 界面横幅据此告诉用户「去客户端重新登录」，而不是静默一排「—」
     const err = typeof qw.modelListError === 'function' ? qw.modelListError() : '';
@@ -714,15 +728,29 @@ async function qwenRows() {
 /** 某条通道的行 */
 async function rowsFor(channel, opts = {}) {
   if (channel === 'dumate') {
+    // 管理端「刷新」：先用网页凭据同步云端模型目录（有网页账号时），
+    // 再清进程内缓存重新读客户端配置/快照。同步失败不阻断，继续走本地降级，
+    // 结果由 sync/source 字段如实标注。
+    let sync = null;
+    if (opts.force) {
+      try { sync = await require('./dumate-models').sync({ force: true }); } catch (e) { sync = { ok: false, error: e.message }; }
+      try { require('./dumate-catalog').resetCache(); } catch (e) { /* 不影响读取 */ }
+    }
     const rows = dumateRows();
     // visibleOnly：cc-switch / agent-setup 自动选档用。只留下**现在真的能
     // 路由**的行——清单候选（verified:false）是本仓没实测过的名字，自动
     // 写进 ANTHROPIC_DEFAULT_*_MODEL 可能直接 404（review #5）。
     // exposed 行没有 verified 字段（显式配置的别名，语义上总是可见），保留。
-    return { rows: opts.visibleOnly ? rows.filter((r) => r.verified !== false) : rows, error: '' };
+    return {
+      rows: opts.visibleOnly ? rows.filter((r) => r.verified !== false) : rows,
+      // 刷新时云端同步失败要显式报出来：此前恒 '' 导致「目录没变但界面无错」的
+      // 静默失败（用户以为刷新成功了）。本地降级仍生效，错误只作提示。
+      error: sync && !sync.ok ? (sync.error || '云端模型目录同步失败') : '',
+      ...(sync ? { sync } : {}),
+    };
   }
   if (channel === 'qwenwork') {
-    const r = await qwenRows();
+    const r = await qwenRows({ force: opts.force === true });
     return { rows: r.rows, error: r.error };
   }
   if (channel === 'qoder') return { rows: await qoderRows(opts), error: '' };

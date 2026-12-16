@@ -72,7 +72,8 @@ export interface ReqLogRow {
   route_group?: string
   /**
    * 会话粘性键（P2-11）：同一条会话的所有请求共享这个值，换号时前后行能对上。
-   * 空 = 这条请求不粘（无首条 user / 非直连通道 / 调用方显式未给）。
+   * 空 = 这条请求不粘（取不到首条 user / 调用方显式未给），
+   * **或者是 2026-12-16 之前的历史行**——那时搭子路径还不写这个字段。
    * 只在本地用，不会发给上游。
    */
   session_key?: string
@@ -143,6 +144,47 @@ export interface ReqLogsData {
   offset: number
   /** 服务端实际应用的通道筛选（'' = 全部通道） */
   channel?: string
+  /** 服务端实际应用的会话筛选（未筛则缺省） */
+  session?: string
+  note?: string
+}
+
+/**
+ * 会话分组行（GET /reqlogs/sessions，2026-12-16）。
+ * 一行 = 一个 session_key 的全部轮次，回答「这条会话跑了几轮、换过几次号」。
+ */
+export interface SessionGroup {
+  session_key: string
+  turns: number
+  failed: number
+  tokens: number
+  /** 这条会话用到过的不同账号数 */
+  account_count: number
+  /**
+   * 按时间顺序统计相邻轮次实际账号变化；如果有轮次缺少账号归因则为 null，
+   * 因为完整切换次数无法确认。
+   */
+  switches: number | null
+  accounts: string[]
+  models: string[]
+  channels: string[]
+  first_ts: number
+  last_ts: number
+  duration_ms: number
+  avg_ms: number | null
+}
+
+export interface SessionsData {
+  days: number
+  channel: string
+  sessions: SessionGroup[]
+  total: number
+  /**
+   * 键覆盖率。session_key 是 2026-12-16 才补齐到搭子路径的，更早的历史行
+   * 恒空、不参与分组。界面必须把它显示出来——否则「只有 5 个会话」会被
+   * 读成「你只用了 5 次对话」，而实际是 1674 条请求里只有 12 条带键。
+   */
+  coverage: { total_rows: number; keyed_rows: number; share: number }
   note?: string
 }
 

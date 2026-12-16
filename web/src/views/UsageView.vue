@@ -20,6 +20,7 @@
             <a-menu @click="exportCsvMenu">
               <a-menu-item key="daily">按天聚合</a-menu-item>
               <a-menu-item key="model">按模型</a-menu-item>
+              <a-menu-item key="account">按账号</a-menu-item>
               <a-menu-item key="key">按密钥</a-menu-item>
             </a-menu>
           </template>
@@ -398,6 +399,20 @@
                 <span class="num">{{ fmt(record.requests) }}</span>
                 <a-tag v-if="record.failed" color="red" class="ml-1">{{ record.failed }}</a-tag>
               </template>
+              <template v-else-if="column.key === 'ttfb'">
+                <a-tooltip v-if="ttfbCell(record)" :title="ttfbCell(record)!.tip">
+                  <span class="num text-xs">{{ ttfbCell(record)!.p50 }} / {{ ttfbCell(record)!.p90 }}</span>
+                </a-tooltip>
+                <span v-else class="text-xs text-slate-400">—</span>
+              </template>
+              <template v-else-if="column.key === 'images'">
+                <a-tooltip v-if="imageCell(record)" :title="imageCell(record)!.tip">
+                  <span class="num text-xs">{{ imageCell(record)!.n }} 请求</span>
+                  <span v-if="imageCell(record)!.comp" class="num text-xs text-emerald-600 ml-1">压 {{ imageCell(record)!.comp }}</span>
+                  <span v-if="imageCell(record)!.cache" class="num text-xs text-sky-600 ml-1">存 {{ imageCell(record)!.cache }}</span>
+                </a-tooltip>
+                <span v-else class="text-xs text-slate-400">—</span>
+              </template>
             </template>
           </a-table>
         </a-card>
@@ -435,6 +450,50 @@
         </a-card>
       </a-col>
     </a-row>
+
+    <!-- 按账号（请求日志口径，2026-12-16）：与下方搭子的「按账号积分消耗」
+         （上游账单口径）是两回事——这里回答「哪个号跑的量、首字快不快」，
+         那里回答「哪个号扣了多少积分」。两表并存、各标口径，不互相替代 -->
+    <a-card title="按账号" :bordered="false">
+      <template #extra><span class="text-xs text-slate-400">请求日志口径 · 非积分账单</span></template>
+      <a-spin v-if="loading && !data" size="small" />
+      <a-empty v-else-if="!data || !(data.by_account || []).length" :description="loadErr || '窗口内没有请求'" />
+      <a-table
+        v-else
+        :size="tableSize()"
+        :pagination="{ pageSize: 10, size: 'small', showSizeChanger: false }"
+        :data-source="data.by_account"
+        :columns="reqAccountColumns"
+        row-key="name"
+      >
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'name'">
+            <span class="text-xs">{{ record.name }}</span>
+          </template>
+          <template v-else-if="column.key === 'tokens'">
+            <span class="num">{{ compact(record.total_tokens) }}</span>
+          </template>
+          <template v-else-if="column.key === 'requests'">
+            <span class="num">{{ fmt(record.requests) }}</span>
+            <a-tag v-if="record.failed" color="red" class="ml-1">{{ record.failed }}</a-tag>
+          </template>
+          <template v-else-if="column.key === 'ttfb'">
+            <a-tooltip v-if="ttfbCell(record)" :title="ttfbCell(record)!.tip">
+              <span class="num text-xs">{{ ttfbCell(record)!.p50 }} / {{ ttfbCell(record)!.p90 }}</span>
+            </a-tooltip>
+            <span v-else class="text-xs text-slate-400">—</span>
+          </template>
+          <template v-else-if="column.key === 'images'">
+            <a-tooltip v-if="imageCell(record)" :title="imageCell(record)!.tip">
+              <span class="num text-xs">{{ imageCell(record)!.n }} 请求</span>
+              <span v-if="imageCell(record)!.comp" class="num text-xs text-emerald-600 ml-1">压 {{ imageCell(record)!.comp }}</span>
+              <span v-if="imageCell(record)!.cache" class="num text-xs text-sky-600 ml-1">存 {{ imageCell(record)!.cache }}</span>
+            </a-tooltip>
+            <span v-else class="text-xs text-slate-400">—</span>
+          </template>
+        </template>
+      </a-table>
+    </a-card>
 
     <!-- 千问办公的积分池。与搭子的「按账号积分消耗」是两套账：
          千问的积分在 qwenwork.cn 的付费池里（每日免费额度上游已停发） -->
@@ -678,7 +737,7 @@ import { ensureChart } from '@/utils/chartInit'
 import { SERIES, INK, TOOLTIP_BASE, axisStyle, countAxis, exactNum, barSeries } from '@/utils/chartTheme'
 import { quietError, clearQuietError } from '@/utils/quietToast'
 import { useAutoRefresh } from '@/stores/ui'
-import { fmtMs, compact, fmtQw, fmtInt, fmtTime, fmtTimeShort, fmtClock } from '@/utils/format'
+import { fmtMs, compact, fmtQw, fmtInt, fmtTime, fmtTimeShort, fmtClock, fmtBytes } from '@/utils/format'
 import { throttle } from '@/utils/debounce'
 import { exportRowsCsv } from '@/utils/exportCsv'
 
@@ -730,15 +789,28 @@ async function exportMonthly() {
 function exportCsvMenu({ key }: { key: string | number }) {
   const d = data.value as any
   if (!d) { message.warning('还没有数据，先刷新一次'); return }
-  const label = key === 'daily' ? '按天聚合' : key === 'model' ? '按模型' : '按密钥'
+  const label = key === 'daily' ? '按天聚合' : key === 'model' ? '按模型' : key === 'account' ? '按账号' : '按密钥'
   let head: string[]
   let rows: (string | number)[][]
   if (key === 'daily') {
     head = ['日期', '请求数', 'Token', '失败数']
     rows = (d.daily || []).map((r: any) => [r.day, r.requests, r.total_tokens, r.failed])
-  } else if (key === 'model') {
-    head = ['模型', '请求数', '输入 Token', '输出 Token', '总 Token', '失败数', '平均耗时ms']
-    rows = (d.by_model || []).map((r: any) => [r.model, r.requests, r.input_tokens, r.output_tokens, r.total_tokens, r.failed, r.avg_ms])
+  } else if (key === 'model' || key === 'account') {
+    // 首字/图片列与表格同源（窗口现算的精确分位）。无样本导出空串而不是 0——
+    // 一片 0 会被读成「首字 0ms」，与界面「—」同一纪律
+    const idKey = key === 'model' ? '模型' : '账号'
+    head = [idKey, '请求数', '输入 Token', '输出 Token', '总 Token', '失败数', '平均耗时ms',
+      '首字样本', '首字均值ms', '首字p50', '首字p90',
+      '图片请求', '压缩张数', '缓存命中张数', '图片字节', '压缩前字节']
+    const src = key === 'model' ? (d.by_model || []) : (d.by_account || [])
+    rows = src.map((r: any) => [
+      key === 'model' ? r.model : r.name, r.requests, r.input_tokens, r.output_tokens,
+      r.total_tokens, r.failed, r.avg_ms,
+      r.ttfb_samples || 0, r.ttfb_samples ? r.avg_first_token_ms : '',
+      r.ttfb_samples ? r.ttfb_p50 : '', r.ttfb_samples ? r.ttfb_p90 : '',
+      r.image_requests || 0, r.image_compressed || 0, r.image_cached || 0,
+      r.image_bytes || 0, r.image_bytes_before || 0,
+    ])
   } else {
     head = ['密钥', '请求数', '输入 Token', '输出 Token', '总 Token', '失败数', '平均耗时ms']
     rows = (d.by_key || []).map((r: any) => [r.name, r.requests, r.input_tokens, r.output_tokens, r.total_tokens, r.failed, r.avg_ms])
@@ -945,16 +1017,39 @@ const dayOptions = [
 // 数值列可排序：窗口内模型/密钥按请求数或 Token 倒序看「大头在哪」，
 // 不必在几十行里肉眼找最大值
 const numSorter = (key: string) => (a: any, b: any) => (a[key] || 0) - (b[key] || 0)
+// 首字/图片列（2026-12-16）：数据早就在请求行上，这里第一次按维度开列。
+// 分位数是窗口现算的精确值（最近秩），与上方分桶卡的直方图近似值口径不同，
+//  tooltip 里写明，免得两个 p50 被当成同一个数对不上。
 const modelColumns = [
   { title: '模型', key: 'name' },
-  { title: '请求', key: 'requests', width: '26%', sorter: numSorter('requests') },
-  { title: 'Token', key: 'tokens', width: '26%', sorter: numSorter('tokens') },
+  { title: '请求', key: 'requests', width: '16%', sorter: numSorter('requests') },
+  { title: 'Token', key: 'tokens', width: '16%', sorter: numSorter('tokens') },
+  { title: '首字 p50/p90', key: 'ttfb', width: '22%', sorter: numSorter('ttfb_p90') },
+  { title: '图片', key: 'images', width: '14%', sorter: numSorter('image_requests') },
 ]
 const keyColumns = [
   { title: '密钥', key: 'name' },
   { title: '请求', key: 'requests', width: '26%', sorter: numSorter('requests') },
   { title: 'Token', key: 'tokens', width: '26%', sorter: numSorter('tokens') },
 ]
+// 按账号（请求日志口径）：哪个号跑了多少、首字快不快、图片压在哪个号上
+const reqAccountColumns = [
+  { title: '账号', key: 'name' },
+  { title: '请求', key: 'requests', width: '16%', sorter: numSorter('requests') },
+  { title: 'Token', key: 'tokens', width: '16%', sorter: numSorter('tokens') },
+  { title: '首字 p50/p90', key: 'ttfb', width: '22%', sorter: numSorter('ttfb_p90') },
+  { title: '图片', key: 'images', width: '14%', sorter: numSorter('image_requests') },
+]
+/** 首字单元格：无样本「—」（不是 0ms）；有样本带区间 tooltip 说明样本数 */
+function ttfbCell(r: any) {
+  if (!r.ttfb_samples) return null
+  return { p50: fmtMs(r.ttfb_p50), p90: fmtMs(r.ttfb_p90), tip: `窗口内精确分位（最近秩），样本 ${r.ttfb_samples} 条；均值 ${fmtMs(r.avg_first_token_ms)}` }
+}
+/** 图片单元格：请求数 + 压缩/缓存分列；全零返回 null 显示「—」 */
+function imageCell(r: any) {
+  if (!r.image_requests) return null
+  return { n: r.image_requests, comp: r.image_compressed, cache: r.image_cached, tip: `内联 ${fmtBytes(r.image_bytes)} / 压缩前 ${fmtBytes(r.image_bytes_before)}；压缩 ${r.image_compressed} 张、缓存命中 ${r.image_cached} 张` }
+}
 const accountColumns = [
   { title: '账号', key: 'name' },
   { title: '消耗积分', key: 'consumed', width: '24%' },

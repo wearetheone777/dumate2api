@@ -177,5 +177,5 @@ test('rowsFor visibleOnly：未实测的清单候选不进自动选档', async (
 });
 
 test('SRC 标记集完整', () => {
-  assert.deepEqual(Object.keys(modelinfo.SRC).sort(), ['config', 'desktop', 'measured', 'upstream']);
+  assert.deepEqual(Object.keys(modelinfo.SRC).sort(), ['config', 'desktop', 'measured', 'server', 'upstream']);
 });

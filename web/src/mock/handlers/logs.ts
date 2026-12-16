@@ -6,6 +6,7 @@ import type { MockRoute, MockRequest } from '../types'
 import { seeded } from '../types'
 import type {
   PointsAccountSummary, PointsRecord, PointsRecordsData, ReqLogRow, ReqLogsData,
+  SessionGroup, SessionsData,
 } from '../../api/reqlogs'
 import type { ActivityRecord, DailySummary, RecordsData } from '../../api/records'
 
@@ -464,7 +465,6 @@ function dumateRow(row: ReqLogRow, historical: boolean) {
   row.metering = ''
   row.link = ''
   if (R.chance(0.15)) row.route_group = R.pick(['fast 2/3', '默认 1/2', 'cheap 2/5', 'stable 3/3'])
-  if (R.chance(0.4)) row.session_key = `sess_${R.hex(16)}`
   imageFields(row)
   const acc: Acc = { id: 0, name: row.account }
   if (row.route_group) {
@@ -484,7 +484,6 @@ function qwenRow(row: ReqLogRow) {
   row.account = R.chance(0.9) ? acc.name : ''
   row.metering = ''
   row.link = ''
-  if (R.chance(0.4)) row.session_key = `sess_${R.hex(16)}`
   imageFields(row)
   if (row.model.startsWith('qwen-acp/')) {
     // ACP 会话帧不带 token 计量：tokens 恒 0 是「没数」不是「没花钱」
@@ -521,7 +520,6 @@ function traeworkRow(row: ReqLogRow) {
   if (R.chance(0.9)) row.region = intl ? 'intl' : 'cn' // 区域埋点前的旧行没有这个字段
   row.link = R.pick(['utils_chat', 'utils_chat', 'remote', 'remote', 'solo', ''])
   row.metering = ''
-  if (R.chance(0.4)) row.session_key = `sess_${R.hex(16)}`
   if (R.chance(0.1)) row.route_group = R.pick(['fast 1/3', '默认 2/2'])
   imageFields(row)
   if (row.status === 200 && R.chance(0.85)) {
@@ -561,7 +559,6 @@ function qoderRow(row: ReqLogRow) {
   if (R.chance(0.85)) row.region = intl ? 'intl' : 'cn'
   row.metering = ''
   row.link = ''
-  if (R.chance(0.4)) row.session_key = `sess_${R.hex(16)}`
   imageFields(row)
   // 响应 model 恒为 auto，只有 system_fingerprint 能区分真实后端
   if (row.model === 'auto' && R.chance(0.7)) row.upstream_fingerprint = `fp_${R.hex(R.chance(0.1) ? 56 : 16)}`
@@ -599,7 +596,6 @@ function workbuddyRow(row: ReqLogRow) {
   if (R.chance(0.9)) row.region = intl ? 'intl' : 'cn'
   row.metering = ''
   row.link = ''
-  if (R.chance(0.4)) row.session_key = `sess_${R.hex(16)}`
   imageFields(row)
   if (row.model === 'hunyuan-tts-2.5') {
     row.output_tokens = 0 // 语音合成没有文本 usage
@@ -619,6 +615,59 @@ const SPECS: ChannelSpec[] = [
   { id: 'workbuddy', channel: 'workbuddy', weight: 12, models: WB_MODELS, decorate: workbuddyRow },
 ]
 
+/**
+ * 会话键按**会话**分配，不按行分配。
+ *
+ * 原来五个通道装饰器各写一句 `if (R.chance(0.4)) row.session_key = sess_<随机>`：
+ * 每行独立随机、每行一个新随机串，造出来的形态是「每条会话都只有 1 轮」。
+ * 分组页要看的正是轮次数、跨度、换号次数——那种数据下三列恒为 1 / 0s / 未换号，
+ * 等于这一页从没被验过。所以改成按行序分段：同一段共用一个键，段长有长有短。
+ *
+ * 键形如真实值（`m:` + 20 位 hex，sha1 前缀），不写 `sess_` 这种界面专属前缀——
+ * 假数据长得像真的，才能验出列宽与截断问题。
+ */
+function assignSessions(rows: ReqLogRow[]) {
+  // rows 按时间**降序**（stamps 从最新往回收），所以前段是最近的请求。
+  // 只覆盖前 55%，模拟「session_key 是某次上线才开始写的」——覆盖率因此不是
+  // 100%，分组页那句「这里的条数不等于用过的会话总数」才有数据能验。
+  const upto = Math.floor(rows.length * 0.55)
+  // 换号只能换成**同通道**的账号：把搭子的号名贴到 TRAE 行上，
+  // 分组页的「用到 N 个账号」就成了跨通道串话，看着像 bug 又像真数据
+  const accountsOf = new Map<string, string[]>()
+  for (const r of rows) {
+    if (!r.account) continue
+    const ch = r.channel || 'dumate'
+    const list = accountsOf.get(ch) || []
+    if (!list.includes(r.account)) list.push(r.account)
+    accountsOf.set(ch, list)
+  }
+
+  let i = 0
+  while (i < upto) {
+    // 四成请求不属于任何会话（单发调用、健康探针、CLI 单次问答）
+    if (R.chance(0.4)) { i++; continue }
+    const ch = rows[i].channel || 'dumate'
+    const pool = accountsOf.get(ch) || []
+    const turns = R.pick([1, 1, 2, 2, 3, 4, 5, 8, 13])
+    const key = `m:${R.hex(20)}`
+    // 约六分之一的多轮会话中途换号（粘性失效 / 账号进冷却被摘掉）
+    const switchAt = turns > 1 && pool.length > 1 && R.chance(0.16) ? R.int(1, turns - 1) : -1
+    const alt = pool.find((n) => n !== rows[i].account) || ''
+    let t = 0
+    for (; t < turns && i + t < rows.length; t++) {
+      const row = rows[i + t]
+      // 段不跨通道：一条会话自始至终只打一个上游
+      if ((row.channel || 'dumate') !== ch) break
+      row.session_key = key
+      // attempts 刻意不跟着改：它是逐次选号的原始记录，回填等于编造历史
+      if (switchAt >= 0 && t >= switchAt && alt) row.account = alt
+    }
+    // 按实际分配数推进（跨通道 break 时少于 turns）；一步都没分成就挪一格，
+    // 否则这个 while 永远出不去
+    i += Math.max(1, t)
+  }
+}
+
 function buildReqRows(): ReqLogRow[] {
   const now = Date.now()
   // 从新到旧往回走：9 点后密、凌晨稀（指数间隔），走满 14 天为止。间隔不做
@@ -635,7 +684,7 @@ function buildReqRows(): ReqLogRow[] {
   }
 
   const seen: Record<string, number> = {}
-  return stamps.map((at) => {
+  const rows = stamps.map((at) => {
     // 权重合计 100，按比例抽通道
     let x = R.next() * 100
     const spec = SPECS.find((s) => (x -= s.weight) < 0) ?? SPECS[SPECS.length - 1]
@@ -647,6 +696,10 @@ function buildReqRows(): ReqLogRow[] {
     if (k % 2 === 0) lateEdge(row, kind)
     return prune(row)
   })
+  // 会话键必须在 prune 之后统一分配：各通道装饰器各写一份会让同一个键在
+  // 不同通道里重复出现（分组会把两条无关会话并成一条），且段长无法控制
+  assignSessions(rows)
+  return rows
 }
 
 let reqRows: ReqLogRow[] | null = null
@@ -662,6 +715,9 @@ function listReqLogs(req: MockRequest): ReqLogsData {
   const regionRaw = (q.get('region') || '').toLowerCase()
   const region = regionRaw === 'cn' || regionRaw === 'intl' ? regionRaw : ''
   const regional = ch === 'traework' || ch === 'qoder' || ch === 'workbuddy'
+  // 会话筛选（分组页点行跳过来）：不接这个参数的话，mock 下那条链路永远
+  // 显示全量行，「只看这一条会话」的标记与计数就验不到
+  const session = (q.get('session') || '').trim().slice(0, 64)
   const since = Date.now() - days * DAY
 
   const all = (reqRows ??= buildReqRows()).filter((r) => {
@@ -670,6 +726,7 @@ function listReqLogs(req: MockRequest): ReqLogsData {
     if (ch && !(ch === 'dumate' ? !r.channel || r.channel === 'dumate' : r.channel === ch)) return false
     // 「国内」包含 region 缺失的行；「国际」只看明确 intl 的行
     if (region && regional && (r.region === 'intl' ? 'intl' : 'cn') !== region) return false
+    if (session && String(r.session_key || '') !== session) return false
     if (type === 'ok') return r.status >= 200 && r.status < 400
     if (type === 'err') return r.status >= 400 || r.status === 0
     return true
@@ -680,6 +737,7 @@ function listReqLogs(req: MockRequest): ReqLogsData {
     limit,
     offset,
     channel: ch,
+    session: session || undefined,
     note: '记录由网关逐条落盘，主文件最多 32MB；归档 .1 可配置天数/行数上限，老记录可能已被清理。',
   }
 }
@@ -1002,6 +1060,95 @@ function dailySummary(rows: ActivityRecord[], since: number): DailySummary[] {
   return [...by.values()]
 }
 
+/**
+ * 会话分组（GET /reqlogs/sessions）。分组口径与后端 routes/reqlogs.js 一致：
+ * 只统计有键的行，空键整体排除（当成一个会话会造出吞掉全部历史行的假桶），
+ * 覆盖率原样给出。换号次数 = 不同账号数 - 1。
+ */
+function listSessions(req: MockRequest): SessionsData {
+  const q = req.query
+  const days = clamp(qi(q, 'days', 7), 1, 90)
+  const chRaw = (q.get('channel') || '').trim()
+  const ch = SPECS.some((s) => s.channel === chRaw) ? (chRaw as Channel) : ''
+  const since = Date.now() - days * DAY
+
+  const map = new Map<string, SessionGroup & { _accounts: Set<string>; _accountEvents: Array<{ ts: number; account: string; seq: number }>; _missingAccountRows: number; _models: Set<string>; _channels: Set<string>; _msSum: number; _msN: number }>()
+  let totalRows = 0
+  let keyedRows = 0
+  for (const r of (reqRows ??= buildReqRows())) {
+    if (r.ts < since) continue
+    if (ch && !(ch === 'dumate' ? !r.channel || r.channel === 'dumate' : r.channel === ch)) continue
+    totalRows++
+    const key = String(r.session_key || '')
+    if (!key) continue
+    keyedRows++
+    let s = map.get(key)
+    if (!s) {
+      s = {
+        session_key: key, turns: 0, failed: 0, tokens: 0, account_count: 0, switches: 0,
+        accounts: [], models: [], channels: [], first_ts: r.ts, last_ts: r.ts,
+        duration_ms: 0, avg_ms: null,
+        _accounts: new Set(), _accountEvents: [], _missingAccountRows: 0,
+        _models: new Set(), _channels: new Set(), _msSum: 0, _msN: 0,
+      }
+      map.set(key, s)
+    }
+    s.turns++
+    if (r.status >= 400 || r.status === 0) s.failed++
+    s.tokens += r.total_tokens || 0
+    s._msSum += r.ms || 0
+    if (r.ms) s._msN++
+    if (r.account) {
+      s._accounts.add(r.account)
+      s._accountEvents.push({ ts: r.ts, account: r.account, seq: s._accountEvents.length })
+    } else {
+      s._missingAccountRows++
+    }
+    if (r.model) s._models.add(r.model)
+    if (r.channel) s._channels.add(r.channel)
+    if (r.ts < s.first_ts) s.first_ts = r.ts
+    if (r.ts > s.last_ts) s.last_ts = r.ts
+  }
+
+  const sessions: SessionGroup[] = Array.from(map.values())
+    .map(({ _accounts, _accountEvents, _missingAccountRows, _models, _channels, _msSum, _msN, ...s }) => {
+      // 与后端同口径：时间正序，同毫秒用 seq 反向定序（seq 大 = 更旧）
+      const events = _accountEvents.sort((a, b) => a.ts - b.ts || b.seq - a.seq)
+      let switches: number | null = null
+      if (_missingAccountRows === 0 && events.length > 0) {
+        switches = 0
+        for (let i = 1; i < events.length; i++) {
+          if (events[i].account !== events[i - 1].account) switches++
+        }
+      }
+      return {
+        ...s,
+        account_count: _accounts.size,
+        switches,
+        accounts: Array.from(_accounts).slice(0, 6),
+        models: Array.from(_models).slice(0, 6),
+        channels: Array.from(_channels),
+        duration_ms: s.last_ts - s.first_ts,
+        avg_ms: _msN ? Math.round(_msSum / _msN) : null,
+      }
+    })
+    .sort((a, b) => b.last_ts - a.last_ts || b.turns - a.turns)
+
+  return {
+    days,
+    channel: ch,
+    sessions,
+    total: sessions.length,
+    coverage: {
+      total_rows: totalRows,
+      keyed_rows: keyedRows,
+      share: totalRows ? Math.round((keyedRows / totalRows) * 1000) / 10 : 0,
+    },
+    note: 'session_key 是 system + 首条 user + 首条 assistant 的内容指纹，不是会话 id：'
+      + '同样的开场白隔几天再出现会落进同一行，所以「跨度」可能远大于一次连续对话。',
+  }
+}
+
 function listActivity(req: MockRequest): RecordsData {
   const q = req.query
   const limit = clamp(qi(q, 'limit', 200) || 200, 1, 1000)
@@ -1026,6 +1173,7 @@ function listActivity(req: MockRequest): RecordsData {
 
 export default [
   { method: 'GET', path: '/reqlogs', handler: listReqLogs },
+  { method: 'GET', path: '/reqlogs/sessions', handler: listSessions },
   { method: 'GET', path: '/reqlogs/points-records', handler: listPointsRecords },
   { method: 'GET', path: '/web-accounts/records', handler: listActivity },
 ] satisfies MockRoute[]

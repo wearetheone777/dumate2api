@@ -4,13 +4,21 @@
 > 行为的**实测依据、口径推导、踩坑原文在对应通道文档**（见末尾「细节正文在哪」），本页不重述——
 > 同一事实写两份迟早不一致。
 >
-> 覆盖面提醒：`npm run verify`（`node test/run-all.js`）会自动发现 `test/verify-*.js` **全部 57 个**，
+> 覆盖面提醒：`npm run verify`（`node test/run-all.js`）会自动发现 `test/verify-*.js` 全部脚本，
 > `npm test` 跑顶层 `test/*.test.js` + `test/unit/*.test.js`。所以本页是**定向复测用的索引**，
 > 不是手抄整套回归。全量跑偶有因并发负载/环境串扰失败的，**单跑复核——单跑绿就不是回归**。
 
 **通用前提**：下列脚本**全部离线**——不需要起任何服务，多数也不需要账号与网络。
 每个用例自带 `DUMATE_POOL_STATE` 临时文件隔离；读 livecfg 的模块在测试里必须钉住
 `DUMATE_ADMIN_DATA`，否则本机面板配置会让断言机器相关。
+
+**⚠ 会发请求的测试必须把 `DUMATE_ADMIN_DATA` 指到临时目录（`test/helpers/tmpdir.js` 的
+`tmpDir()`），不许用仓库 `data/`。** 2026-12-16 实测：几个起真 `server.js` / 调 chatlab
+路由的脚本钉在 `data/`，每跑一次回归就往真实 `data/requests.jsonl` 追加假行——累计
+污染 1330 条 `env:DUMATE2API_KEY`（ua/account 全空）+ 388 条 `tok=10+5` 的 chatlab
+固定回包，把日志与 `/sessions` 的 coverage/`switches` 统计一起带偏。已修
+`verify-fallback-stream-pipe` / `verify-dumate-source` / `verify-dumate-discovered-port` /
+`verify-chatlab-channel` 四个，静态防回归在 `test/unit/test-data-isolation.test.js`（3 项）。
 
 ## 跨通道
 
@@ -19,6 +27,7 @@
 | `node test/verify-channel.js` | 通道过滤（复用管理端路由与 qwenwork 模块读落盘数据，12 项）：搭子/千问过滤、历史记录归属、积分 `req_id` 配对。**改完通道相关代码先跑它** |
 | `node test/verify-stream-error-termination.js` | 直连通道失败必须让翻译器收尾而非裸 `res.end()`（崩溃级，11 项）。`FAKE_QODER_MODE=post\|pre` 两种错误形态：`post` 先吐一帧再报错（与 `err.sent` 同形），`pre` 一帧都不吐就报错（模拟额度耗尽） |
 | `node test/verify-display-name.js` | 搭子账号显示名解析：占位名识别、优先级、空值边界 |
+| `node test/verify-session-key-logging.js` | 四个协议入口都必须把会话键落进请求日志（12 项，起子进程网关 + 假后端）。锁两件事：**漏一个入口不会报错**，只会让那条通道的行恒空（2026-12-16 实测搭子占日志七成全是空键）；**跨协议同口径**——同一段对话经 OpenAI chat / Responses / Anthropic / Google 进来必须得到同一个键。另带两个反向对照：换 system 要换键、取不到首条 user 要留空 |
 
 ## 千问
 

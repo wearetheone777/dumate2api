@@ -106,7 +106,11 @@ require.cache[fallbackPath].exports = fakeFallback;
 process.env.DUMATE2API_PORT = String(PORT);
 process.env.DUMATE2API_HOST = '127.0.0.1';
 process.env.DUMATE_AUTOSTART = 'off';
-process.env.DUMATE_ADMIN_DATA = path.join(ROOT, 'data');
+// **隔离数据目录**：这里会真发几条请求，server.js 的 logRequest 会把它们写进
+// `data/requests.jsonl`。指到仓库 data/ 等于每跑一次回归就往真实请求日志
+// 追加 3 条假行（实测积了上千条），把日志与 /sessions 的统计一起污染。
+const { tmpDir } = require('./helpers/tmpdir');
+process.env.DUMATE_ADMIN_DATA = tmpDir('fallback-pipe');
 // 2026-11-01 起模型端点强制鉴权——测试用 env 密钥，post() 里带上
 process.env.DUMATE2API_KEY = 'test-key-fallback';
 require(path.join(ROOT, 'src/server.js'));
