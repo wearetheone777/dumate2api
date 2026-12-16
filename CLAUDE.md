@@ -65,7 +65,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | **TRAE 调研（2026-11-16）的落地总览 + 发布评估** | `docs/LANDING-2026-11-16.md`（调研：`docs/GITHUB-TRAE-RESEARCH-2026-11-16.md`）。**问「这一轮做了什么/能不能发版」先看它** |
 | 完整使用说明（面向使用者，非开发向） | `docs/USER_MANUAL.md` |
 | **2026-11 各落地批次全文**（实测依据、验证命令、踩坑细节；2026-11-23 从 CLAUDE.md 逐字归档） | `docs/LANDING-ARCHIVE-2026-11.md`。**查某项行为「为什么是这样」先看它** |
-| **离线验证脚本索引**（改完哪块该单点跑哪个脚本、它锁哪条不变量、两个共同坑） | `docs/TEST-INDEX.md`。57 个 `test/verify-*.js` 由 `npm run verify` 自动发现，**不用照它手抄整套回归** |
+| **离线验证脚本索引**（改完哪块该单点跑哪个脚本、它锁哪条不变量、两个共同坑） | `docs/TEST-INDEX.md`。全部 `test/verify-*.js` 由 `npm run verify` 自动发现，**不用照它手抄整套回归** |
 | 新上游接入模板（通道七件套骨架 + 五步清单） | `templates/channel-skel/README.md`（底本 `src/qoder/`） |
 
 ### 改动前必读的五条
@@ -193,7 +193,7 @@ DUMATE2API_PORT=9080 node src/server.js
 **专项离线验证脚本的索引在 `docs/TEST-INDEX.md`**——改完某块代码该单点跑哪个脚本、
 它锁的是哪条不变量、以及两个共同坑（repair 系列**用例之间要 `pool.revive()`**，
 `verify-qoder-error-surface.js` **必须自带临时池文件**否则后续用例选不到账号）。
-**不需要照它手动执行**：57 个 `test/verify-*.js` 由 `npm run verify` 自动发现并跑，
+**不需要照它手动执行**：全部 `test/verify-*.js` 由 `npm run verify` 自动发现并跑，
 `test/unit/*.test.js` 与顶层 `test/*.test.js` 由 `npm test` 跑。每项行为的实测依据与
 口径推导在对应通道文档（Qoder 2026-11-08 融合批、P2-19/P2-20、P2-24 协议杂项批、
 P1-10 订阅周期、P2-17 用量分析、P2-21 安全加固——全在 `docs/CHANNEL-QODER.md` 同名节）。

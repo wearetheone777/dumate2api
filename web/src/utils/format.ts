@@ -59,6 +59,20 @@ export function fmtMs(ms: number | null | undefined): string {
   return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms}ms`
 }
 
+/**
+ * 时间跨度（不是耗时）：分钟级会话用 s/m/h 三档，够读且不出现「3600s」。
+ * 与 fmtMs 分工明确——那个量的是单次请求（毫秒有意义），这个量的是一串请求
+ * 从首轮到末轮之间跨了多久（毫秒位没有信息量，写出来只会吵眼）。
+ */
+export function fmtDur(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return '—'
+  if (ms < 60_000) return `${Math.round(ms / 1000)}s`
+  if (ms < 3_600_000) return `${Math.round(ms / 60_000)}m`
+  const h = Math.floor(ms / 3_600_000)
+  const m = Math.round((ms % 3_600_000) / 60_000)
+  return m ? `${h}h${m}m` : `${h}h`
+}
+
 /** 文本版紧凑数：12.3K / 4.56M / 1.23B（轴上用的在 chartTheme.compactNum，别混用） */
 export function compact(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return '—'
