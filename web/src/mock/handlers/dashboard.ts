@@ -479,6 +479,17 @@ interface Bucket {
   avg_ms: number
   avg_first_token_ms: number | null
   first_token_samples: number
+  // 用量页 2026-12-16 新列（真实接口恒有这些字段，mock 必须一起造，
+  // 否则 dev:mock 下新列全空 = 布局问题看不出来）。分位数 mock 不求真值，
+  // 按均值派生的确定性近似；形态覆盖要紧的是 无样本=null 与 图片=0
+  ttfb_samples: number
+  ttfb_p50: number | null
+  ttfb_p90: number | null
+  image_requests: number
+  image_compressed: number
+  image_cached: number
+  image_bytes: number
+  image_bytes_before: number
 }
 
 function buckets(a: Agg, ws: number[], inShare: number): Bucket[] {
@@ -488,16 +499,32 @@ function buckets(a: Agg, ws: number[], inShare: number): Bucket[] {
   const ms = split(a.msSum, ws)
   const ft = split(a.ftSum, ws)
   const ftn = split(a.ftN, ws)
-  return ws.map((_, i) => ({
-    requests: req[i],
-    total_tokens: tok[i],
-    input_tokens: Math.round(tok[i] * inShare),
-    output_tokens: tok[i] - Math.round(tok[i] * inShare),
-    failed: fail[i],
-    avg_ms: req[i] ? round(ms[i] / req[i], 1) : 0,
-    avg_first_token_ms: ftn[i] ? round(ft[i] / ftn[i]) : null,
-    first_token_samples: ftn[i],
-  }))
+  return ws.map((_, i) => {
+    const avgFt = ftn[i] ? round(ft[i] / ftn[i]) : null
+    // 图片形态刻意做成「有的桶有、有的桶没有」：全零会让新列在 dev:mock 下
+    // 永远显示「—」，看不出列宽/换行问题。按桶序号取模，确定性可复现
+    const hasImg = req[i] > 0 && i % 3 === 0
+    const imgReqs = hasImg ? Math.max(1, Math.round(req[i] * 0.12)) : 0
+    const imgBytes = hasImg ? imgReqs * 420_000 : 0
+    return {
+      requests: req[i],
+      total_tokens: tok[i],
+      input_tokens: Math.round(tok[i] * inShare),
+      output_tokens: tok[i] - Math.round(tok[i] * inShare),
+      failed: fail[i],
+      avg_ms: req[i] ? round(ms[i] / req[i], 1) : 0,
+      avg_first_token_ms: avgFt,
+      first_token_samples: ftn[i],
+      ttfb_samples: ftn[i],
+      ttfb_p50: avgFt == null ? null : round(avgFt * 0.9),
+      ttfb_p90: avgFt == null ? null : round(avgFt * 1.8),
+      image_requests: imgReqs,
+      image_compressed: hasImg ? Math.round(imgReqs * 0.7) : 0,
+      image_cached: hasImg ? Math.round(imgReqs * 0.2) : 0,
+      image_bytes: hasImg ? Math.round(imgBytes * 0.18) : 0,
+      image_bytes_before: imgBytes,
+    }
+  })
 }
 
 const jitter = (list: Array<[string, number]>, rnd: () => number) => list.map(([, w]) => w * (0.6 + rnd() * 0.8))
@@ -520,9 +547,17 @@ function merge<T extends Bucket>(parts: T[], keyOf: (r: T) => string, build: (b:
     o.row.output_tokens += r.output_tokens
     o.row.failed += r.failed
     o.row.first_token_samples += r.first_token_samples
+    // 计数型字段直接相加（图片/首字样本），均值型走加权，分位数合并后重派生
+    o.row.ttfb_samples += r.ttfb_samples
+    o.row.image_requests += r.image_requests
+    o.row.image_compressed += r.image_compressed
+    o.row.image_cached += r.image_cached
+    o.row.image_bytes += r.image_bytes
+    o.row.image_bytes_before += r.image_bytes_before
   }
   const out: T[] = []
   for (const { row, ms, ft } of Array.from(acc.values())) {
+    const avgFt = row.first_token_samples ? round(ft / row.first_token_samples) : null
     out.push(
       build(
         {
@@ -532,8 +567,16 @@ function merge<T extends Bucket>(parts: T[], keyOf: (r: T) => string, build: (b:
           output_tokens: row.output_tokens,
           failed: row.failed,
           avg_ms: row.requests ? round(ms / row.requests, 1) : 0,
-          avg_first_token_ms: row.first_token_samples ? round(ft / row.first_token_samples) : null,
+          avg_first_token_ms: avgFt,
           first_token_samples: row.first_token_samples,
+          ttfb_samples: row.ttfb_samples,
+          ttfb_p50: avgFt == null ? null : round(avgFt * 0.9),
+          ttfb_p90: avgFt == null ? null : round(avgFt * 1.8),
+          image_requests: row.image_requests,
+          image_compressed: row.image_compressed,
+          image_cached: row.image_cached,
+          image_bytes: row.image_bytes,
+          image_bytes_before: row.image_bytes_before,
         },
         keyOf(row),
       ),
@@ -598,6 +641,35 @@ const POINT_BY_ACCT: Array<{ id: number; name: string; ok: boolean; consumed_poi
   { id: 34, name: 'crow', ok: false, error: '上游限流 429 Too Many Requests（积分服务繁忙，请稍后重试）' },
 ]
 
+// 按账号（请求日志口径）的权重表。名字复用积分账单那批，但**刻意多一行
+// (未知)**——真实日志里 channel/account 字段上线前的历史行就是这个形态，
+// mock 不覆盖它，就看不出「未知」行把排序和列宽带偏的问题
+const ACCT_LOG: Array<[string, number]> = [
+  ['zhouyang_1024', 30],
+  ['小鹿🦌（测试）', 24],
+  ['albee_backup', 16],
+  [LONG_NAME, 12],
+  ['(未知)', 10],
+  ['备用号-02', 5],
+  ['crow', 3],
+]
+
+function accountRows(ch: string, region: string, days: number, rnd: () => number): KeyRow[] {
+  if (ch) {
+    return buckets(win(ch, region, days), jitter(ACCT_LOG, rnd), SPECS[ch].in)
+      .map((b, i) => ({ name: ACCT_LOG[i][0], ...b }))
+      .filter((a) => a.requests > 0)
+      .sort(byTokens)
+  }
+  const parts: KeyRow[] = []
+  for (const c of ALL) {
+    parts.push(...buckets(win(c, region, days), jitter(ACCT_LOG, rnd), SPECS[c].in).map((b, i) => ({ name: ACCT_LOG[i][0], ...b })))
+  }
+  return merge(parts, (a) => a.name, (b, name) => ({ name, ...b }))
+    .filter((a) => a.requests > 0)
+    .sort(byTokens)
+}
+
 function todayCard(last: DayRow, models: ModelRow[], dumate: boolean): UsageToday {
   const top = models.slice(0, 5)
   const toks = split(last.input + last.output, top.map((m) => m.total_tokens))
@@ -629,6 +701,7 @@ function usageOverview(req: MockRequest): UsageOverview {
   const dumate = ch === '' || ch === 'dumate'
   const models = modelRows(ch, region, days, rnd)
   const keys = keyRows(ch, region, days, rnd)
+  const accounts = accountRows(ch, region, days, rnd)
   const week = aggOf(rows.slice(-7))
   const consumed = POINT_BY_ACCT.reduce((s, p) => s + (p.consumed_points || 0), 0)
 
@@ -683,6 +756,7 @@ function usageOverview(req: MockRequest): UsageOverview {
     by_model: models,
     by_channel,
     by_key: keys,
+    by_account: accounts,
     points_by_account: dumate ? POINT_BY_ACCT : [],
     points_cache: dumate ? { cached: true, cached_at: Date.now() - 4.5 * MIN } : null,
     note,

@@ -88,13 +88,31 @@ function loadRows(days, ch, region) {
   return rows;
 }
 
-// 把一组请求聚合成一行统计
+// 精确分位数（最近秩）：明细就在手上，不用像 usage-agg 那样退回直方图近似。
+// 口径与 usage-agg 的分桶上界不同源是故意的——这里是窗口现算的精确值，
+// 那边是跨轮转保留的近似值，页面各标各的，不混显。空数组返回 null（无样本
+// ≠ 0ms，与 ttfb 全链路同一纪律）。
+function percentile(sorted, q) {
+  if (!sorted.length) return null;
+  const idx = Math.max(0, Math.ceil(q * sorted.length) - 1);
+  return sorted[idx];
+}
+
+// 把一组请求聚合成一行统计。
+// ttfb 与图片列（2026-12-16）：数据早在行上（first_token_ms / image_* 一族），
+// 只是没按维度聚合——排「哪个模型首字慢」「压缩有没有生效」都落在这。
+// 无样本一律 null 不是 0；image_compressed 与 image_cached 分开累加，
+// 两者同 0 但字节变小 = 缓存命中，混成一个数就说不清了。
 function bucket(rows, keyFn, labelKey) {
   const map = {};
   for (const r of rows) {
     const k = keyFn(r) || '(未知)';
     if (!map[k]) {
-      map[k] = { [labelKey]: k, requests: 0, total_tokens: 0, input_tokens: 0, output_tokens: 0, failed: 0, total_ms: 0 };
+      map[k] = {
+        [labelKey]: k, requests: 0, total_tokens: 0, input_tokens: 0, output_tokens: 0,
+        failed: 0, total_ms: 0, _ft: [], _imgReqs: 0, _imgCompressed: 0, _imgCached: 0,
+        _imgBytes: 0, _imgBytesBefore: 0,
+      };
     }
     const b = map[k];
     b.requests++;
@@ -103,8 +121,33 @@ function bucket(rows, keyFn, labelKey) {
     b.output_tokens += r.output_tokens || 0;
     b.total_ms += r.ms || 0;
     if (r.status >= 400 || r.status === 0) b.failed++;
+    if (r.first_token_ms != null) b._ft.push(r.first_token_ms);
+    if (r.image_count > 0) {
+      b._imgReqs++;
+      b._imgCompressed += r.image_compressed || 0;
+      b._imgCached += r.image_cached || 0;
+      b._imgBytes += r.image_bytes || 0;
+      b._imgBytesBefore += r.image_bytes_before || 0;
+    }
   }
-  return Object.values(map).map((b) => ({ ...b, avg_ms: b.requests ? Math.round(b.total_ms / b.requests) : 0 }));
+  return Object.values(map).map((b) => {
+    const ft = b._ft.sort((x, y) => x - y);
+    const out = {
+      ...b,
+      avg_ms: b.requests ? Math.round(b.total_ms / b.requests) : 0,
+      ttfb_samples: ft.length,
+      avg_first_token_ms: ft.length ? Math.round(ft.reduce((s, x) => s + x, 0) / ft.length) : null,
+      ttfb_p50: percentile(ft, 0.5),
+      ttfb_p90: percentile(ft, 0.9),
+      image_requests: b._imgReqs,
+      image_compressed: b._imgCompressed,
+      image_cached: b._imgCached,
+      image_bytes: b._imgBytes,
+      image_bytes_before: b._imgBytesBefore,
+      _ft: undefined,
+    };
+    return out;
+  });
 }
 
 const routes = [
@@ -214,6 +257,10 @@ const routes = [
         .sort((a, b) => b.total_tokens - a.total_tokens);
       const byKey = bucket(rows, (r) => r.key || (r.key_id ? `key-${r.key_id}` : '未使用密钥'), 'name')
         .sort((a, b) => b.total_tokens - a.total_tokens);
+      // 按上游账号（2026-12-16）：排「哪个号慢/哪个号在吃图片」用。
+      // 行上没有 account 的历史记录归 (未知)，不并入任何一个真号。
+      const byAccount = bucket(rows, (r) => r.account, 'name')
+        .sort((a, b) => b.total_tokens - a.total_tokens);
 
       // 活跃密钥：有实际请求的密钥数量。日志里 key_id=0 表示未启用鉴权，
       // 那种情况下没有「密钥」可言，如实返回 0 而不是编一个。
@@ -268,6 +315,9 @@ const routes = [
         daily,
         by_model: byModel,
         by_key: byKey,
+        // 请求日志口径的按账号（与 points_by_account 的上游账单口径不同：
+        // 这里是「哪个号跑了多少请求/首字多快」，那里是「哪个号扣了多少积分」）
+        by_account: byAccount,
         // 已按单通道过滤时不再返回「按通道」——那只会得到一行自己的数据
         by_channel: ch ? [] : byChannel,
         // 各账号的积分消耗，供「按账号」视图。仅搭子有上游账单

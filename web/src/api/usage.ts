@@ -39,6 +39,17 @@ export interface UsageBucket {
   output_tokens: number
   failed: number
   avg_ms: number
+  /** 首字精确分位（窗口现算，与 usage-agg 的直方图近似不同源）：无样本 null 不是 0 */
+  ttfb_samples: number
+  avg_first_token_ms: number | null
+  ttfb_p50: number | null
+  ttfb_p90: number | null
+  /** 图片观测（P1-6）：compressed 与 cached 分列——同 0 但字节变小只有缓存命中一种解释 */
+  image_requests: number
+  image_compressed: number
+  image_cached: number
+  image_bytes: number
+  image_bytes_before: number
 }
 
 export interface UsageByChannel {
@@ -83,6 +94,11 @@ export interface UsageOverview {
    */
   by_channel: UsageByChannel[]
   by_key: UsageByKey[]
+  /**
+   * 请求日志口径的按账号（哪个号跑了多少请求/首字多快）。
+   * 与 points_by_account（上游账单口径）不是一回事，别互相替代。
+   */
+  by_account: UsageByKey[]
   points_by_account: UsagePointsAccount[]
   /** 积分账单缓存元数据（批次二十）：cached=true 时前端必须标「缓存于」；
    *  cached=false = 刚现算过（后台已重新预热）；非搭子通道为 null */
