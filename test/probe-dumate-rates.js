@@ -22,6 +22,7 @@ const accounts = require('../src/accounts');
 const web = require('../src/dumate-web');
 const webPool = require('../src/web-pool');
 const catalog = require('../src/dumate-catalog');
+const billing = require('../src/dumate-billing');
 
 const GATEWAY = 'dumate-svc.baidu.com';
 const CHAT_PATH = '/gateway/apis/v1/chat/completions';
@@ -106,8 +107,13 @@ async function measure(cookie, token, model, agent = null) {
 }
 
 (async () => {
-  const args = process.argv.slice(2).filter((a) => a !== '--append');
-  const append = process.argv.includes('--append');
+  const argv = process.argv.slice(2);
+  const append = argv.includes('--append');
+  // --account <id>：排队限流是按账号的，某个账号的模型被限流时换号补测
+  const acctIdx = argv.indexOf('--account');
+  const acctId = acctIdx >= 0 ? argv[acctIdx + 1] : null;
+  const args = argv.filter((a, i) => a !== '--append'
+    && a !== '--account' && !(acctIdx >= 0 && i === acctIdx + 1));
   let models;
   if (args[0] === '--all') models = catalog.ids();
   else if (args.length) models = args;
@@ -115,10 +121,15 @@ async function measure(cookie, token, model, agent = null) {
 
   const list = accounts.list() || [];
   if (!list.length) { console.error('账号池空——先在管理端加一个网页凭证账号'); process.exit(2); }
+  const pick = acctId ? list.find((a) => String(a.id) === String(acctId)) : list[0];
+  if (!pick) {
+    console.error(`账号 ${acctId} 不存在（现有：${list.map((a) => `${a.id}:${a.name}`).join('、')}）`);
+    process.exit(2);
+  }
   // 用**原始账号记录**（getRaw）：toPublic 的 proxy 已脱敏，合成 {id,cookie}
   // 又丢掉 proxy 字段——两者都会让 getToken / agentFor 拿到假账号，绑定代理
   // 的账号于是绕过出口或取票失败（review #15）。
-  const raw = accounts.getRaw(list[0].id);
+  const raw = accounts.getRaw(pick.id);
   if (!raw || !raw.cookie) { console.error('拿不到账号原始记录（含 cookie）'); process.exit(2); }
   const cookie = raw.cookie;
   let agent = null;
@@ -128,13 +139,21 @@ async function measure(cookie, token, model, agent = null) {
   }
   const t = await webPool.getToken(raw, true, agent);
   if (!t.ok) { console.error('取 token 失败：' + t.error); process.exit(3); }
-  console.log(`账号 ${list[0].id} / ${list[0].name} | 待测 ${models.length} 个模型\n`);
+  console.log(`账号 ${pick.id} / ${pick.name} | 待测 ${models.length} 个模型\n`);
 
   const rows = [];
   for (const m of models) {
     try {
       const r = await measure(cookie, t.token, m, agent);
       rows.push(r);
+      // 同步进模型页读的那份缓存（dumate-rate-cache.json）：模型页的
+      // 「消耗倍率（实测）」列与「倍率 高→低」排序都按它取数。
+      // 键归一到真实后端（saveRateEntry 内部 backendOf），口径标 pointsPerKOut。
+      billing.saveRateEntry(m, {
+        pointsPerKOut: r.pointsPerKOut,
+        ...(r.pointsPerKIn != null ? { pointsPerKIn: r.pointsPerKIn } : {}),
+        tokens: r.tokens,
+      });
       process.stderr.write('.');
     } catch (e) {
       rows.push({ model: m, error: String(e.message).slice(0, 120) });
@@ -164,7 +183,7 @@ async function measure(cookie, token, model, agent = null) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(OUT, JSON.stringify({
     at: new Date().toISOString(),
-    account: { id: list[0].id, name: list[0].name },
+    account: { id: pick.id, name: pick.name },
     unit: 'points per 1k OUTPUT tokens (two-point slope)',
     basis: basis ? 'model-text' : null,
     rows: finalRows,

@@ -58,6 +58,7 @@ function writeSource(extra) {
     // —— 应排除 ——
     'model-artifact-validate': { id: 'model-artifact-validate', limit: { context: 1000, output: 100 } },
     'llm-mock': { id: 'llm-mock', limit: { context: 1000, output: 100 } },
+    'tmp1-model-text': { id: 'tmp1-model-text', limit: { context: 1000, output: 100 } },
     'text-embedding-3': { id: 'text-embedding-3', limit: { context: 1000, output: 100 } },
     'bge-reranker': { id: 'bge-reranker', limit: { context: 1000, output: 100 } },
     'ocr-v2': { id: 'ocr-v2', limit: { context: 1000, output: 100 } },
@@ -66,6 +67,8 @@ function writeSource(extra) {
     'no-output': { id: 'no-output', limit: { context: 1000 } },
     // 输入模态不含 text → 跳过
     'image-only': { id: 'image-only', limit: { context: 1000, output: 100 }, modalities: { input: ['image'] } },
+    // thinking 档位（2026-12-07 客户端新字段）
+    'glm-54': { id: 'glm-54', limit: { context: 1000, output: 100 }, thinking: { mode: 'always', levels: ['low', 'medium', 'high'], default_effort: 'medium' } },
   }, extra || {});
   fs.writeFileSync(SRC, JSON.stringify({ provider: { QianfanPersonalQuota: { models } } }), 'utf8');
 }
@@ -83,12 +86,14 @@ check('应保留项全部在（model-text / kimi-k31 / only-input）',
 check('显示别名去重（glm-5 被丢）', !got.has('glm-5'));
 check('model-* 排除（model-text 例外，model-artifact-validate 被丢）',
   got.has('model-text') && !got.has('model-artifact-validate'));
-check('mock / embedding / reranker / ocr / dumate-image 全排除',
+check('mock / embedding / reranker / ocr / dumate-image / tmp* 全排除',
   !got.has('llm-mock') && !got.has('text-embedding-3') && !got.has('bge-reranker')
-  && !got.has('ocr-v2') && !got.has('dumate-image2.2'));
+  && !got.has('ocr-v2') && !got.has('dumate-image2.2') && !got.has('tmp1-model-text'));
 check('缺 output 的跳过', !got.has('no-output'));
 check('输入模态不含 text 的跳过', !got.has('image-only'));
 check('limit.context 缺失时取 limit.input', catalog.get('only-input').limit.context === 500);
+check('thinking 档位导入 reasoning/variants', !!catalog.get('glm-54').reasoning
+  && Object.keys(catalog.get('glm-54').variants || {}).join(',') === 'low,medium,high');
 
 // ---------------- ② 防注入 ----------------
 const raw = JSON.stringify(catalog.load().models);
@@ -118,7 +123,7 @@ fs.rmSync(SNAP);
 catalog.resetCache();
 const viaDefault = catalog.load();
 check('源与快照都缺 → 降级 default', viaDefault.source === 'default', viaDefault.source);
-check('包内默认是 22 条', Object.keys(viaDefault.models).length === 22, String(Object.keys(viaDefault.models).length));
+check('包内默认是 33 条', Object.keys(viaDefault.models).length === 33, String(Object.keys(viaDefault.models).length));
 
 // ---------------- ④ 篡改快照仍被清洗 ----------------
 fs.writeFileSync(SNAP, JSON.stringify({
@@ -160,8 +165,9 @@ check('catalogExposed 不含 exposed 里已有的条目',
 // 根本不在清单里，所以不能直接用 cfg.exposed.length 减）
 const catIds = [...modelmap.catalogModels()];
 const overlap = catIds.filter((id) => cfg.exposed.includes(id)).length;
-check('catalogExposed 覆盖清单 22 条中的差额', exposed.length === 22 - overlap,
-  `${exposed.length}（22 − 交集 ${overlap}）`);
+const defaultCount = Object.keys(catalog.load().models).length;
+check('catalogExposed 覆盖清单全部条目中的差额', exposed.length === defaultCount - overlap,
+  `${exposed.length}（${defaultCount} − 交集 ${overlap}）`);
 const verifiedCount = exposed.filter((x) => x.verified).length;
 check('verified 判据来自实测集合（云端 7 + 本地 3 中未暴露的部分）', verifiedCount > 0, `verified=${verifiedCount}`);
 check('未实测的条目 verified:false', exposed.some((x) => !x.verified));

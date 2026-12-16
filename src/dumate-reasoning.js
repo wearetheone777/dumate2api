@@ -22,10 +22,13 @@
 //    名单外的模型一律不注入，保持各自现状（chat 路径透传、翻译路径剥掉）。
 //
 // 2. **词表与翻译层不一致，是刻意的**。翻译层产 `minimal / low / medium /
-//    high / max` 五档（对齐 qoder2api-hub），搭子只认四档。`minimal` / `medium`
-//    落在白名单档位之外 → 交给调用方的 stripUnsupported 决定（翻译路径剥掉，
-//    与改造前一致）。**不要顺手把它们映射成 none/high**——那是「让稍微想想
-//    变成完全不想」，且 medium 的上游行为没有实测证据。
+//    high / max` 五档（对齐 qoder2api-hub），本模块对 deepseek 白名单只认
+//    `none / low / high / max` 四档。`minimal` / `medium` 落在白名单档位之外
+//    → 交给调用方的 stripUnsupported 决定（翻译路径剥掉，与改造前一致）。
+//    **不要顺手把它们映射成 none/high**——那是「让稍微想想变成完全不想」，
+//    且 medium 在该后端的行为没有实测证据。客户端 2026-12-07 给 glm-53 /
+//    glm-54 / kimi-k31 等声明了 low/medium/high，那是**另一族后端**的词表，
+//    本模块刻意不碰（没有该后端的档位语义实测）。
 //
 // 3. **不碰 messages / tools / 其他字段**。归一化只增删 reasoning_effort /
 //    thinking / enable_thinking 三个键，其余原样（客户端可能在同一 body 里

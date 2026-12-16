@@ -96,6 +96,12 @@ export interface QwModel {
   name: string
   prefixed: string
   free?: boolean
+  /** 上游模型表 price_factor（标称倍率，相对值）。拉表失败时 null */
+  rate?: number | null
+  /** 原价倍率（实测恒 0 = 无原价信息，后端已按 null 处理） */
+  rateOriginal?: number | null
+  /** true = 静态兜底表（目录拉取失败），倍率/上下文不可得 */
+  fallback?: boolean
 }
 
 /** 逐模型能力覆盖层（A1）：effective* 是合并后的最终值，dirty 标「已改」 */

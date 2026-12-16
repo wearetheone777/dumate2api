@@ -1122,6 +1122,12 @@
               <div class="text-xs text-slate-500 mt-2">
                 {{ allPoints.totals.ok_accounts }} / {{ allPoints.totals.accounts }} 个账号取到数据
               </div>
+              <div v-if="allPoints.totals.partial" class="text-xs text-orange-600 mt-1">
+                其中 {{ allPoints.totals.unknown_accounts }} 个账号余额未知，未计入合计
+              </div>
+              <div v-else-if="!allPoints.totals.known_accounts" class="text-xs text-orange-600 mt-1">
+                没有账号返回可用余额读数，合计不代表 0
+              </div>
             </a-card>
           </a-col>
           <a-col :xs="24" :sm="12" :md="8">
@@ -1634,6 +1640,11 @@ const twTotals = computed(() => {
 // 竞态守卫：切通道/区域时两组并发在途，慢的旧响应晚到会把 rows/loading
 // 覆盖成旧通道数据。所有分支共用同一个序号：任何新触发都让旧响应作废。
 let ptsSeq = 0
+// 操作流水用自己的序号：它与主 load() 拉的是不同接口、渲染的是不同区块，
+// 不该共用 ptsSeq。共用时 onMounted 里 load()→loadOps() 连续调用会把序号
+// 抬高，主 load() 的 points-all 响应回来后被判成「旧通道」作废——表现为
+// points-all 200 且数据正确，页面却永远停在「加载中…」、账号列表空。
+let opSeq = 0
 
 async function loadTw() {
   const seq = ++ptsSeq
@@ -2236,7 +2247,7 @@ function opCheckinText(r?: string) {
 }
 
 async function loadOps() {
-  const seq = ++ptsSeq
+  const seq = ++opSeq
   opLoading.value = true
   opError.value = ''
   try {
@@ -2247,7 +2258,7 @@ async function loadOps() {
     params.set('limit', '500')
     const { data } = await client.get(`/web-accounts/records?${params}`)
     // rowKey：ts 可能撞（同一毫秒多条），补上类型与序号
-    if (seq !== ptsSeq) return // 旧通道的慢响应，作废
+    if (seq !== opSeq) return // 旧筛选的慢响应，作废
     ops.value = {
       ...data,
       rows: (data.rows || []).map((r: any, i: number) => ({ ...r, rowKey: `${r.ts}-${r.type}-${i}` })),
@@ -2259,7 +2270,7 @@ async function loadOps() {
     ops.value = null
   } finally {
     // 序号守卫：旧筛选的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
-    if (seq === ptsSeq) opLoading.value = false
+    if (seq === opSeq) opLoading.value = false
   }
 }
 
