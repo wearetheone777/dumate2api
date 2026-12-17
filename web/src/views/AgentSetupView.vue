@@ -302,6 +302,7 @@ function openApply(c: SetupClient) {
 
 /** 只算差异、不写文件；与 apply 同一份后端计算 */
 async function doPreview() {
+  if (previewing.value) return
   if (!dlgClient.value) return
   previewing.value = true
   previewError.value = ''
@@ -323,6 +324,7 @@ async function doPreview() {
 }
 
 async function doApply() {
+  if (saving.value) return
   if (!dlgClient.value) return
   applyError.value = ''
   // 参数变了，之前的预览就不再是「将写入的内容」

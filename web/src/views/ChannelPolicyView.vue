@@ -377,6 +377,7 @@ function maxEdgeLooksWrong(v: number | null): boolean {
 }
 
 async function save() {
+  if (saving.value) return
   if (!loaded.value) {
     message.warning('风控参数尚未读取成功，不能保存内置默认值——先点右上角「刷新」重试')
     return

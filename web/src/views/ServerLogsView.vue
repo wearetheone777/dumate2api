@@ -89,7 +89,16 @@ import { fmtTime } from '@/utils/format'
 
 const { message } = App.useApp()
 const rows = ref<ServerLogRow[]>([])
-const byChannel = ref<Record<string, number>>({})
+// 频道计数对**可见行**现算：后端 byChannel 是原始行计数（含被 stripTs
+// 过滤掉的空行），与 visibleRows.length 口径不一致，空行存在时三频道之和
+// 会大于显示的总行数
+const byChannel = computed(() => {
+  const c: Record<string, number> = { chat: 0, task: 0, sys: 0 }
+  for (const r of visibleRows.value) {
+    if (r.ch in c) c[r.ch]++
+  }
+  return c
+})
 const capacity = ref(0)
 const loading = ref(false)
 const channel = ref('')
@@ -148,7 +157,6 @@ async function load() {
     const { data } = await logsApi.list({ level: level.value, keyword: keyword.value, channel: channel.value, limit: 500 })
     if (seq !== logSeq) return // 旧筛选的慢响应，作废
     rows.value = data.rows
-    byChannel.value = data.byChannel || {}
     capacity.value = data.capacity
   } catch (e: any) {
     if (seq === logSeq) message.error(e?.response?.data?.error || '读取日志失败')

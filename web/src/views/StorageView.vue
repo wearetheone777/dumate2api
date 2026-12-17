@@ -201,6 +201,9 @@ const cleanupNote = ref('')
 const cleanupNoteType = ref<'success' | 'warning' | 'info'>('success')
 const snap = ref<StorageSnapshot | null>(null)
 const selected = ref<string[]>([])
+// 预览那一刻的选中快照：预览弹窗打开期间明细表的勾选仍可改，
+// 确认时若用 current selected 提交，会删掉用户预览后取消勾掉的项
+const previewSelection = ref<string[]>([])
 const catFilter = ref<'' | StorageCategoryId>('')
 
 const previewOpen = ref(false)
@@ -285,6 +288,9 @@ async function openPreview() {
   previewing.value = true
   try {
     const r = (await storageApi.preview(selected.value)).data
+    // 存快照：预览的是这一刻的选中，确认删除必须用同一份，否则预览后
+    // 改勾选会让实际删除的集合与预览展示的集合不一致
+    previewSelection.value = [...selected.value]
     previewItems.value = r.items
     previewRefused.value = r.refused
     previewTotal.value = r.totalBytes
@@ -300,7 +306,9 @@ async function doCleanup() {
   cleaning.value = true
   cleanupNote.value = ''
   try {
-    const r = (await storageApi.cleanup(selected.value)).data
+    // 用预览快照提交，与预览展示的集合一致（明细表在弹窗期间仍可改勾选）
+    const r = (await storageApi.cleanup(previewSelection.value)).data
+    previewSelection.value = []
     previewOpen.value = false
     const failed = r.failed || []
     // refused = 预览后被判定不可删（文件消失/变成目录/被保护）。原实现只报

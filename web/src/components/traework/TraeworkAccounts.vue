@@ -451,6 +451,7 @@ function toggleSelect(id: number, checked: boolean) {
  */
 const BATCH_LABEL: Record<string, string> = { checkin: '批量签到', probe: '探活', pause: '暂停', resume: '恢复', export: '导出' }
 async function runBatch(action: 'checkin' | 'probe' | 'pause' | 'resume' | 'export') {
+  if (batchBusy.value) return
   if (!selectedIds.value.length) return
   batchBusy.value = true
   batchNote.value = ''
@@ -660,6 +661,7 @@ async function toggleModel(a: TraeworkAccount, v: boolean) {
 
 /** 单账号人工恢复：清冷却/熔断/401 计数并清掉 lastError 牌子 */
 async function recover(a: TraeworkAccount) {
+  if (busy[a.id]) return
   busy[a.id] = true
   try {
     const { data } = await traeworkApi.recoverAccount(a.id)
@@ -687,6 +689,7 @@ async function remove(a: TraeworkAccount) {
 }
 
 async function checkin(a: TraeworkAccount) {
+  if (busy[a.id]) return
   busy[a.id] = true
   // 失败前先清掉上一轮的签到结果：否则一次失败后旧横幅仍挂着，读成
   // 「这一轮也成功了」（其他通道同款）
@@ -704,6 +707,7 @@ async function checkin(a: TraeworkAccount) {
 }
 
 async function checkinAll() {
+  if (loading.value) return
   loading.value = true
   // 同上：重跑前清旧横幅，失败时界面是「本轮没结果」而不是上一轮的结果
   checkinMsg.value = ''
@@ -900,6 +904,7 @@ async function genLoginUrl() {
 }
 
 async function submitCallback() {
+  if (submitting.value) return
   if (!callbackText.value.trim()) {
     loginError.value = '请粘贴回调地址'
     return

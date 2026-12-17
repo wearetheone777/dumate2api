@@ -659,19 +659,26 @@ async function send() {
   await scrollToBottom()
 
   const history = messages.value
-    .filter((m) => m.content && !m.streaming)
+    // 只回传完整成功的轮次：带 error 的失败、interrupted 的半截回答
+    // 成为后续对话的先验上下文会污染后续回答
+    .filter((m) => m.content && !m.streaming && !m.error && !m.interrupted)
     .map((m) => ({ role: m.role, content: m.content }))
 
   let ctl: AbortController | null = null
   try {
     if (streamMode.value === 'plain') {
+      // 非流式也要可中断：否则切通道/卸载后请求继续跑最长约 10 分钟，
+      // 结束后写已卸载组件的 ref。用 AbortController 挂进 axios，
+      // 与流式共用同一套中断口径（abort 后 catch 按「已中断」处理）
+      ctl = new AbortController()
+      streamCtl = ctl
       const { data } = await client.post('/chatlab/chat', {
         model: model.value, messages: history, stream: false,
         region: regionParam(), linkOverride: linkOverride.value,
       // 非流式一次生成可能几分钟（后端对搭子给 300s，直连通道更久）。
       // 用 axios 默认 30s 会在真出结果前判超时：界面报错、真实回答被丢掉，
       // 而上游已经生成并扣了积分。
-      }, { timeout: 600000 })
+      }, { timeout: 600000, signal: ctl.signal })
       target.content = data.content || '(空回答)'
       target.reasoning = data.reasoning || ''
       target.account = data.account
@@ -702,6 +709,10 @@ async function send() {
     const reader = resp.body!.getReader()
     const decoder = new TextDecoder()
     let buf = ''
+    // 收尾判据：只有收到 done 或 error 帧才算正常收尾。连接中途断开、
+    // 既无 done 也无 error 时，半截正文会被呈现成「正常完成的短回答」
+    let gotDone = false
+    let gotError = false
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
@@ -721,8 +732,15 @@ async function send() {
         }
         else if (evt.type === 'meta') { target.account = evt.account }
         else if (evt.type === 'usage') { target.usage = evt.usage }
-        else if (evt.type === 'error') { target.error = withActionHint(evt.error || '请求失败') }
+        else if (evt.type === 'error') {
+          gotError = true
+          target.error = withActionHint(evt.error || '请求失败')
+          // 上游发完 error 后不一定立即断连：不复位 streaming 会让消息
+          // 永远停在流式态（光标闪烁、meta 行不出现）
+          target.streaming = false
+        }
         else if (evt.type === 'done') {
+          gotDone = true
           target.usage = evt.usage
           target.account = evt.account || target.account
           target.cost = evt.cost
@@ -731,10 +749,15 @@ async function send() {
       }
     }
     target.streaming = false
+    // 既没 done 也没 error 的断开（非用户中断）：半截正文必须打「已中断」
+    if (!gotDone && !gotError) target.interrupted = true
     if (!target.content) target.content = target.error ? '' : '(空回答)'
     await loadSessionCost()
   } catch (e: any) {
-    if (e?.name === 'AbortError') {
+    // fetch 中断抛 AbortError；axios 1.x 的 AbortController 取消抛 CanceledError
+    // （code: ERR_CANCELED）——两种都要按「已中断」处理，不能误报成请求失败
+    const aborted = e?.name === 'AbortError' || e?.name === 'CanceledError' || e?.code === 'ERR_CANCELED'
+    if (aborted) {
       // 用户切通道/离开页面主动中断——不是请求失败，不往消息上贴错误；
       // 但半截正文必须打上「已中断」，否则 meta 行会把它呈现成正常完成
       target.streaming = false

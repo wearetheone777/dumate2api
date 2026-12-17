@@ -397,6 +397,7 @@ async function toggle(a: QwAccount, v: boolean) {
  * 缺号时才显示）：用户也可能想确认一下当前号是不是还绑着同一个手机。
  */
 async function refreshPhone() {
+  if (phoneLoading.value) return
   phoneLoading.value = true
   try {
     const { data } = await qwenworkApi.refreshPhone()
@@ -464,6 +465,7 @@ function openLogin() {
 }
 
 async function genLoginUrl() {
+  if (urlLoading.value) return
   urlLoading.value = true
   loginError.value = ''
   try {

@@ -594,6 +594,7 @@ async function loadLocks() {
     if (seq !== locksSeq) return
     modelLocks.value = data
     locksLoaded.value = true
+    err.value = ''
   } catch (e: any) {
     if (seq !== locksSeq) return
     locksErr.value = e?.response?.data?.error || '读取模型锁池失败'
@@ -602,6 +603,9 @@ async function loadLocks() {
   } finally { if (seq === locksSeq) locksLoading.value = false }
 }
 
+// Qoder 积分的专用口径：≥100 取整、其余 2 位小数。与 utils/format.ts 的
+// fmtNum（恒 2 位）不同，是刻意保留的本地实现——积分大数取整后更可读，
+// 照搬 fmtNum 会把「1200」画成「1200.00」。与 ReqLogsView 的 compact 同款处理。
 function fmtQ(v: number | null | undefined) {
   if (v == null || !Number.isFinite(Number(v))) return '—'
   const n = Number(v)
@@ -675,7 +679,9 @@ async function loadAuto() {
   try {
     const { data } = await qoderApi.autocheckin()
     if (data.ok === false) err.value = data.error || '自动签到排程不可用'
-    copyAuto(data)
+    // 失败快照不带配置字段：无条件 copyAuto 会把表单清成 undefined，
+    // 再保存就是拿空表单静默覆盖排程配置——失败时保留旧表单只挂横幅
+    if (data.ok !== false) copyAuto(data)
   } catch (e: any) {
     err.value = e?.response?.data?.error || '读取自动签到状态失败'
   }
@@ -690,7 +696,8 @@ async function loadCredentials() {
     const { data } = await qoderApi.status(regionParam() as 'cn' | 'intl' | undefined)
     if (seq !== credSeq) return
     credentialRows.value = data.rows || []
-    if (!credentialRows.value.length) err.value = ''
+    // 成功必须清横幅：否则接口已成功，顶部仍挂着上一次的失败
+    err.value = ''
   } catch (e: any) {
     if (seq !== credSeq) return
     err.value = e?.response?.data?.error || '读取凭证健康状态失败'
@@ -796,6 +803,7 @@ async function toggleAuto(enabled?: boolean, includeIntl?: boolean) {
 let autoRefreshTimer: ReturnType<typeof setTimeout> | null = null
 
 async function runAuto() {
+  if (autoBusy.value) return
   autoBusy.value = true
   try {
     await qoderApi.runAutocheckin()

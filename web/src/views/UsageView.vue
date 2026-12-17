@@ -266,11 +266,11 @@
             <span v-else class="text-slate-400">—</span>
           </a-descriptions-item>
           <a-descriptions-item label="平均耗时">
-            <span class="num">{{ data.cards.today.avg_ms !== null ? fmt(data.cards.today.avg_ms) + ' ms' : '—' }}</span>
+            <span class="num">{{ fmtMs(data.cards.today.avg_ms) }}</span>
           </a-descriptions-item>
           <a-descriptions-item label="平均首字">
             <template v-if="data.cards.today.avg_first_token_ms !== null">
-              <span class="num">{{ fmt(data.cards.today.avg_first_token_ms) }} ms</span>
+              <span class="num">{{ fmtMs(data.cards.today.avg_first_token_ms) }}</span>
               <span class="text-xs text-slate-400 ml-1">
                 （<span class="num">{{ data.cards.today.first_token_samples }}</span> 条样本）
               </span>
@@ -400,6 +400,7 @@
             :data-source="data.by_model"
             :columns="modelColumns"
             row-key="model"
+            :sticky="{ offsetHeader: 58 }"
           >
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'name'">
@@ -477,6 +478,7 @@
         :data-source="data.by_account"
         :columns="reqAccountColumns"
         row-key="name"
+        :sticky="{ offsetHeader: 58 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">

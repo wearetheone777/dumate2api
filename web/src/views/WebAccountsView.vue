@@ -297,13 +297,15 @@
                 <ClockCircleOutlined v-else />
               </span>
               <span class="ml-1">{{ t.title }}</span>
-              <a-tag
+              <span
                 v-if="!t.done"
-                :color="canAuto(t) ? 'blue' : 'default'"
-                class="ml-1"
+                class="ml-1 inline-block max-w-full truncate align-middle"
+                :title="canAuto(t) ? '可自动' : notAutoReason(t)"
               >
-                {{ canAuto(t) ? '可自动' : notAutoReason(t) }}
-              </a-tag>
+                <a-tag :color="canAuto(t) ? 'blue' : 'default'" class="max-w-full">
+                  {{ canAuto(t) ? '可自动' : notAutoReason(t) }}
+                </a-tag>
+              </span>
             </div>
           </template>
           <template v-else-if="column.key === 'draw'">
@@ -888,6 +890,9 @@ function refresh() {
 }
 
 let loadSeq = 0
+// 任务状态单独一个序号：load / refreshTasks / runTasks / drawAll 都会调
+// loadTasks，并发时旧响应不能覆盖新数据
+let tasksSeq = 0
 async function load() {
   const seq = ++loadSeq
   loadExpiring() // 独立数据源（临期快照），不阻塞账号列表
@@ -922,18 +927,24 @@ async function load() {
 }
 
 async function loadTasks() {
+  const seq = ++tasksSeq
   try {
     const { data } = await client.get('/web-accounts/tasks')
+    // 序号守卫：load / refreshTasks / runTasks / drawAll 都可能并发调这里，
+    // 后落地的旧响应会把新状态覆盖回去
+    if (seq !== tasksSeq) return
     taskAccounts.value = data.accounts
     autoTypes.value = data.auto_types || []
     notAutoMap.value = data.not_automatable || {}
     tasksErr.value = ''
   } catch (e: any) {
+    if (seq !== tasksSeq) return
     // 失败必须留痕：刷新按钮的成功提示不能盖过一次真实失败
     tasksErr.value = e?.response?.data?.error || e?.message || '读取任务状态失败'
   }
   try {
     const { data: sc } = await client.get('/web-accounts/tasks/schedule')
+    if (seq !== tasksSeq) return
     sched.value = sc
     if (sc.minutes) schedMinutes.value = sc.minutes
   } catch (e) { /* 忽略 */ }

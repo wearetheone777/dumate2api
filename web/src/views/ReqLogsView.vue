@@ -352,6 +352,7 @@
         :sticky="{ offsetHeader: 58 }"
         :pagination="pointsPagination"
         :loading="pointsLoading"
+        :locale="{ emptyText: filterAccount ? '该账号在所选天数内没有消费记录——换账号或加大天数再看' : '所选天数内没有消费记录' }"
         @change="onPointsTableChange"
       >
         <template #bodyCell="{ column, record }">

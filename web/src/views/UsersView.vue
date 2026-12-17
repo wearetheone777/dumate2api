@@ -502,6 +502,7 @@ async function loadLive() {
 }
 
 async function saveLive() {
+  if (liveSaving.value) return
   liveSaving.value = true
   try {
     await client.put('/system/config', { ...liveForm })
@@ -539,6 +540,7 @@ async function loadVersion() {
 }
 
 async function reviveAll() {
+  if (opsBusy.revive) return
   opsBusy.revive = true
   try {
     const { data } = await client.post('/system/pool-revive-all')
@@ -549,6 +551,7 @@ async function reviveAll() {
 }
 
 async function relaunchUpstream() {
+  if (opsBusy.relaunch) return
   opsBusy.relaunch = true
   try {
     const { data } = await client.post('/system/upstream-relaunch', {}, { timeout: 30000 })
@@ -560,6 +563,7 @@ async function relaunchUpstream() {
 }
 
 async function downloadBackup() {
+  if (opsBusy.backup) return
   opsBusy.backup = true
   try {
     const res = await client.get('/system/backup', { responseType: 'blob' })
@@ -582,6 +586,7 @@ async function downloadBackup() {
  * 服务端恢复前自动备份当前配置，界面把备份文件名摊出来——这是可回退依据。
  */
 async function restoreBackup(file: File) {
+  if (opsBusy.restore) return false
   let payload: any
   try {
     payload = JSON.parse(await file.text())

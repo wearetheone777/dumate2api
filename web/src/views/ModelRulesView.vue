@@ -44,7 +44,9 @@
             </a-tag>
           </template>
           <template v-else-if="column.key === 'models'">
-            <a-tag v-for="m in record.models" :key="m" class="mono" style="margin: 1px">{{ m }}</a-tag>
+            <span v-for="m in record.models" :key="m" class="inline-block max-w-full truncate align-middle" style="margin: 1px" :title="m">
+              <a-tag class="mono max-w-full">{{ m }}</a-tag>
+            </span>
           </template>
           <template v-else-if="column.key === 'counts'">
             <span class="num">{{ counts[record.id] || 0 }}</span> 个账号
@@ -80,6 +82,7 @@
         row-key="id"
         :size="tableSize()"
         :pagination="false"
+        :sticky="{ offsetHeader: 58 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'account'">
@@ -90,12 +93,15 @@
           </template>
           <template v-else-if="column.key === 'rules'">
             <template v-if="ruleIdsOf(record.id).length">
-              <a-tag
+              <span
                 v-for="r in ruleNamesOf(record.id)"
                 :key="r.id"
-                :color="r.mode === 'deny' ? 'red' : 'green'"
+                class="inline-block max-w-full truncate align-middle"
                 style="margin: 1px"
-              >{{ r.name }}</a-tag>
+                :title="r.name"
+              >
+                <a-tag :color="r.mode === 'deny' ? 'red' : 'green'" class="max-w-full">{{ r.name }}</a-tag>
+              </span>
             </template>
             <span v-else class="text-xs text-slate-400">未挂规则（不受模型限制）</span>
           </template>
@@ -346,6 +352,7 @@ function openEdit(r: WorkBuddyModelRule) {
 }
 
 async function saveRule() {
+  if (saving.value) return
   if (!form.name.trim()) {
     message.error('规则名不能为空')
     return
@@ -395,6 +402,7 @@ function openAssign(a: WorkBuddyAccount) {
 }
 
 async function saveAssign() {
+  if (saving.value) return
   if (!assignTarget.value) return
   saving.value = true
   try {
@@ -428,6 +436,7 @@ function openApply(r: WorkBuddyModelRule) {
 }
 
 async function saveApply(assigned: boolean) {
+  if (saving.value) return
   if (!applyTarget.value) return
   saving.value = true
   try {

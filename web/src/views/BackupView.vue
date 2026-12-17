@@ -334,12 +334,17 @@ const policyLabel = computed(() =>
   policy.value === 'overwrite' ? '覆盖本地' : policy.value === 'keepBoth' ? '保留两者' : '保留本地',
 )
 
+let fileSeq = 0
 function onFile(ev: Event) {
   const input = ev.target as HTMLInputElement
   const file = input.files && input.files[0]
   if (!file) return
+  // 快速连选两个文件时 FileReader 的 onload 完成顺序不确定，后完成的会覆盖
+  // envelope——可能界面显示 B 的文件、实际加载的是 A。领号判废，只认最后一次
+  const seq = ++fileSeq
   const reader = new FileReader()
   reader.onload = () => {
+    if (seq !== fileSeq) return // 已被更新的选文件顶掉，这份结果作废
     try {
       const parsed = JSON.parse(String(reader.result))
       if (parsed?.format !== 'dumate2api-backup' || parsed?.version !== 1) {
@@ -373,6 +378,7 @@ function totalOf(key: 'added' | 'overwritten' | 'skipped'): number {
 }
 
 async function doPreview() {
+  if (previewing.value) return
   if (!envelope.value) return
   previewing.value = true
   lastAction.value = ''
@@ -391,6 +397,7 @@ async function doPreview() {
 }
 
 async function doImport() {
+  if (importing.value) return
   if (!envelope.value) return
   importing.value = true
   try {
@@ -407,10 +414,15 @@ async function doImport() {
     previewStale.value = ''
     ignored.value = data.ignored || []
     importOpen.value = false
-    if (!written) {
-      // 一个分区都没写入 = 导入失败，不能因为 HTTP 200 就说「已导入」
+    if (!written && failedSections.length) {
+      // 有分区报错且一个都没写入 = 真失败，不能因为 HTTP 200 就说「已导入」
       lastAction.value = `导入失败：没有任何分区写入（${failedSections.length} 个分区报错，跳过 ${skipped} 条）——详见下表 error 列`
       message.error('导入失败：没有写入任何数据——见下方表格')
+    } else if (!written) {
+      // 零写入但无报错：策略为「保留本地」且内容全部已存在时的合法无变更，
+      // 不是失败——如实说明，别把「没有需要写入的变更」报成导入失败
+      lastAction.value = `没有需要写入的变更（跳过 ${skipped} 条，新增 0 · 覆盖 0）——备份内容与本地一致，或按策略被保留`
+      message.info('没有需要写入的变更——见下方表格')
     } else if (failedSections.length) {
       lastAction.value = `已导入，但 ${failedSections.length} 个分区失败（见下表 error 列）：新增 ${rows.reduce((s, r) => s + (Number(r.added) || 0), 0)} · 覆盖 ${rows.reduce((s, r) => s + (Number(r.overwritten) || 0), 0)} · 跳过 ${skipped}`
       message.warning(`导入完成，${failedSections.length} 个分区失败——见下方表格`)

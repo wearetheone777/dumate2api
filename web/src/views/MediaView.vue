@@ -236,6 +236,7 @@ function onAsrFile(e: Event) {
   reader.readAsDataURL(f)
 }
 async function runAsr() {
+  if (asrBusy.value) return
   if (!asrAudioB64.value) return
   const ctl = newCtl()
   asrBusy.value = true
@@ -369,6 +370,7 @@ async function loadMeta() {
 }
 
 async function runImage() {
+  if (imageBusy.value) return
   const ctl = newCtl()
   imageBusy.value = true
   imageError.value = ''
@@ -406,6 +408,7 @@ async function runImage() {
 }
 
 async function runTts() {
+  if (ttsBusy.value) return
   const ctl = newCtl()
   ttsBusy.value = true
   ttsError.value = ''
@@ -433,6 +436,7 @@ async function runTts() {
 }
 
 async function runVideo() {
+  if (videoBusy.value) return
   const ctl = newCtl()
   videoBusy.value = true
   videoError.value = ''
@@ -467,6 +471,7 @@ async function runVideo() {
 }
 
 async function runSearch() {
+  if (searchBusy.value) return
   if (!searchForm.query.trim()) return
   const ctl = newCtl()
   searchBusy.value = true
@@ -492,6 +497,7 @@ async function runSearch() {
 }
 
 async function runImageSearch() {
+  if (imgSearchBusy.value) return
   if (!imgSearchForm.query.trim()) return
   const ctl = newCtl()
   imgSearchBusy.value = true

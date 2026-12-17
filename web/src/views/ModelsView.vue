@@ -128,6 +128,8 @@
       <!-- 模型信息表：倍率 / 折扣 / 上下文 / 输出上限，字段带来源标记。
            与搭子、千问共用同一个组件——三条通道的字段形状统一，
            三份实现必然各自漂移 -->
+      <a-alert v-if="twInfoError" type="warning" show-icon class="mb-3 mt-3"
+        :message="`模型目录拉取失败，模型信息不可得：${twInfoError}`" />
       <ModelInfoTable
         :channel="'traework'"
         :preloaded="twInfoRows"
@@ -308,6 +310,7 @@
           row-key="id"
           class="mt-3"
           :scroll="{ x: 760 }"
+          :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'enabled'">
@@ -316,7 +319,7 @@
                   :aria-label="`${record.disabled ? '启用' : '停用'}模型 ${record.name}`"
                   size="small"
                   :checked="!record.disabled"
-                  :disabled="qwTesting"
+                  :disabled="qwTesting || readonly"
                   @change="(v: boolean) => toggleQwModel(record.id, !v)"
                 />
                 <span :class="record.disabled ? 'text-slate-500' : 'text-green-700'">
@@ -328,7 +331,7 @@
               <a-tooltip v-if="!record.free" title="非免费模型，测试会消耗真实积分，已禁用">
                 <a-button size="small" type="link" disabled>测试</a-button>
               </a-tooltip>
-              <a-button v-else size="small" type="link" :disabled="qwTesting" @click="testQwModels(record.id)">测试</a-button>
+              <a-button v-else size="small" type="link" :disabled="qwTesting || readonly" @click="testQwModels(record.id)">测试</a-button>
             </template>
             <template v-else-if="column.key === 'name'">
               <div class="font-medium">{{ record.name }}</div>
@@ -374,7 +377,7 @@
             <div class="qw-override-head">
               <span class="font-mono text-xs">{{ o.key }}</span>
               <a-tag v-if="o.dirty" color="orange" class="ml-2">已改</a-tag>
-              <a-button v-if="o.dirty" type="link" size="small" class="ml-auto" @click="clearQwOverride(o.key)">跟随目录</a-button>
+              <a-button v-if="o.dirty && !readonly" type="link" size="small" class="ml-auto" @click="clearQwOverride(o.key)">跟随目录</a-button>
             </div>
             <div class="qw-override-fields">
               <label class="qw-override-field">
@@ -390,6 +393,7 @@
                     { label: '2M', value: '2000000' },
                   ]"
                   style="width: 130px; max-width: 100%"
+                  :disabled="readonly"
                   @change="(v: string) => v ? saveQwOverride(o.key, 'context', v) : clearQwOverride(o.key)"
                 />
               </label>
@@ -399,6 +403,7 @@
                   :aria-label="`${o.key} 图片输入能力`"
                   size="small"
                   :checked="!!o.effectiveVision"
+                  :disabled="readonly"
                   @change="(v: boolean) => saveQwOverride(o.key, 'vision', v)"
                 />
               </label>
@@ -415,6 +420,7 @@
                     { label: '高', value: 'high' },
                   ]"
                   style="width: 120px; max-width: 100%"
+                  :disabled="readonly"
                   @change="(v: string) => v === 'auto' ? clearQwOverride(o.key) : saveQwOverride(o.key, 'reasoning', v)"
                 />
               </label>
@@ -473,6 +479,11 @@
             </div>
           </a-col>
         </a-row>
+        <!-- 部分和披露：余额查询失败的账号不计入合计，不说出来会被读成全量读数 -->
+        <a-alert v-if="qw.partial || qw.failedAccounts > 0" type="warning" show-icon class="mt-3"
+          :message="`有 ${qw.failedAccounts} 个账号余额未知，以上各池合计只含已知部分（${qw.totalKnown} / ${qw.accountCount} 个账号）`" />
+        <a-alert v-if="qw.misreadAccounts > 0" type="info" show-icon class="mt-2"
+          :message="`其中 ${qw.misreadAccounts} 个账号余额已用权威总数校正（池子分配未知，total 可信，不代表已用光）`" />
       </template>
     </a-card>
 
@@ -545,6 +556,8 @@
       <!-- 模型信息表：倍率（可排序）/ 上下文 / 输出上限，字段带来源标记。
            与搭子、千问、TRAE 共用同一个组件——Qoder 原本是单独一份 a-table，
            那份没有输出上限、也没有倍率排序 -->
+      <a-alert v-if="qdInfoError" type="warning" show-icon class="mb-3 mt-3"
+        :message="`模型目录拉取失败，模型信息不可得：${qdInfoError}`" />
       <ModelInfoTable :channel="'qoder'" :preloaded="qdInfoRows" class="mt-3" />
 
       <!-- 输出上限实测结论（P2-20）：clamped 标「32K ⚠ 钳制 4×」、at_least 标「64K ✓」。
@@ -835,6 +848,8 @@
         </a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load(true)">刷新</a-button>
       </template>
+      <a-alert v-if="dumateInfoError" type="warning" show-icon class="mb-3"
+        :message="`模型目录拉取失败，模型信息不可得：${dumateInfoError}`" />
       <ModelInfoTable :channel="'dumate'" :preloaded="dumateInfoRows" />
       <!-- 计费自检结果：搭子没有标称倍率，只有实测「每千 token 积分成本」
            （网页余额差值口径，与 chatlab 的消耗同源）。cost=null 是「没测到」
@@ -906,7 +921,7 @@
     <!-- 搭子的积分：与 TRAE 的额度卡同构，回答「这些模型花的是哪份额度」。
          与千问的三池、TRAE 的 credits 是三套账，数字不能相加 -->
     <a-card title="搭子积分" :bordered="false">
-      <EmptyState v-if="!dumatePoints" :count="0" :loading="loading"
+      <EmptyState v-if="!dumatePoints" :count="0" :loading="loading" :error="dumatePtsErr"
         description="取不到搭子积分——确认网关在线，且「账号管理」里有可用的搭子网页账号" />
       <template v-else>
         <!-- 数据来源与账号：网页凭证链路下这是**单个账号**的额度，与仪表盘
@@ -1482,6 +1497,8 @@ const qdStatus = computed(() => channelStore.infos['qoder'] || null)
 const qdCheapCount = computed(() => qdModels.value.filter((m) => m.cheap).length)
 // 统一形状的模型信息行（倍率 / 原价 / 上下文 / 输出上限），交给 ModelInfoTable 排序
 const qdInfoRows = ref<ModelInfoRow[] | null>(null)
+/** Qoder 模型目录拉取失败原因（空 = 正常）。驱动模型信息卡横幅 */
+const qdInfoError = ref('')
 const qdTotals = computed(() => {
   let addOn = 0, user = 0, ok = 0
   for (const r of qdCredits.value) {
@@ -1509,13 +1526,14 @@ async function loadQd(force = false) {
       qoderApi.models({ refresh: force, region: qdRegion.value })
         .catch((e: any) => ({ data: { models: [], error: e?.response?.data?.error || e?.message || '取模型列表失败' } })),
       modelInfoApi.list({ channel: 'qoder', refresh: force, region: qdRegion.value })
-        .catch(() => ({ data: { rows: [] as ModelInfoRow[], error: '' } })),
+        .catch((e: any) => ({ data: { rows: [] as ModelInfoRow[], error: e?.response?.data?.error || e?.message || '模型目录拉取失败' } })),
       qoderApi.credits(regionStore.current).catch((e: any) => ({ data: { rows: [] as QoderCreditRow[], error: e?.response?.data?.error || e?.message || '查询失败' } })),
     ])
     if (seq !== modelsSeq) return // 旧区域的慢响应，作废
     qdModels.value = (m.data.models || []).slice().sort((a, b) => (a.rate ?? 99) - (b.rate ?? 99))
     qdError.value = m.data.error || ''
     qdInfoRows.value = info.data.rows || []
+    qdInfoError.value = (info.data as any).error || ''
     qdCredits.value = (c.data.rows || []) as QoderCreditRow[]
     qdCreditsError.value = (c.data as any).error || ''
     // 请求回来了才算「查过」——失败时 loaded 保持 false，
@@ -1555,10 +1573,14 @@ const twRateNote = ref('')
 // 统一形状的模型信息行（倍率 / 上下文 / 输出上限，字段带来源标记）。
 // 由 /models/info 拉一次，三条通道共用同一个展示组件
 const twInfoRows = ref<ModelInfoRow[] | null>(null)
+/** TRAE 模型目录拉取失败原因（空 = 正常）。驱动模型信息卡横幅 */
+const twInfoError = ref('')
 const qwInfoRows = ref<ModelInfoRow[] | null>(null)
 /** 模型目录拉取失败原因（空 = 正常）。驱动「模型信息」卡的横幅 */
 const qwInfoError = ref('')
 const dumateInfoRows = ref<ModelInfoRow[] | null>(null)
+/** 搭子模型目录拉取失败原因（空 = 正常）。驱动「模型信息」卡的横幅 */
+const dumateInfoError = ref('')
 
 // 搭子的可读名与别名目标：来自 /models/info?channel=dumate（后端已按
 // modelmap.displayName + 实际 target 给好），这里只做查表——前端不重复维护
@@ -1628,6 +1650,8 @@ async function runTwBillingCheck() {
 // 不新造接口——同一件事在三个页面必须给出同一个数。
 const dumateSys = ref<SystemStatus | null>(null)
 const dumatePoints = ref<PointsData | null>(null)
+/** 搭子积分读取失败原因（空 = 正常）。区分「读取失败」与「上游确实没给积分」 */
+const dumatePtsErr = ref('')
 // 今日经网关的积分消耗。来自上游账单，**只有搭子有**（直连通道为 null）
 const dumateTodayCost = ref<number | null>(null)
 // 通道信息行：上游端口 / 托管方式 / 桌面登录账号
@@ -1995,7 +2019,7 @@ async function loadTwModels(force = false) {
     client.get('/reqlogs?days=7&status=all&channel=traework&limit=200&offset=0')
       .catch(() => ({ data: { rows: [] } })),
     modelInfoApi.list({ channel: 'traework', refresh: force, all: twShowAll.value, region: twRegion.value })
-      .catch(() => ({ data: { rows: [], error: '' } })),
+      .catch((e: any) => ({ data: { rows: [], error: e?.response?.data?.error || e?.message || '模型目录拉取失败' } })),
     traeworkApi.links().catch(() => ({ data: null as TraeworkLinks | null })),
   ])
   if (seq !== modelsSeq) return // 旧区域的慢响应，作废
@@ -2010,6 +2034,7 @@ async function loadTwModels(force = false) {
   twCreditsLoaded.value = !twCreditsError.value
   twUsage.value = (usage.data.rows || []) as any
   twInfoRows.value = info.data.rows || []
+  twInfoError.value = (info.data as any).error || ''
   twInfoMeta.value = {
     scope: (info.data as any).scope || null,
     scopes: (info.data as any).scopes || [],
@@ -2056,7 +2081,7 @@ async function load(force = false) {
         qwenworkApi.credits().catch((e: any) => ({ data: { ok: false, error: e?.message || '取不到千问积分' } })),
         client.get('/reqlogs?days=7&status=all&channel=qwenwork&limit=200&offset=0')
           .catch(() => ({ data: { rows: [] } })),
-        modelInfoApi.list({ channel: 'qwenwork', refresh: force }).catch(() => ({ data: { rows: [] } })),
+        modelInfoApi.list({ channel: 'qwenwork', refresh: force }).catch((e: any) => ({ data: { rows: [], error: e?.response?.data?.error || e?.message || '模型目录拉取失败' } })),
       ])
       if (seq !== modelsSeq) return
       qwModels.value = models.data.models || []
@@ -2077,14 +2102,15 @@ async function load(force = false) {
       // Promise.all 里已经成功的模型信息/积分/用量一起丢掉，页面只剩
       // 全局 toast，别名表停在旧数据上。
       client.get('/models/map').catch((e: any) => ({ data: null, error: e })),
-      modelInfoApi.list({ channel: 'dumate', refresh: force }).catch(() => ({ data: { rows: [] } })),
+      modelInfoApi.list({ channel: 'dumate', refresh: force }).catch((e: any) => ({ data: { rows: [], error: e?.response?.data?.error || e?.message || '模型目录拉取失败' } })),
       client.get('/system/status').catch(() => ({ data: null })),
-      client.get('/points/points').catch(() => ({ data: null })),
+      client.get('/points/points').catch((e: any) => ({ data: null, error: e?.response?.data?.error || e?.message || '积分读取失败' })),
       client.get('/usage/overview?days=1&channel=dumate').catch(() => ({ data: null })),
     ])
     if (seq !== modelsSeq) return
     // 另外四份先落库：映射表失败不能连坐丢掉模型信息 / 通道状态 / 积分 / 用量
     dumateInfoRows.value = info.data.rows || []
+    dumateInfoError.value = (info.data as any).error || ''
     // 刷新时云端目录同步失败的显式提示：否则目录不变、菜单也无错，
     // 用户会以为刷新成功了（后端 error 字段已带同步失败原因）。
     const dmSync = (info.data as any).sync
@@ -2093,6 +2119,7 @@ async function load(force = false) {
     }
     dumateSys.value = sys.data
     dumatePoints.value = pts.data
+    dumatePtsErr.value = (pts as any).error || ''
     dumateTodayCost.value = usg.data?.cards?.today?.consumed_points ?? null
     const data = mapRes.data
     if (!data) {
@@ -2149,6 +2176,7 @@ function removeRow(index: number) {
 }
 
 async function save() {
+  if (saving.value) return
   const aliases: Record<string, string> = {}
   for (const r of rows.value) {
     const name = r.name.trim()
@@ -2188,6 +2216,7 @@ async function save() {
 }
 
 async function probeAll() {
+  if (probing.value) return
   const models = Array.from(new Set(upstreamModels.value.concat(rows.value.map((r) => r.name.trim()).filter(Boolean))))
   if (!models.length) return
   probing.value = true
@@ -2246,6 +2275,9 @@ watch(() => channelStore.current, async () => {
   if (!isQw.value && !isTw.value && !isQd.value && !isWb.value) {
     await loadGateway()
     await loadCaps()
+    // 路由组是搭子独有的配置，切走再切回时也要重拉：否则停留在首次加载的值，
+    // 期间 route-groups.json 被改过也不会反映到界面
+    await loadRouteGroups()
   }
 })
 // 切区域重拉：TRAE/Qoder/WorkBuddy 的模型表按区域走（顶栏统一切换）

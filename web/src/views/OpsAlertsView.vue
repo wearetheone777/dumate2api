@@ -312,6 +312,7 @@ function refresh() {
 }
 
 async function save() {
+  if (saving.value) return
   if (!loaded.value) {
     // 首次读取失败时 form 还是硬编码默认值；写回会把服务端配置重置成默认
     message.warning('配置尚未读取成功，不能保存内置默认值——先点右上角「刷新」重试')
@@ -330,11 +331,15 @@ async function save() {
 }
 
 async function evaluate(withNotify: boolean) {
+  if (evaluating.value) return
   evaluating.value = true
   try {
     const { data } = await alertsApi.evaluate(withNotify)
     lastRun.value = data
     active.value = data.active || []
+    // 作废在途的自动刷新 load：否则它晚到会把评估前的旧 active 覆盖回
+    // 刚评估出的结果（evaluate 不参与 loadSeq，这里主动顶掉）
+    loadSeq++
     if (withNotify) {
       const bad = data.delivered.filter((d) => !d.ok)
       if (!data.delivered.length) message.info('本轮没有需要推送的告警（命中但仍在静默窗内不算）')

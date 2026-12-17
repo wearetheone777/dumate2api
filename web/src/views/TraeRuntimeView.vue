@@ -261,9 +261,10 @@ async function loadUsage() {
     message.error(usageErr.value)
   } finally { usageLoading.value = false }
 }
-/** 某项是否已达上限（0 = 不限，不算超） */
+/** 某项是否已达上限（0 = 不限，不算超）。读输入框的实时值而不是已保存的
+    配置：用户改了上限但未保存时，标记要跟着变，否则与相邻输入框矛盾 */
 function overOf(_row: any, key: 'dailyTokens' | 'dailyCredits', used: number | null) {
-  const cap = Number((form.accountGuard as any)[key])
+  const cap = Number(key === 'dailyTokens' ? dailyTokens.value : dailyCredits.value)
   return cap > 0 && used != null && used >= cap
 }
 const form = reactive<TraeRuntimeConfig>({
@@ -366,6 +367,7 @@ function removeReasoningRow(i: number) {
 
 /** @returns true = 已保存；false = 失败（调用方可据此回滚本地状态） */
 async function save(): Promise<boolean> {
+  if (saving.value) return false
   saving.value = true
   try {
     const { data } = await traeRuntimeApi.save(patch())
@@ -391,6 +393,7 @@ async function pauseNow() {
 }
 
 async function detect() {
+  if (detecting.value) return
   const reg = regionParam()
   detecting.value = true
   try {
@@ -413,6 +416,7 @@ async function detect() {
 }
 
 async function applyMax() {
+  if (applying.value) return
   const reg = regionParam()
   applying.value = true
   try {

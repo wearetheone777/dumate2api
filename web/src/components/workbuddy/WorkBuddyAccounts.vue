@@ -964,6 +964,7 @@ function openRename(a: WorkBuddyAccount) {
   renameOpen.value = true
 }
 async function doRename() {
+  if (renameLoading.value) return
   if (renameId == null) return
   renameLoading.value = true
   try {
@@ -989,6 +990,7 @@ function openProxy(a: WorkBuddyAccount) {
   proxyOpen.value = true
 }
 async function doSaveProxy() {
+  if (proxyLoading.value) return
   if (proxyRow.value == null) return
   proxyLoading.value = true
   try {
@@ -1014,6 +1016,7 @@ function openGroup(a: WorkBuddyAccount) {
   groupOpen.value = true
 }
 async function doSaveGroup() {
+  if (groupLoading.value) return
   if (groupRow.value == null) return
   groupLoading.value = true
   try {
@@ -1186,6 +1189,7 @@ async function loadAutomation() {
 }
 
 async function saveAutock(patch: { enabled?: boolean; hour?: number; minute?: number; jitter_minutes?: number }) {
+  if (autockSaving.value) return
   autockSaving.value = true
   try {
     const { data } = await workbuddyApi.saveAutocheckin(patch)
@@ -1223,6 +1227,7 @@ async function runAutock() {
 }
 
 async function saveGuard(patch: { enabled?: boolean; threshold?: number; creditFloor?: number }) {
+  if (guardSaving.value) return
   guardSaving.value = true
   try {
     const { data } = await workbuddyApi.saveGuard(patch)
@@ -1241,6 +1246,7 @@ async function saveGuard(patch: { enabled?: boolean; threshold?: number; creditF
 }
 
 async function saveRestr(patch: Partial<WorkBuddyRestrictionConfig>) {
+  if (restrSaving.value) return
   restrSaving.value = true
   try {
     const { data } = await workbuddyApi.saveRestrictionConfig(patch)
@@ -1259,6 +1265,7 @@ async function saveRestr(patch: Partial<WorkBuddyRestrictionConfig>) {
 // 接口在 /auto-checkin 前缀下（与搭子网页池共用），前端放在这里只是因为它
 // 从 WorkBuddy 账号页操作。**开关/间隔/跑一轮**三件事，与后端 snapshot() 一一对应。
 async function saveBref(patch: { enabled?: boolean; minutes?: number }) {
+  if (brefSaving.value) return
   brefSaving.value = true
   try {
     const { data } = await workbuddyApi.saveBalanceRefresh(patch)
@@ -1434,6 +1441,7 @@ async function remove(a: WorkBuddyAccount) {
 }
 
 async function checkin(a: WorkBuddyAccount) {
+  if (busy[a.id]) return
   busy[a.id] = true
   try {
     const { data } = await workbuddyApi.checkin(a.id)
@@ -1457,6 +1465,7 @@ async function checkin(a: WorkBuddyAccount) {
 }
 
 async function checkinAll() {
+  if (loading.value) return
   loading.value = true
   // 重跑前清旧横幅：一次失败后旧「全部完成」仍挂着，会被读成本轮也成功
   checkinMsg.value = ''
@@ -1577,6 +1586,7 @@ async function sweepTasks() {
 }
 
 async function doImportClient() {
+  if (importLoading.value) return
   importLoading.value = true
   importError.value = ''
   try {
@@ -1596,6 +1606,7 @@ async function doImportClient() {
 }
 
 async function doImportToken() {
+  if (tokenLoading.value) return
   if (!tokenForm.accessToken.trim() || !tokenForm.refreshToken.trim()) {
     importError.value = '请粘贴完整的 accessToken 与 refreshToken'
     return

@@ -10,7 +10,7 @@
     >
       <template #actions>
         <!-- 页面很长，读失败/怀疑过期时整页刷新太重，这里给个轻量重拉 -->
-        <a-button size="small" @click="load">刷新</a-button>
+        <a-button size="small" :loading="loading" @click="load">刷新</a-button>
         <TableDensitySwitch />
 </template>
     </PageHeader>
@@ -298,6 +298,7 @@
             <a-table
               v-else
               :size="tableSize()"
+              :loading="loading"
               :pagination="false"
               :data-source="data.login.accounts"
               :columns="accountColumns"
@@ -339,6 +340,7 @@
       <a-card title="安装完整性" :bordered="false">
         <a-table
           :size="tableSize()"
+          :loading="loading"
           :pagination="false"
           :data-source="data?.install.checks ?? []"
           :columns="checkColumns"

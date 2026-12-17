@@ -822,6 +822,7 @@
           <span class="section-title">模型额度窗口</span>
           <a-button size="small" class="ml-2" :loading="wbWindowsLoading" @click="loadWbWindows">刷新</a-button>
           <a-button
+            v-if="isAdmin"
             size="small" class="ml-2" type="primary" ghost
             :loading="wbProbeRunning"
             :disabled="!wbWindows || !wbWindows.windows.some((w) => w.due)"
@@ -1193,6 +1194,7 @@
           </template>
         </a-table>
       </template>
+      <a-spin v-else-if="loading && !allPoints" size="small" />
       <a-empty v-else :description="allPointsErr || '还没有添加账号。到「账号管理」里添加后，这里会显示每个账号的积分。'" />
     </a-card>
 
@@ -1540,6 +1542,7 @@ import CheckinDetailCard from '@/components/CheckinDetailCard.vue'
 import client from '@/api/client'
 import { smartPrecision } from '@/utils/statPrecision'
 import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy } from '@/stores/channel'
+import { isAdmin } from '@/stores/auth'
 import { regionParam, regionStore, isIntlRegion } from '@/stores/region'
 import { traeworkApi } from '@/api/traework'
 import type { TraeworkCreditRow, TraeworkStatus, TraeworkCreditRecord } from '@/api/traework'

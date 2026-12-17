@@ -4,7 +4,7 @@
       <template #actions>
         <!-- 观测一轮：真实查询全部账号余额并写入流水（只读，不消耗积分）。
              排程保活未开时这是唯一的主动观测入口 -->
-        <a-button size="small" class="ghost-btn" :loading="observing" @click="observeNow">观测一轮</a-button>
+        <a-button v-if="isAdmin" size="small" class="ghost-btn" :loading="observing" @click="observeNow">观测一轮</a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="refresh">刷新</a-button>
         <TableDensitySwitch />
 </template>
@@ -79,7 +79,8 @@
           ? '当前筛选条件下没有余额观测——放宽账号筛选 / 关掉「仅看临期」再看；若确实无数据，可在上方清除筛选后观测一轮'
           : '窗口内没有余额观测——这里画的是观测流水，不是实时余额：余额只在签到 / 保活 / 手动刷新 / 手动观测时写入账本'">
         <div class="flex flex-col items-center gap-2">
-          <a-button type="primary" size="small" :loading="observing" @click="observeNow">立即观测一轮余额</a-button>
+          <a-button v-if="isAdmin" type="primary" size="small" :loading="observing" @click="observeNow">立即观测一轮余额</a-button>
+          <span v-else class="text-xs text-slate-400">观测是管理员操作（viewer 只读）</span>
           <span class="text-xs text-slate-400">查询各通道全部账号的真实余额（只读，不消耗积分）；打开「每日保活排程」可自动积累观测</span>
         </div>
       </a-empty>
@@ -162,6 +163,7 @@ import { balanceApi } from '@/api/points'
 import type { BalanceEvent } from '@/api/points'
 import client from '@/api/client'
 import { useAutoRefresh } from '@/stores/ui'
+import { isAdmin } from '@/stores/auth'
 import { smartPrecision } from '@/utils/statPrecision'
 import { quietError, clearQuietError } from '@/utils/quietToast'
 
