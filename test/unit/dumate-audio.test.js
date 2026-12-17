@@ -94,23 +94,29 @@ test('bceAuthorization：固定向量（BCE V1 规范，确定性），授权串
   assert.notStrictEqual(a.bceAuthorization({ ...params, secretAccessKey: 'OTHER' }).authorization, r1.authorization);
 });
 
-test('presignedGetQuery：x-bce-security-token 在前，authorization 编码', () => {
-  const q = a.presignedGetQuery({ securityToken: 'tok', authorization: 'bce-auth-v1/a/b/c/d/e' });
-  assert.strictEqual(q, 'x-bce-security-token=tok&authorization=bce-auth-v1%2Fa%2Fb%2Fc%2Fd%2Fe');
+test('presignedGetQuery：x-bce-date + x-bce-security-token + authorization，各值 URI 编码', () => {
+  const q = a.presignedGetQuery({ timestamp: '2026-12-17T00:00:00Z', securityToken: 'tok', authorization: 'bce-auth-v1/a/b/c/d/e' });
+  assert.strictEqual(q, 'x-bce-date=2026-12-17T00%3A00%3A00Z&x-bce-security-token=tok&authorization=bce-auth-v1%2Fa%2Fb%2Fc%2Fd%2Fe');
   assert.strictEqual(a.presignedGetQuery({ authorization: 'x' }), 'authorization=x');
 });
 
-test('buildPresignedGetUrl：/v1/<key> 路径 + 查询参数', () => {
+test('buildPresignedGetUrl：/v1/<key> 路径 + x-bce-date/security-token/authorization 查询', () => {
   const url = a.buildPresignedGetUrl({
     bosSession: { endpoint: 'bj.bcebos.com', bucket: 'bkt', accessKeyId: 'AK', secretAccessKey: 'SK', sessionToken: 'tok' },
     key: 'uniq/voice-abc.wav', now: Date.UTC(2026, 11, 17),
   });
   assert.ok(url.startsWith('https://bkt.bj.bcebos.com/v1/uniq/voice-abc.wav?'));
+  assert.ok(url.includes('x-bce-date=2026-12-17T00%3A00%3A00Z'));
   assert.ok(url.includes('x-bce-security-token=tok'));
-  assert.ok(url.includes('authorization=bce-auth-v1%2FAK'));
+  assert.ok(url.includes('authorization=bce-auth-v1%2FAK%2F'));
+  // 预签名 GET 只签 host（BOS 实测 2026-12-17：把 date/token 当规范头一起签会 403）
+  const authPart = decodeURIComponent(url.split('authorization=')[1]);
+  assert.ok(authPart.endsWith('/host/' + authPart.split('/').pop()), 'signedHeaders 只有 host');
 });
 
 test('pickBosSession / pickGatewayResult：包装层与 result 数组拼接', () => {
+  // 2026-12-17 真机：result 直接带 bos 字段（没有 bosSession 包层）
+  assert.strictEqual(a.pickBosSession({ code: 0, success: true, result: { bucket: 'b', accessKeyId: 'a', secretAccessKey: 's', sessionToken: 't', endpoint: 'e', sessionUniqId: 'u' } }).bucket, 'b');
   assert.strictEqual(a.pickBosSession({ result: { bosSession: { accessKeyId: 'a' } } }).accessKeyId, 'a');
   assert.strictEqual(a.pickBosSession({ data: { bosSession: { accessKeyId: 'b' } } }).accessKeyId, 'b');
   assert.strictEqual(a.pickBosSession({}), null);

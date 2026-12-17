@@ -170,10 +170,11 @@ function bceAuthorization(params) {
   return { authorization: auth, authorizationHeader: auth, signedKey, signature, timestamp, host };
 }
 
-/** 生成预签名 GET URL 的查询串：x-bce-security-token + authorization（按 BCE 公开约定） */
+/** 生成预签名 GET URL 的查询串：x-bce-date + x-bce-security-token + authorization */
 function presignedGetQuery(params) {
   const auth = params.authorization || '';
   const q = [];
+  if (params.timestamp) q.push(`x-bce-date=${encodeURIComponent(params.timestamp)}`);
   if (params.securityToken) q.push(`x-bce-security-token=${encodeURIComponent(params.securityToken)}`);
   if (auth) q.push(`authorization=${encodeURIComponent(auth)}`);
   return q.join('&');
@@ -207,8 +208,13 @@ function defaultHttp(opts) {
 /** 从 sessionToken 响应里取 bosSession（包装层可能是 result/data/顶层），取不到返回 null */
 function pickBosSession(payload) {
   if (!payload || typeof payload !== 'object') return null;
+  const looksLikeBos = (o) => !!(o && typeof o === 'object' && o.accessKeyId && o.secretAccessKey && o.sessionToken && o.endpoint && o.bucket);
   const tryObj = (o) => {
     if (!o || typeof o !== 'object') return null;
+    // 2026-12-17 真机实测：返回是 `{code:0, success:true, result:{bucket, accessKeyId,
+    // secretAccessKey, sessionToken, createTime, expiration, sessionUniqId, endpoint}}`
+    // ——**没有 bosSession 包层**（调研里的 bosSession 是推测）。两种形状都认。
+    if (looksLikeBos(o)) return o;
     const bs = o.bosSession || o.BosSession || o.bos_session;
     if (bs && typeof bs === 'object') return bs;
     return null;
@@ -348,24 +354,24 @@ function buildPresignedGetUrl({ bosSession, key, now = Date.now(), expires = 180
   const host = `${bucket}.${endpoint}`;
   const timestamp = bceDate(now);
   const path = `/v1/${key}`;
-  const headers = {
-    host,
-    'x-bce-date': timestamp,
-    'x-bce-security-token': String(bosSession.sessionToken || ''),
-  };
+  // 2026-12-17 真机实测（BOS 预签名 GET）：**只签 host**（规范头循环只含
+  // host），查询串里带 x-bce-date + x-bce-security-token（并参与规范查询串）。
+  // 把这两个当规范头一起签会 403 SignatureDoesNotMatch。
+  const canonicalQuery = `x-bce-date=${encodeURIComponent(timestamp)}&x-bce-security-token=${encodeURIComponent(String(bosSession.sessionToken || ''))}`;
   const signed = bceAuthorization({
     accessKeyId: bosSession.accessKeyId,
     secretAccessKey: bosSession.secretAccessKey,
     method: 'GET',
     path,
-    query: '',
-    headers,
-    signedHeaders: ['host', 'x-bce-date', 'x-bce-security-token'],
+    query: canonicalQuery,
+    headers: { host },
+    signedHeaders: ['host'],
     timestamp,
     expirationSeconds: expires,
     securityToken: bosSession.sessionToken,
   });
   const q = presignedGetQuery({
+    timestamp,
     securityToken: bosSession.sessionToken,
     authorization: signed.authorization,
   });
