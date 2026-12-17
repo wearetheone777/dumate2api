@@ -11,6 +11,8 @@ const pointsCursor = require('../../points-cursor');
 const accounts = require('../../accounts');
 const web = require('../../dumate-web');
 const { belongs } = require('../../channels');
+// 区域归属与埋点脏数据纠偏的单一来源（用量统计 / 会话分组共用）
+const { accountRegionMap, rowInRegion } = require('../../account-region');
 const { sendJSON } = require('../router');
 
 function clampInt(raw, def, min, max) {
@@ -131,23 +133,7 @@ const routes = [
       // 键是 sha1 前缀（`m:<hex>`）或调用方显式键（`k:...`），不含正则元字符，
       // 但仍走全等比较而不是拼正则——用户贴进来的东西不当模式用。
       const sessionRaw = q('session') ? decodeURIComponent(q('session')).trim().slice(0, 64) : '';
-      let regionByName = null;
-      if (region && (ch === 'traework' || ch === 'qoder' || ch === 'workbuddy')) {
-        try {
-          const store = ch === 'qoder' ? require('../../qoder/auth')
-            : ch === 'workbuddy' ? require('../../workbuddy/auth')
-              : require('../../traework/auth');
-          const m = new Map();
-          for (const a of store.list()) {
-            const name = a.nickname || a.uid || `账号 ${a.id}`;
-            const reg = ch === 'traework'
-              ? (String(a.region || '').toLowerCase() === 'intl' ? 'intl' : 'cn')
-              : (String(a.region || '').toLowerCase() === 'global' || a.region === 'intl' ? 'intl' : 'cn');
-            if (name) m.set(name, reg);
-          }
-          regionByName = m.size ? m : null;
-        } catch (e) { regionByName = null; }
-      }
+      const regionByName = accountRegionMap(ch, region);
 
       // 过滤语义：all=全部；ok=仅成功（2xx/3xx）；err=仅失败（4xx/5xx/0=中断）
       // 通道语义：历史记录没有 channel 字段，归入搭子——分通道埋点上线前
@@ -157,11 +143,7 @@ const routes = [
         if (r.ts < since) return false;
         if (!belongs(r, ch)) return false;
         if (sessionRaw && String(r.session_key || '') !== sessionRaw) return false;
-        if (region && (ch === 'traework' || ch === 'qoder' || ch === 'workbuddy')) {
-          const fromAccount = regionByName && r.account ? regionByName.get(r.account) : undefined;
-          const reg = fromAccount || (r.region === 'intl' ? 'intl' : 'cn');
-          if (reg !== region) return false;
-        }
+        if (!rowInRegion(ch, region, r, regionByName)) return false;
         if (type === 'ok') return r.status >= 200 && r.status < 400;
         if (type === 'err') return r.status >= 400 || r.status === 0;
         return true;
@@ -172,6 +154,27 @@ const routes = [
       // 负载被放大一倍。并发判定要看窗口内全量，不能只看当前页：页外的
       // 请求同样会与页内请求重叠，只看一页会把不准的差值标成准确
       const { rows: allInWindow } = reqlog.read({ limit: 0, filter });
+      // 排序必须在切页**之前**作用于全窗口：前端表格列上有排序箭头，若只在
+      // 当前页排序，「找最慢的一条」永远只找得到本页最慢，翻页后又换一批。
+      // 允许的字段白名单（避免任意键比较）。
+      const sortRaw = q('sort') ? decodeURIComponent(q('sort')) : '';
+      const sort = ['ts', 'ms', 'first_token_ms', 'total_tokens', 'input_tokens', 'output_tokens'].includes(sortRaw) ? sortRaw : 'ts';
+      const order = (q('order') && decodeURIComponent(q('order')) === 'asc') ? 'asc' : 'desc';
+      const sortVal = (r) => {
+        const v = r[sort];
+        if (sort === 'ts') return Number(v) || 0;
+        return Number.isFinite(v) ? Number(v) : null; // 缺失/非数值的耗时/token：始终排最后
+      };
+      if (sort !== 'ts' || order !== 'desc') {
+        allInWindow.sort((a, b) => {
+          const x = sortVal(a);
+          const y = sortVal(b);
+          if (x == null && y == null) return 0;
+          if (x == null) return 1;
+          if (y == null) return -1;
+          return order === 'asc' ? x - y : y - x;
+        });
+      }
       const total = allInWindow.length;
       const rows = allInWindow.slice(offset, offset + limit);
       return sendJSON(res, 200, {
@@ -213,6 +216,11 @@ const routes = [
       const days = clampInt(q('days') && decodeURIComponent(q('days')), 7, 1, 90);
       const chRaw = q('channel') ? decodeURIComponent(q('channel')) : '';
       const ch = require('../../channels').normalize(chRaw);
+      // 区域筛选：分组页与「网关请求」页必须同口径——否则同一区域视图下
+      // 两个页签的总条数对不上，用户会以为日志丢了
+      const regionRaw = q('region') ? decodeURIComponent(q('region')).toLowerCase() : '';
+      const region = regionRaw === 'cn' || regionRaw === 'intl' ? regionRaw : '';
+      const regionByName = accountRegionMap(ch, region);
       const since = Date.now() - days * 86400000;
       const { rows } = reqlog.read({ limit: 0 });
 
@@ -222,6 +230,7 @@ const routes = [
       for (const r of rows) {
         if (r.ts < since) continue;
         if (!belongs(r, ch)) continue;
+        if (!rowInRegion(ch, region, r, regionByName)) continue;
         totalRows++;
         const key = String(r.session_key || '');
         if (!key) continue;
@@ -292,6 +301,8 @@ const routes = [
       return sendJSON(res, 200, {
         days,
         channel: ch,
+        // 回显区域筛选，界面可与「网关请求」页签核对同一口径
+        region: region || '',
         sessions,
         total: sessions.length,
         // 覆盖率如实给出：界面要能说「这里只覆盖有会话键的请求」

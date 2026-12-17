@@ -58,7 +58,7 @@
       <template #extra>
         <a-space>
           <a-button size="small" :loading="detecting" @click="detect">检测支持的模型</a-button>
-          <a-popconfirm title="用探测结果整体覆盖白名单？手工添加的模型会被冲掉（仍需保存才落盘）。" @confirm="applyMax">
+          <a-popconfirm title="用探测结果整体覆盖白名单？手工添加的模型会被冲掉，且会立即写入运行期配置（开关仍需单独保存）。" @confirm="applyMax">
             <a-button v-if="isAdmin" size="small" type="primary" :loading="applying">一键加入白名单</a-button>
           </a-popconfirm>
         </a-space>
@@ -197,7 +197,7 @@
           <div class="text-xs text-slate-400">所有模型请求 503 service_paused；/health 与管理台照常可用</div>
         </div>
         <a-popconfirm v-if="isAdmin" title="暂停后全部客户端立即 503，确定？" @confirm="pauseNow">
-          <a-switch aria-label="全站暂停数据面" :checked="form.gatewayPaused" />
+          <a-switch aria-label="全站暂停数据面" :checked="form.gatewayPaused" :disabled="saving" />
         </a-popconfirm>
         <a-switch v-else aria-label="全站暂停数据面（当前状态）" :checked="form.gatewayPaused" disabled />
       </div>
@@ -353,29 +353,45 @@ function removeReasoningRow(i: number) {
   reasoningRows.value = reasoningRows.value.filter((_, idx) => idx !== i)
 }
 
-async function save() {
+/** @returns true = 已保存；false = 失败（调用方可据此回滚本地状态） */
+async function save(): Promise<boolean> {
   saving.value = true
   try {
     const { data } = await traeRuntimeApi.save(patch())
     copyForm(data.config)
     message.success('已保存，网关按 mtime 热读生效')
+    return true
   } catch (e: any) {
     message.error(e?.response?.data?.error || '保存失败')
+    return false
   } finally {
     saving.value = false
   }
 }
 
 async function pauseNow() {
-  form.gatewayPaused = !form.gatewayPaused
-  await save()
+  if (saving.value) return
+  const prev = form.gatewayPaused
+  // 先翻转再保存：失败必须回滚，否则界面显示「已暂停」而服务端没暂停，
+  // 之后任何一次无关的「保存」都会把 paused=true 真正写进去。
+  form.gatewayPaused = !prev
+  const ok = await save()
+  if (!ok) form.gatewayPaused = prev
 }
 
 async function detect() {
+  const reg = regionParam()
   detecting.value = true
   try {
-    const { data } = await traeRuntimeApi.maxModels(regionParam() as 'cn' | 'intl' | undefined)
+    const { data } = await traeRuntimeApi.maxModels(reg as 'cn' | 'intl' | undefined)
+    // 探测按区域：请求期间切区了，旧区结果不能落进当前视图
+    if (regionParam() !== reg) return
     maxProbe.value = data
+    if ((data as any).ok === false) {
+      // 200 + {ok:false}（上游模型表拉取失败）不能说成「检测到 0 个模型」
+      message.error((data as any).error || '检测失败（上游模型表不可用）')
+      return
+    }
     // 结果只在卡片小字里出现，用户容易以为「点了没反应」
     message.success(`检测到 ${data.total ?? data.models?.length ?? 0} 个模型，其中 ${data.models?.length ?? 0} 个声明 max_mode`)
   } catch (e: any) {
@@ -386,12 +402,21 @@ async function detect() {
 }
 
 async function applyMax() {
+  const reg = regionParam()
   applying.value = true
   try {
-    const { data } = await traeRuntimeApi.applyMaxModels(regionParam() as 'cn' | 'intl' | undefined)
+    const { data } = await traeRuntimeApi.applyMaxModels(reg as 'cn' | 'intl' | undefined)
+    if (regionParam() !== reg) return // 请求期间切区：结果不落到当前视图
+    // 200 + {ok:false}（上游模型表拉取失败 / 没有 max_mode 模型）不是成功：
+    // 后端此时不会写盘，表单也不能改成空列表
+    if ((data as any).ok === false) {
+      maxProbe.value = { ok: false, total: 0, models: [], error: (data as any).error || '应用失败' }
+      message.error((data as any).error || '应用失败（白名单未改动）')
+      return
+    }
     form.maxMode.models = data.applied || []
     maxProbe.value = { ok: true, total: data.applied?.length || 0, models: (data.applied || []).map((id: string) => ({ id })), error: data.error }
-    message.success(`已加入 ${data.applied?.length || 0} 个模型（开关仍需单独保存）`)
+    message.success(`已加入 ${data.applied?.length || 0} 个模型（已写入白名单；开关仍需单独保存）`)
   } catch (e: any) {
     message.error(e?.response?.data?.error || '应用失败')
   } finally {

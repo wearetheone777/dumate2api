@@ -47,7 +47,11 @@ const srcLabel = (s: string) =>
     统一走 fmtInt（口径与全站一致），空值出 '—' */
 const fmt = fmtInt
 
+// 领号判废：快速勾选模型 / 切通道会并发预览，旧响应晚到会把新选择
+// 的配置覆盖掉——用户确认的是旧文本，导入的却是新 picked。
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   openResult.value = null
   // 请求在途时旧通道/旧应用的配置文本不能继续可见可点——
@@ -60,12 +64,14 @@ async function load() {
       models: picked.value,
       token: token.value.trim() || undefined,
     })
+    if (seq !== loadSeq) return // 更新的预览已发出，旧结果作废
     data.value = d
   } catch (e: any) {
+    if (seq !== loadSeq) return
     message.error(e?.response?.data?.error || '生成失败')
     data.value = null
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

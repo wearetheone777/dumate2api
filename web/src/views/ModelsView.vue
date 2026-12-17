@@ -1305,7 +1305,8 @@ async function loadWb(force = false) {
         data: { models: [], total: 0, error: e?.message || '取模型列表失败', fetchedAt: 0, rateNote: '' },
       })),
       workbuddyApi.credits(r).catch((e: any) => ({ data: { count: 0, rows: [], error: e?.response?.data?.error || e?.message || '查询失败' } })),
-      workbuddyApi.status(r).catch(() => ({ data: { ready: false, accounts: 0, rows: [] } })),
+      // 状态读取失败时账号数未知（null → 界面显示 —），不能补 0 冒充「零个账号」
+      workbuddyApi.status(r).catch((e: any) => ({ data: { ready: false, accounts: null, rows: [], error: e?.message || '状态读取失败' } })),
     ])
     if (seq !== modelsSeq) return // 旧区域的慢响应，作废
     wbModels.value = m.data.models || []
@@ -1453,7 +1454,9 @@ async function runOutputProbe() {
           // 结论在 status.last 里（触发式编排的交付形态）
           probeResult.value = s.data.last ? { ok: true, ...s.data.last } : null
           await loadProbes()
-          await loadQd(false)
+          // 探测完成只刷 Qoder；若期间已切走，这次回读会无谓地抢占
+          // modelsSeq，把新通道在途的请求判成旧响应
+          if (isQd.value) await loadQd(false)
         }
       } catch (e) {
         // 单次失败不打断，但连续 5 次要说人话：否则「正在探测」永远不结束
@@ -2078,14 +2081,7 @@ async function load(force = false) {
       client.get('/usage/overview?days=1&channel=dumate').catch(() => ({ data: null })),
     ])
     if (seq !== modelsSeq) return
-    const data = mapRes.data
-    if (!data) {
-      // 映射表读不到：如实留痕，其余（模型信息 / 积分 / 用量）照常落库
-      const e = (mapRes as any).error
-      dmMapErr.value = e?.response?.data?.error || e?.message || '读取模型映射失败——点「刷新」重试'
-      return
-    }
-    dmMapErr.value = ''
+    // 另外四份先落库：映射表失败不能连坐丢掉模型信息 / 通道状态 / 积分 / 用量
     dumateInfoRows.value = info.data.rows || []
     // 刷新时云端目录同步失败的显式提示：否则目录不变、菜单也无错，
     // 用户会以为刷新成功了（后端 error 字段已带同步失败原因）。
@@ -2096,6 +2092,14 @@ async function load(force = false) {
     dumateSys.value = sys.data
     dumatePoints.value = pts.data
     dumateTodayCost.value = usg.data?.cards?.today?.consumed_points ?? null
+    const data = mapRes.data
+    if (!data) {
+      // 映射表读不到：如实留痕；上面四份已照常落库
+      const e = (mapRes as any).error
+      dmMapErr.value = e?.response?.data?.error || e?.message || '读取模型映射失败——点「刷新」重试'
+      return
+    }
+    dmMapErr.value = ''
     map.value = data
     upstreamModels.value = data.upstream_models
     exposed.value = data.exposed
@@ -2186,7 +2190,10 @@ async function probeAll() {
   if (!models.length) return
   probing.value = true
   try {
-    const { data } = await client.post('/models/probe', { models: models.slice(0, 20) })
+    // 后端并发 5，最坏 20 个模型 × 4 轮 × 15s = 60s；默认 30s 会提前断开，
+// 服务端仍在跑但页面拿不到结果。截断也如实说明，别让「只测了 20 个」看起来像全测了。
+    if (models.length > 20) message.info(`待探测 ${models.length} 个模型，本次只探测前 20 个`)
+    const { data } = await client.post('/models/probe', { models: models.slice(0, 20) }, { timeout: 90000 })
     const next: Record<string, ProbeResult> = {}
     for (const r of data.results as ProbeResult[]) next[r.model] = r
     probeMap.value = next
@@ -2227,6 +2234,10 @@ onMounted(async () => {
 // 切通道重拉：四条通道的数据源不同，切换时必须换成对应那份，
 // 否则会停在上一通道的模型表上
 watch(() => channelStore.current, async () => {
+  // 输出上限探测属于上一通道：切走必须停轮询，否则完成时会回读并取消
+  // 新通道正在进行的加载
+  stopProbePolling()
+  probeRunning.value = false
   await load()
   if (!isQw.value && !isTw.value && !isQd.value && !isWb.value) {
     await loadGateway()
@@ -2234,10 +2245,32 @@ watch(() => channelStore.current, async () => {
   }
 })
 // 切区域重拉：TRAE/Qoder/WorkBuddy 的模型表按区域走（顶栏统一切换）
+// 切区域重拉：TRAE/Qoder/WorkBuddy 的模型表按区域走（顶栏统一切换）。
+// 先把上一区域的表/额度清掉并把 loaded 置 false：否则新区视图会在慢响应
+// 回来前一直展示旧区的模型与额度（页头已是新区）。
 watch(() => regionStore.current, async () => {
-  if (isTw.value) await loadTwModels(false)
-  else if (isQd.value) await loadQd(false)
-  else if (isWb.value) await loadWb(false)
+  if (isTw.value) {
+    twModels.value = []
+    twRows.value = []
+    twInfoRows.value = null
+    twCreditsLoaded.value = false
+    await loadTwModels(false)
+  } else if (isQd.value) {
+    qdModels.value = []
+    qdInfoRows.value = null
+    qdCredits.value = []
+    qdCreditsLoaded.value = false
+    qdProbeRows.value = []
+    await loadQd(false)
+    // 通道状态卡（可用账号/当前账号/token 状态）也按区域出
+    await channelStore.load()
+  } else if (isWb.value) {
+    wbModels.value = []
+    wbCredits.value = []
+    wbCreditsLoaded.value = false
+    wbStatus.value = null
+    await loadWb(false)
+  }
 })
 </script>
 

@@ -22,7 +22,7 @@
           style="width: 128px; max-width: 100%"
           :options="sortOptions"
         />
-        <a-button size="small" class="ghost-btn" :loading="loading" :disabled="readonly || !enabledCount" @click="checkinAll">
+        <a-button v-if="!isIntl" size="small" class="ghost-btn" :loading="loading" :disabled="readonly || !enabledCount" @click="checkinAll">
           {{ groupFilter ? `签到「${groupFilter}」组` : '一键签到' }}
         </a-button>
         <!-- 成长任务补领（/tasks/sweep）：accept 幂等报名 + claim 完成未领 +
@@ -1090,13 +1090,18 @@ function busyColor(level: string) {
 // 成长中心（只读）：一次打 5 个只读上游端点，**只按需触发**，不进轮询
 const growth = ref<WorkBuddyGrowth | null>(null)
 const growthLoading = ref(false)
+// 成长中心是区域专属读数（国内有接口、国际版 404）：切区域/慢响应都要判废
+let growthSeq = 0
 async function loadGrowth() {
+  const seq = ++growthSeq
+  const r = regionParam() as 'cn' | 'intl' | undefined
   growthLoading.value = true
   try {
-    const r = regionParam() as 'cn' | 'intl' | undefined
     const { data } = await workbuddyApi.growth({ region: r })
+    if (seq !== growthSeq) return // 区域已切换，旧区读数不落库
     growth.value = data
   } catch (e: any) {
+    if (seq !== growthSeq) return
     growth.value = {
       ok: false, region: 'cn', streak: null, heatmap: null, tasks: null,
       energy: null, buddyQuota: null, errors: {},
@@ -1104,7 +1109,7 @@ async function loadGrowth() {
       note: '', at: Date.now(),
     }
   } finally {
-    growthLoading.value = false
+    if (seq === growthSeq) growthLoading.value = false
   }
 }
 async function loadBusy(explicit = false) {
@@ -1437,7 +1442,7 @@ async function checkinAll() {
   loading.value = true
   try {
     // 选中分组时只签该组（M2.4）；不选中 = 全部可用账号
-    const { data } = await workbuddyApi.checkin(undefined, groupFilter.value || undefined)
+    const { data } = await workbuddyApi.checkin(undefined, groupFilter.value || undefined, regionStore.current)
     if (data && data.ok === false) {
       checkinDetail.value = [data.error || '签到失败']
       checkinMsgType.value = 'error'
@@ -1476,8 +1481,18 @@ function reportCheckin(list: any[]) {
     return `${name}：签到成功`
   })
   const failed = list.filter((r: any) => !r.ok && !r.unsupported).length
-  checkinMsgType.value = failed ? (failed === list.length ? 'error' : 'warning') : 'success'
-  checkinMsg.value = failed ? `${failed} 个失败` : '全部完成'
+  const unsupported = list.filter((r: any) => r.unsupported).length
+  if (unsupported === list.length) {
+    // 全部 unsupported（如误在国际视图触发）：不能报成绿色的「全部完成」
+    checkinMsgType.value = 'warning'
+    checkinMsg.value = '全部账号不支持自动签到（国际版没有签到接口）'
+    return
+  }
+  checkinMsgType.value = failed ? (failed === list.length - unsupported ? 'error' : 'warning')
+    : unsupported ? 'warning' : 'success'
+  checkinMsg.value = failed
+    ? `${failed} 个失败${unsupported ? ` · ${unsupported} 个不支持` : ''}`
+    : unsupported ? `${unsupported} 个账号不支持自动签到，其余完成` : '全部完成'
 }
 
 // 成长任务补领（/tasks/sweep）：对全部（或分组内）可用账号跑
@@ -1715,6 +1730,8 @@ watch(() => channelStore.current, () => {
 })
 // 切区域要重探：国内有该接口、国际版 404，读数是区域专属的事实
 watch(() => regionStore.current, () => {
+  // 成长中心读数属于上一区域：清掉，别让它挂在新区视图里冒充当前数据
+  growth.value = null
   if (isWorkBuddy()) { load(); loadAutomation(); loadBusy(true) }
 })
 onBeforeUnmount(() => {

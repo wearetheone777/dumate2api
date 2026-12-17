@@ -58,6 +58,9 @@
       :message="status.error || '通道不可用'"
       description="先看下方账号卡：被停用的打开「启用」；refresh token 过期或收到 401 的账号，删除后重新登录。"
     />
+    <a-alert v-if="creditsErr" type="warning" show-icon class="mb-3"
+      :message="`额度/签到状态查询失败：${creditsErr}`"
+      description="下方账号卡的「今日签到 / 余额」会显示查询失败而不是 0——点「刷新」重试。" />
 
     <a-card :bordered="false">
       <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
@@ -571,7 +574,7 @@ function checkinText(a: TraeworkAccount) {
   const left = backoffLeft(a)
   if (left > 0) return `9074 退避 ${Math.ceil(left / 1000)}s`
   const c = creditOf(a.id)
-  if (!c) return '刷新中'
+  if (!c) return creditsErr.value ? '查询失败' : '刷新中'
   if (c.error) return '查询失败'
   if (c.checkedIn == null) return '—'
   return c.checkedIn ? '今日已签' : '未签到'
@@ -593,6 +596,8 @@ const dateText = fmtTime
 // utils/lastError.ts（无时间戳的旧数据一律当陈旧，不当成当前故障）。
 const errAt = (a: TraeworkAccount) => a.lastErrorAt ?? null
 const errFresh = (a: TraeworkAccount) => lastErrorFresh(a)
+// 额度/签到状态查询失败原因：失败不能只表现成每张卡的「刷新中」（那看起来像还在加载）
+const creditsErr = ref('')
 
 let loadSeq = 0
 async function load() {
@@ -605,11 +610,17 @@ async function load() {
       traeworkApi.status(r).catch((e: any) => ({
         data: { ready: false, error: e?.message || '读取失败', accounts: 0, mode: 'multi', modeNote: '', rows: [] },
       })),
-      traeworkApi.credits(r).catch(() => ({ data: { count: 0, rows: [] } })),
+      traeworkApi.credits(r).catch((e: any) => {
+        creditsErr.value = e?.response?.data?.error || e?.message || '额度查询失败'
+        return { data: { count: 0, rows: [] } }
+      }),
     ])
     if (seq !== loadSeq) return
     status.value = s.data as TraeworkStatus
     credits.value = c.data
+    // 后端也可能 200 + {error}（上游查询失败但账号表可读）
+    if ((c.data as any)?.error) creditsErr.value = (c.data as any).error
+    else creditsErr.value = ''
   } finally {
     if (seq === loadSeq) loading.value = false
   }
@@ -681,7 +692,7 @@ async function checkin(a: TraeworkAccount) {
 async function checkinAll() {
   loading.value = true
   try {
-    const { data } = await traeworkApi.checkin()
+    const { data } = await traeworkApi.checkin(undefined, regionStore.current)
     reportCheckin(data)
     await load()
   } catch (e: any) {
@@ -829,6 +840,9 @@ async function genLoginUrl() {
     // 先试回环自动回调（P0-2a）；端口占用/浏览器不同机等情况下退回手动粘贴，
     // 但**把原因显示出来**——静默降级会让人以为功能没做
     const { data } = await traeworkApi.loginStart({ region: loginRegion.value })
+    // 卸载后才回来的响应：不能再建倒计时/轮询（onBeforeUnmount 已经跑过，
+    // 新建的 interval 没人清，会永久泄漏）
+    if (!alive) return
     loginUrl.value = data.url
     loginRedirect.value = data.redirect
     loginSessionId.value = data.sessionId
@@ -849,6 +863,7 @@ async function genLoginUrl() {
       // 回环起不来（多半是端口被占用）：退回老路径，并把原因写在弹窗里
       try {
         const { data } = await traeworkApi.loginUrl(loginRegion.value)
+        if (!alive) return
         loginUrl.value = data.url
         deviceIds.deviceId = data.deviceId
         deviceIds.machineId = data.machineId
@@ -888,6 +903,8 @@ async function submitCallback() {
       loginError.value = data.error || '换票失败'
       return
     }
+    // 卸载后的慢响应：不要 toast、不要重拉列表
+    if (!alive) return
     message.success(`已添加账号：${data.account?.nickname || data.account?.uid || ''}`)
     stopLoginTimers()
     loginOpen.value = false

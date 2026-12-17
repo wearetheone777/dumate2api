@@ -363,6 +363,9 @@ const routes = [
     // 导入预览：与导入同一份 merge 实现，只算不写（零写盘是安全阀）。
     method: 'POST',
     path: '/preview',
+    // 备份信封可能几百个账号（含凭据时更大），默认 1MB 会在 readBody 阶段
+    // 500，导出的备份根本预览/导入不了。与 account-transfer 同量级。
+    maxBody: 16 * 1024 * 1024,
     handler: async ({ res, body }) => {
       return runMerge(res, body, { write: false });
     },
@@ -370,6 +373,7 @@ const routes = [
   {
     method: 'POST',
     path: '/import',
+    maxBody: 16 * 1024 * 1024,
     handler: async ({ res, body, user }) => {
       const out = await runMerge(res, body, { write: true });
       if (out && out.ok) {

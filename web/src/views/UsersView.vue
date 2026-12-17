@@ -129,7 +129,7 @@
       </a-alert>
       <a-descriptions size="small" :column="1" class="max-w-2xl mb-3">
         <a-descriptions-item label="桌面客户端版本">
-          <a-tag :color="versionErr ? 'red' : 'blue'">{{ dupeVersion || '读取中…' }}</a-tag>
+          <a-tag :color="versionErr ? 'orange' : 'blue'" :title="versionHint">{{ dupeVersion || '读取中…' }}</a-tag>
           <span class="text-xs text-slate-400 ml-2">客户端自动升级会改变端点行为，升级后请复核模型探测与端口假设</span>
         </a-descriptions-item>
       </a-descriptions>
@@ -510,16 +510,23 @@ async function saveLive() {
 const dupeVersion = ref('')
 // 版本读取失败标记：失败显示「读取失败」并标红，不与「未检出」混淆
 const versionErr = ref(false)
+// 后端 200 + {version:null,hint} 同时表示「没装」与「探测失败（如非 Windows）」：
+// hint 摊在 tooltip 里，别让一次探测失败只显示成确定的「未检出」
+const versionHint = ref('')
 const opsBusy = reactive({ revive: false, relaunch: false, backup: false, restore: false })
 
 async function loadVersion() {
   try {
     const { data } = await client.get('/system/dumate-version')
     dupeVersion.value = data.version || '未检出'
-    versionErr.value = false
+    versionHint.value = data.hint || ''
+    // 没读到版本但后端给了 hint（注册表查询失败/非 Windows）：这是「没探测到」，
+    // 不是确定的「不存在」——标橙并让 tooltip 说明
+    versionErr.value = !data.version && !!data.hint
   } catch (e) {
     // 读取失败与「确实没检出」是两回事：标错误态，别让故障被读成结论
     dupeVersion.value = '读取失败'
+    versionHint.value = ''
     versionErr.value = true
   }
 }

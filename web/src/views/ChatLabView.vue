@@ -319,7 +319,9 @@ const wbModels = ref<Array<{ id: string; name: string; prefixed: string; rate?: 
 const wbModelsLoading = ref(false)
 
 async function loadWbModels() {
-  if (wbModelsLoading.value) return
+  // 不因「上一轮还在跑」直接 return：区域在请求期间切换时，旧请求会因
+  // 区域不匹配被丢弃，return 会让新区域永远等不到模型表（下拉空白）。
+  // 旧响应由区域/通道校验判废，新请求照常发出。
   wbModelsLoading.value = true
   // 请求发出时钉住通道与区域：慢响应回来时若已经切走，旧数据不能落库——
   // applyChannel 的「列表非空就跳过」缓存随后会直接采用这批错通道的模型。
@@ -367,7 +369,7 @@ vueWatch(() => regionStore.current, () => {
 })
 
 async function loadQdModels() {
-  if (qdModelsLoading.value) return
+  // 同上：区域切换时旧请求会被判废，不能因为 loading 就拒绝新请求
   qdModelsLoading.value = true
   const chAtStart = labChannel.value
   const rgAtStart = regionStore.current
@@ -389,7 +391,7 @@ async function loadQdModels() {
 }
 
 async function loadTwModels() {
-  if (twModelsLoading.value) return
+  // 同上：区域切换期间允许并发，旧响应由区域校验丢弃
   twModelsLoading.value = true
   const chAtStart = labChannel.value
   const rgAtStart = regionStore.current
@@ -432,7 +434,7 @@ async function loadTwModels() {
 }
 
 async function loadQwModels() {
-  if (qwModelsLoading.value) return
+  // 同上：并发请求由通道校验判废，旧响应不会落库
   qwModelsLoading.value = true
   const chAtStart = labChannel.value
   try {

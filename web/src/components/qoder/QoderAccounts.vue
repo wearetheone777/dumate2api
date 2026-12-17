@@ -706,7 +706,7 @@ async function checkinAll() {
   checkinMsg.value = ''
   checkinDetail.value = []
   try {
-    const { data } = await qoderApi.checkin()
+    const { data } = await qoderApi.checkin(undefined, regionStore.current === 'intl' ? 'intl' : 'cn')
     if (data && data.ok === false) {
       checkinMsg.value = data.error || '签到失败'
       checkinMsgType.value = 'error'

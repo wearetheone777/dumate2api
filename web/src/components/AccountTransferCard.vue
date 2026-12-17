@@ -27,7 +27,7 @@
       </span>
     </div>
     <a-alert v-if="sumErr" type="error" show-icon class="mb-3" :message="sumErr"
-      description="账号概览读取失败：上面的「共 0 个」不可信（不代表真没号），导出按钮仍可用。" />
+      description="账号概览读取失败：上面的「共 0 个」不可信（不代表真没号）；账号数未知时导出按钮禁用，请点刷新重试。" />
 
     <a-alert type="warning" show-icon class="mb-3">
       <template #message>导出文件含账号明文凭证（cookie / refresh token）</template>

@@ -368,6 +368,8 @@ async function runImage() {
   imageUrls.value = []
   resetBroken()
   imageTaskId.value = ''
+  // 重跑时先清上一次的耗时：失败后停在旧值会被当成本次结果
+  imageElapsed.value = ''
   const stop = stopwatch()
   startWatch(imageWaited)
   try {

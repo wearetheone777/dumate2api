@@ -3,7 +3,7 @@
     <PageHeader title="通道风控" sub="并发帽 / 账号间隔 / 短故障重试 / 限流冷却上限 — 保存即热生效">
       <template #actions>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
-        <a-button v-if="isAdmin" type="primary" size="small" :loading="saving" @click="save">保存</a-button>
+        <a-button v-if="isAdmin" type="primary" size="small" :loading="saving" :disabled="!loaded" @click="save">保存</a-button>
         <TableDensitySwitch />
 </template>
     </PageHeader>
@@ -204,6 +204,9 @@ const { message } = App.useApp()
 const loadErr = ref('')
 const loading = ref(false)
 const saving = ref(false)
+// 至少成功读过一次才允许保存：首读失败时 channels=[]、面板是内置默认值，
+// 保存会把 throttleMaxMs/imageBudget 整体覆写成 0（等于清空已配置的上限）
+const loaded = ref(false)
 const reviving = ref('')
 const file = ref('')
 const channels = ref<ThrottleChannel[]>([])
@@ -352,6 +355,7 @@ async function load() {
         panel[ch.channel][k] = ch.knobs[k].panel
       }
     }
+    loaded.value = true
   } catch (e: any) {
     loadErr.value = e?.response?.data?.error || '读取风控参数失败'
   } finally {
@@ -365,6 +369,10 @@ function maxEdgeLooksWrong(v: number | null): boolean {
 }
 
 async function save() {
+  if (!loaded.value) {
+    message.warning('风控参数尚未读取成功，不能保存内置默认值——先点右上角「刷新」重试')
+    return
+  }
   if (maxEdgeLooksWrong(imageForm.maxEdge)) {
     message.error('长边上限太小（1–63px 会把图缩成几像素）——填 0 表示不缩，或给一个 ≥ 64 的值')
     return

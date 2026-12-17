@@ -15,7 +15,9 @@ const path = require('path');
 const { DATA_DIR, ensureDir, readJSON, writeJSON } = require('./admin/store');
 const fileperm = require('./fileperm');
 
-const CONFIG_FILES = ['model-map.json', 'keepalive.json', 'notify.json', 'keys.json', 'hot-config.json', 'admin-users.json'];
+// livecfg.json：真正的运行期热配置（见 src/livecfg.js）。hot-config.json
+// 保留只为兼容旧备份，本仓库没有它的读取方。
+const CONFIG_FILES = ['model-map.json', 'keepalive.json', 'notify.json', 'keys.json', 'livecfg.json', 'hot-config.json', 'admin-users.json'];
 const BACKUP_KEEP = 10;
 
 function backupDir() { return path.join(DATA_DIR, 'config-backup'); }

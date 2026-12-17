@@ -363,6 +363,11 @@ function creditRecords(limit) {
       consumed: r.consumed ?? null,
       remain: r.remain ?? null,
       limit: r.limit ?? null,
+      // 逐轮账单键与缓存命中（账单 extra_info 是权威口径）：账本里早就写了，
+      // 这里不 emit 会让界面的「缓存」列与 # 对账入口恒空。
+      turn_id: r.turn_id != null ? String(r.turn_id) : '',
+      cache_read: r.cache_read ?? null,
+      cache_write: r.cache_write ?? null,
     }));
 }
 

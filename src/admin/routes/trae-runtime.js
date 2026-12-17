@@ -93,7 +93,22 @@ const routes = [
       let out = { ok: false, error: '', models: [] };
       try { out = await models.fetchModels({ region }); }
       catch (e) { out.error = e.message; }
+      // 拉取失败时**绝不写白名单**：原实现无论 out.ok 与否都 Store(ids)，
+      // 上游一抖就把已保存的 1M 白名单清空，还回 {ok:true} 报成功。
+      if (!out.ok) {
+        return sendJSON(res, 200, {
+          ok: false, region, applied: [], config: runtime.Load(),
+          error: out.error || '拉取上游模型表失败，未改动白名单',
+        });
+      }
       const ids = (out.models || []).filter((m) => m.maxMode === true).map((m) => m.id);
+      if (!ids.length) {
+        // 上游明确拉到了表但一个都没声明 max_mode：同样不覆盖现有白名单
+        return sendJSON(res, 200, {
+          ok: false, region, applied: [], config: runtime.Load(),
+          error: '上游没有声明支持 1M Max 的模型，未改动白名单',
+        });
+      }
       const config = runtime.Store({ maxMode: { models: ids } });
       try { require('../auth').audit(user && user.username, 'trae_max_mode_apply', region, `${ids.length} 个模型`); }
       catch (e) { /* 忽略 */ }

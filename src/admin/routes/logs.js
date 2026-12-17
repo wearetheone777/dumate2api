@@ -20,7 +20,9 @@ const logarchive = require('../logarchive');
 
 function filterOf(req) {
   const raw = String(req.url || '');
-  const get = (k) => decodeURIComponent((raw.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
+  // URLSearchParams 把空格序列化成 `+`，decodeURIComponent 不会把它还原——
+// 多词关键字（"connection refused"）会变成 "connection+refused" 永远搜不到。
+const get = (k) => decodeURIComponent(((raw.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '').replace(/\+/g, ' '));
   return { level: get('level'), keyword: get('keyword'), channel: get('channel') };
 }
 

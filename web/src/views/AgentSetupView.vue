@@ -152,6 +152,7 @@
         </span>
       </div>
       <div v-if="previewError" class="text-xs text-red-500 mt-1">{{ previewError }}</div>
+      <div v-if="previewStale" class="text-xs text-amber-600 mt-1">{{ previewStale }}</div>
       <a-alert v-if="preview?.note" type="info" show-icon class="mt-2" :message="preview.note" />
       <div v-if="preview && preview.ops.length" class="diff-box mt-2">
         <div
@@ -178,7 +179,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import { App as AntApp } from '@/components/antd'
 import PageHeader from '@/components/PageHeader.vue'
 import client from '@/api/client'
@@ -205,6 +206,9 @@ const applyError = ref('')
 const preview = ref<SetupPreviewResult | null>(null)
 const previewing = ref(false)
 const previewError = ref('')
+// 参数变化后旧预览失效的说明：预览说「幂等」、随后换 Key 直接写入别的内容，
+// 是这套「预览=写入」不变量最容易破的地方
+const previewStale = ref('')
 const lastResult = ref<SetupApplyResult | null>(null)
 // 写入失败后，下方「最近一次写入」只剩历史价值——明确标出来防误读
 const lastResultStale = ref('')
@@ -213,6 +217,15 @@ const form = reactive({
   channel: 'dumate',
   keyId: undefined as number | undefined,
   token: '',
+})
+
+// 通道或 token 变了，旧预览就不再是「将写入的内容」——清掉并说明，
+// 避免用户对着旧的「内容已一致」确认一个会改文件的写入。
+watch([() => form.channel, () => form.token], () => {
+  if (!preview.value && !previewError.value) return
+  preview.value = null
+  previewError.value = ''
+  previewStale.value = '通道或 Key 已变更——刚才的预览已作废，请重新预览后再写入。'
 })
 
 // 与后端 apply 的通道白名单一致（通道 id 单一来源在 src/channels.js）
@@ -290,6 +303,7 @@ async function doPreview() {
   if (!dlgClient.value) return
   previewing.value = true
   previewError.value = ''
+  previewStale.value = ''
   try {
     const { data } = await agentSetupApi.preview({
       client: dlgClient.value.id,

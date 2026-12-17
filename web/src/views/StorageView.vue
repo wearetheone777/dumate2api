@@ -296,11 +296,18 @@ async function doCleanup() {
     const r = (await storageApi.cleanup(selected.value)).data
     previewOpen.value = false
     const failed = r.failed || []
-    if (failed.length) {
+    // refused = 预览后被判定不可删（文件消失/变成目录/被保护）。原实现只报
+    // failed，部分成功时会把「有文件没删」说成全部完成。
+    const refused = r.refused || []
+    if (failed.length || refused.length) {
+      const parts = [
+        ...failed.slice(0, 4).map((f) => `${f.name}：${f.reason}`),
+        ...refused.slice(0, 4).map((f) => `${f.name}：${f.reason || '已被拒绝'}`),
+      ].join('；')
       cleanupNote.value = `清理完成：删除 ${r.removed.length} 个文件，释放 ${fmtBytes(r.freedBytes)}；`
-        + `${failed.length} 个失败（${failed.slice(0, 5).map((f) => `${f.name}：${f.reason}`).join('；')}${failed.length > 5 ? ' 等' : ''}）`
+        + `${failed.length} 个失败、${refused.length} 个被拒绝（${parts}${failed.length + refused.length > 8 ? ' 等' : ''}）`
       cleanupNoteType.value = 'warning'
-      message.warning(`已清理 ${r.removed.length} 个文件，${failed.length} 个失败（明细见页面顶部）`)
+      message.warning(`已清理 ${r.removed.length} 个文件，${failed.length + refused.length} 个未删除（明细见页面顶部）`)
     } else if (r.removed.length) {
       cleanupNote.value = `清理完成：删除 ${r.removed.length} 个文件，释放 ${fmtBytes(r.freedBytes)}`
       cleanupNoteType.value = 'success'

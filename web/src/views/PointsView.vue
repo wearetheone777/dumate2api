@@ -1560,9 +1560,11 @@ const { message } = App.useApp()
 // 当前展示的账号统一成一份「明细视图」：本地后端与网页账号字段对齐后，
 // 下面的统计卡 / 按来源 / 每日发放 / 逐笔四块都只读它，切换账号时整套跟着变。
 interface PointsView2 {
-  left: number
-  total: number
-  used: number
+  // 网页账号可能 ok:true 但余额是 null（上游没给 totalPoints/usedPoints）——
+  // 未知就该显示 —，不能补 0 冒充「余额为零」
+  left: number | null
+  total: number | null
+  used: number | null
   packages: PointsPackage[]
   expiring: PointsPackage[]
   expired_unused: PointsPackage[]
@@ -1821,12 +1823,14 @@ async function loadQd() {
   try {
     const r = regionParam() as 'cn' | 'intl' | undefined
     const [c, rec] = await Promise.all([
-      qoderApi.credits(r).catch(() => ({
+      qoderApi.credits(r).catch((e: any) => ({
         data: {
           count: 0,
           rows: [] as QoderCreditRow[],
           summary: { total: 0, valid: 0, unknown: 0, checkedIn: 0, addOnTotal: 0, userTotal: 0, exceeded: 0, expiringCount: 0, expiringAmount: 0, expiringEstimated: false, expiringGrantedAmount: 0 },
           note: '',
+          // 失败必须带原因：空 rows + 空 error 会被空态说成「还没有 Qoder 账号」
+          error: e?.response?.data?.error || e?.message || '额度查询失败',
         },
       })),
       qoderApi.creditRecords(200, r).catch((e: any) => {
@@ -1849,7 +1853,8 @@ async function loadQd() {
     qdRecords.value = rec.data.rows || []
     qdWindow.value = rec.data.window || { cost: 0, requests: 0, exact: 0 }
     qdSince.value = rec.data.since ?? null
-    qdError.value = ''
+    // 额度接口 200 + {error} 也算失败：不能把空表读成「没有账号」
+    qdError.value = (c.data as any)?.error || ''
     qdLoaded.value = true
   } catch (e: any) {
     if (seq !== ptsSeq) return // 旧通道的慢响应失败，不能写新视图的错误态
@@ -1964,7 +1969,9 @@ async function loadWb(uids?: number[]) {
       wbMissingHint.value = ''
     }
     wbFefo.value = data.fefo || null
-    wbError.value = ''
+    // 后端可能 200 + {error}（账号库读不到 / 全部查询失败）：保留原因，
+    // 空表时让空态说「读取失败」而不是「还没有账号」
+    wbError.value = (data as any).error || ''
     wbLoaded.value = true
   } catch (e: any) {
     if (seq !== ptsSeq) return
@@ -2155,6 +2162,9 @@ const wbNeedRefresh = computed(() =>
 async function refreshWbMissing() {
   const ids = wbNeedRefresh.value
   if (!ids.length) return
+  // 全量加载在途时不要发部分刷新：两者共用 ptsSeq，部分请求会让全量
+  // 结果作废，而 ids 还来自上一区域的行 → 新区域视图被旧行占住
+  if (loading.value) return
   wbRefreshing.value = true
   try {
     await loadWb(ids)
@@ -2309,6 +2319,8 @@ async function loadOpAccounts() {
 async function loadQw() {
   const seq = ++ptsSeq
   loading.value = true
+  // 逐笔明细错误每轮先清：一次失败后即使后续成功，空态仍会挂着旧错误
+  qwRecordErr.value = ''
   try {
     const [credits, records] = await Promise.all([
       qwenworkApi.credits().catch((e: any) => ({ data: { ok: false, error: e?.message || '取不到千问积分' } })),
@@ -2361,7 +2373,7 @@ const current = computed<PointsView2 | null>(() => {
   const a = (allPoints.value?.accounts ?? []).find((x) => String(x.id) === selectedId.value)
   if (!a || !a.ok) return null
   return {
-    left: a.left ?? 0, total: a.total ?? 0, used: a.used ?? 0,
+    left: a.left ?? null, total: a.total ?? null, used: a.used ?? null,
     packages: a.packages ?? [], expiring: a.expiring ?? [],
     expired_unused: a.expired_unused ?? [], sources: a.sources ?? [], daily_grant: a.daily_grant ?? [],
   }
@@ -2433,7 +2445,8 @@ const pkgRows = computed(() =>
     .sort((a, b) => (b.granted_at || 0) - (a.granted_at || 0))
     .map((p, i) => ({ ...p, rowKey: `${p.source}-${p.granted_at}-${i}` })))
 
-const fmt = (n: number) => fmtNum(n)
+// null（余额未知）→ fmtNum 的 '—'，不补 0
+const fmt = (n: number | null | undefined) => fmtNum(n)
 /** 额度刷新时刻（上游 active_wallet 的 valid_to）。空值显示 —，不编日期 */
 const fmtReset = (iso?: string | null) => {
   const t = Date.parse(iso || '')
@@ -2516,6 +2529,9 @@ async function load(force = false) {
       if (seq !== ptsSeq) return
       // 取不到网页账号时下面的主链路明细照样能看，但「还没有添加账号」这句
       // 会把一次读取失败断言成配置结论——记下错误给空态用。
+      // 清掉旧的多账号表：否则页面会继续显示上一次成功读取的余额，且
+      // allPointsErr 只在空表分支渲染，用户看不到任何「这是旧数据」的提示。
+      allPoints.value = null
       allPointsErr.value = e?.response?.data?.error || e?.message || '账号列表读取失败'
     }
 
@@ -2600,10 +2616,17 @@ watch(() => channelStore.current, () => {
 // 搭子/千问没有国际版（regionParam 为空），不用重拉
 watch(() => regionStore.current, () => {
   if (!regionParam()) return
-  if (isTw.value) loadTw()
-  else if (isQw.value) loadQw()
-  else if (isQd.value) loadQd()
-  else if (isWb.value) {
+  // 切区先清当前通道的行与 loaded 标志：慢响应回来前不能把上一区域的行
+  // 挂在新区视图里（页头已显示新区）
+  if (isTw.value) {
+    twRows.value = []; twRecords.value = []; twStatus.value = null
+    loadTw()
+  } else if (isQw.value) loadQw()
+  else if (isQd.value) {
+    qdRows.value = []; qdRecords.value = []; qdLoaded.value = false; qdError.value = ''
+    loadQd()
+  } else if (isWb.value) {
+    wbRows.value = []; wbFefo.value = null; wbLoaded.value = false; wbError.value = ''
     loadWb()
     loadWbWindows()
   }

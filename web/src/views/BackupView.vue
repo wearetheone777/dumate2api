@@ -84,7 +84,7 @@
           <a-radio-group v-model:value="policy">
             <a-radio value="keepLocal">保留本地（默认、最安全）</a-radio>
             <a-radio value="overwrite">覆盖本地（备份里的值赢了）</a-radio>
-            <a-radio value="keepBoth">保留两者（命中的追加为分身）</a-radio>
+            <a-radio value="keepBoth">保留两者（仅列表类分区追加分身；对象类分区按保留本地处理）</a-radio>
           </a-radio-group>
           <span class="text-xs text-slate-400">改策略会让已有预览失效，需要重新预览后再执行。</span>
         </div>
@@ -308,6 +308,9 @@ const policy = ref<'keepLocal' | 'overwrite' | 'keepBoth'>('keepLocal')
 const previewing = ref(false)
 const importing = ref(false)
 const previewResult = ref<Record<string, BackupSectionResult> | null>(null)
+// 已执行导入的结果（与「预览」分开）：导入后 previewResult 置空、执行按钮
+// 禁用，避免把上次执行结果当预览计数再次导入（keepBoth 会重复追加账号）。
+const lastImport = ref<Record<string, BackupSectionResult> | null>(null)
 const ignored = ref<string[]>([])
 const importOpen = ref(false)
 const lastAction = ref('')
@@ -339,6 +342,7 @@ function onFile(ev: Event) {
       }
       envelope.value = parsed
       previewResult.value = null
+      lastImport.value = null
       ignored.value = []
       lastAction.value = ''
       previewStale.value = ''
@@ -352,7 +356,8 @@ function onFile(ev: Event) {
 }
 
 const resultRows = computed(() => {
-  const res = previewResult.value
+  // 预览优先；导入后 previewResult 已按设计清空，表格继续展示本次执行结果
+  const res = previewResult.value || lastImport.value
   if (!res) return []
   return Object.entries(res).map(([id, r]) => ({ id, ...r }))
 })
@@ -369,6 +374,7 @@ async function doPreview() {
   try {
     const { data } = await backupApi.preview(envelope.value, policy.value)
     previewResult.value = data.results || {}
+    lastImport.value = null
     ignored.value = data.ignored || []
     message.success('预览完成（未写盘）')
   } catch (e: any) {
@@ -384,15 +390,28 @@ async function doImport() {
   try {
     const { data } = await backupApi.importBackup(envelope.value, policy.value)
     const results = data.results || {}
-    const failedSections = Object.values(results).filter((r: any) => r.error)
-    previewResult.value = results
+    const rows = Object.entries(results).map(([id, r]) => ({ id, ...(r as BackupSectionResult) }))
+    const failedSections = rows.filter((r) => r.error)
+    const written = rows.reduce((s, r) => s + (Number(r.added) || 0) + (Number(r.overwritten) || 0), 0)
+    const skipped = rows.reduce((s, r) => s + (Number(r.skipped) || 0), 0)
+    // 执行结果与预览分开存：previewResult 置空（执行按钮随之禁用），
+    // 否则上次执行结果会被当成预览计数，再点一次会重复追加（keepBoth）
+    lastImport.value = results
+    previewResult.value = null
+    previewStale.value = ''
     ignored.value = data.ignored || []
     importOpen.value = false
-    lastAction.value = failedSections.length
-      ? `已导入，但 ${failedSections.length} 个分区失败（见下表 error 列）：新增 ${totalOf('added')} · 覆盖 ${totalOf('overwritten')} · 跳过 ${totalOf('skipped')}`
-      : `已导入：新增 ${totalOf('added')} · 覆盖 ${totalOf('overwritten')} · 跳过 ${totalOf('skipped')}`
-    message[failedSections.length ? 'warning' : 'success'](
-      failedSections.length ? `导入完成，${failedSections.length} 个分区失败——见下方表格` : '导入完成')
+    if (!written) {
+      // 一个分区都没写入 = 导入失败，不能因为 HTTP 200 就说「已导入」
+      lastAction.value = `导入失败：没有任何分区写入（${failedSections.length} 个分区报错，跳过 ${skipped} 条）——详见下表 error 列`
+      message.error('导入失败：没有写入任何数据——见下方表格')
+    } else if (failedSections.length) {
+      lastAction.value = `已导入，但 ${failedSections.length} 个分区失败（见下表 error 列）：新增 ${rows.reduce((s, r) => s + (Number(r.added) || 0), 0)} · 覆盖 ${rows.reduce((s, r) => s + (Number(r.overwritten) || 0), 0)} · 跳过 ${skipped}`
+      message.warning(`导入完成，${failedSections.length} 个分区失败——见下方表格`)
+    } else {
+      lastAction.value = `已导入：新增 ${rows.reduce((s, r) => s + (Number(r.added) || 0), 0)} · 覆盖 ${rows.reduce((s, r) => s + (Number(r.overwritten) || 0), 0)} · 跳过 ${skipped}`
+      message.success('导入完成')
+    }
     await loadAll()
   } catch (e: any) {
     message.error(e?.response?.data?.error || '导入失败')

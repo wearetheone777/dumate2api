@@ -415,9 +415,13 @@ const applyIds = ref<number[]>([])
 
 function openApply(r: WorkBuddyModelRule) {
   applyTarget.value = r
-  // 预勾当前挂着这条的账号，改起来是「在现状基础上增删」
+  // 预勾当前挂着这条的账号，改起来是「在现状基础上增删」。
+  // **只勾当前区域可见的账号**：assignments 是全区域的，而弹窗只渲染
+  // regionAccounts；把另一区域的 id 放进 value 会让 checkbox-group 持有
+  // 看不见的值，点「摘除」就把另一个区域的挂载静默删了。
+  const visible = new Set(regionAccounts.value.map((a) => String(a.id)))
   applyIds.value = Object.entries(assignments.value)
-    .filter(([, ids]) => ids.includes(r.id))
+    .filter(([accId, ids]) => ids.includes(r.id) && visible.has(String(accId)))
     .map(([accId]) => Number(accId))
   applyOpen.value = true
 }
@@ -438,7 +442,12 @@ async function saveApply(assigned: boolean) {
 }
 
 // 区域切换（顶栏）：账号挂载列表按当前区域收窄，不重拉会残留另一区域的账号
-watch(() => regionStore.current, () => { loadAll() })
+watch(() => regionStore.current, () => {
+  // 区域切换时关掉挂载弹窗：里面的勾选集合是上一区域的，继续保存会串区
+  applyOpen.value = false
+  assignOpen.value = false
+  loadAll()
+})
 onMounted(loadAll)
 </script>
 

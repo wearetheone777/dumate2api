@@ -25,11 +25,11 @@
         <a-input v-model:value="keyword" size="small" aria-label="日志关键字筛选" allow-clear placeholder="关键字" style="width: 200px" />
         <!-- 小尺寸 a-switch 不渲染 checked-children 文字（CLAUDE.md 纪律），
              跟随/暂停两个态外观一样，必须把状态写在外部标签上 -->
-        <label class="flex items-center gap-1.5 cursor-pointer" title="开启：新日志到达自动滚动到底部；关闭：暂停滚动，方便翻历史">
+        <label class="flex items-center gap-1.5 cursor-pointer" title="开启：实时接收新日志并滚动到底部；关闭：断开 SSE 暂停接收（恢复后重连，并回放最近 500 行缓冲）">
           <span class="text-xs whitespace-nowrap" :class="follow ? 'text-cyan-600 dark:text-cyan-400' : 'text-slate-500'">
-            {{ follow ? '跟随中' : '已暂停' }}
+            {{ follow ? '实时接收中' : '已暂停接收' }}
           </span>
-          <a-switch v-model:checked="follow" size="small" aria-label="自动滚动到最新日志" />
+          <a-switch v-model:checked="follow" size="small" aria-label="实时接收日志" />
         </label>
         <a-tag :color="connected ? 'green' : 'default'">{{ connected ? 'SSE 已连接' : 'SSE 未连接' }}</a-tag>
         <span class="text-xs text-slate-400">

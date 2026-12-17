@@ -488,7 +488,10 @@ const routes = [
       const fs = require('fs');
       const path = require('path');
       const { DATA_DIR } = require('../store');
-      const CONFIG_FILES = ['model-map.json', 'keepalive.json', 'notify.json', 'keys.json', 'hot-config.json', 'admin-users.json'];
+      // livecfg.json 是真正的运行期热配置（throttle / imageBudget / hiddenModels /
+// recordClientInfo / retention）。旧的 hot-config.json 在本仓库没有任何
+// 读取方，留着只会在备份里带出一份永远不生效的文件；仍保留它以便恢复旧备份。
+      const CONFIG_FILES = ['model-map.json', 'keepalive.json', 'notify.json', 'keys.json', 'livecfg.json', 'hot-config.json', 'admin-users.json'];
       const config = {};
       for (const f of CONFIG_FILES) {
         const p = path.join(DATA_DIR, f);
@@ -545,6 +548,8 @@ const routes = [
     // 响应带 no-store——备份/恢复体含 key 明文与口令哈希。
     method: 'POST',
     path: '/restore',
+    // 配置恢复体里可能含整份 keys.json / livecfg（含明文），默认 1MB 不够
+    maxBody: 16 * 1024 * 1024,
     handler: ({ res, body, user }) => {
       const out = require('../../config-restore').restore(body);
       if (!out.ok) return require('../router').sendJSON(res, 400, out);

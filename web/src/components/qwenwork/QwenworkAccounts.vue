@@ -426,6 +426,7 @@ async function refreshPhone() {
 }
 
 async function setMain(a: QwAccount) {
+  if (busy[a.id]) return
   busy[a.id] = true
   try {
     await qwenworkApi.patchAccount(a.id, { preferred: true })
@@ -439,6 +440,7 @@ async function setMain(a: QwAccount) {
 }
 
 async function remove(a: QwAccount) {
+  if (busy[a.id]) return
   busy[a.id] = true
   try {
     await qwenworkApi.removeAccount(a.id)

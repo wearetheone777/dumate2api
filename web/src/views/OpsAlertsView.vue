@@ -3,7 +3,7 @@
     <PageHeader title="运维告警" sub="七类规则只读本地事实 · 静默窗与迟滞防狼来了">
       <template #actions>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="refresh">刷新</a-button>
-        <a-button size="small" :loading="evaluating" @click="evaluate(false)">立即评估</a-button>
+        <a-button v-if="isAdmin" size="small" :loading="evaluating" @click="evaluate(false)">立即评估</a-button>
         <a-popconfirm
           v-if="isAdmin"
           title="评估并立即推送（会用下面「推送通道」的配置真实发出消息）？"

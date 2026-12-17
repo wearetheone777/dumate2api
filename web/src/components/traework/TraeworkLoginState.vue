@@ -81,6 +81,7 @@ import StatusTag from '@/components/StatusTag.vue'
 import TokenExpiryTag from '@/components/TokenExpiryTag.vue'
 import LastErrorCell from '@/components/LastErrorCell.vue'
 import { channelStore, isTraework } from '@/stores/channel'
+import { regionParam, regionStore } from '@/stores/region'
 import { traeworkApi } from '@/api/traework'
 import type { TraeworkStatus } from '@/api/traework'
 
@@ -124,13 +125,18 @@ function goAccounts() {
   router.push('/web-accounts')
 }
 
+// 登录态按区域取，且切区域时旧慢响应不能覆盖新视图（领号判废）
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   try {
-    const { data } = await traeworkApi.status()
+    const { data } = await traeworkApi.status(regionParam() as 'cn' | 'intl' | undefined)
+    if (seq !== loadSeq) return
     status.value = data
     loadErr.value = ''
   } catch (e: any) {
+    if (seq !== loadSeq) return
     loadErr.value = e?.response?.data?.error || e?.message || '读取失败'
     status.value = {
       ready: false, error: e?.message || '读取失败', accounts: 0,
@@ -138,10 +144,11 @@ async function load() {
       mode: 'multi', modeNote: '', rows: [],
     }
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
 onMounted(() => { if (isTraework()) load() })
 watch(() => channelStore.current, () => { if (isTraework()) load() })
+watch(() => regionStore.current, () => { if (isTraework()) load() })
 </script>

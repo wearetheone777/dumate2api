@@ -1396,6 +1396,9 @@ const routes = [
           valid: enabled.filter((a) => a.days_left === null || a.days_left > 0).length,
           expiring_soon: expiringSoon,
           low_points: lowPoints,
+          // 已知余额的账号数：全部查不到时 points_left 只是空和 0，不能当「余额为零」显示
+          points_known: withPoints.length,
+          points_unknown: enabled.length - withPoints.length,
           points_left: withPoints.reduce((s, a) => s + (a.points || 0), 0),
           points_total: withPoints.reduce((s, a) => s + (a.points_total || 0), 0),
           // 30 天内会作废的积分合计（与 expiring_soon 的账号数分开报）

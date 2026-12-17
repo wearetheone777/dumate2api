@@ -366,7 +366,8 @@ export const qoderApi = {
     distribution?: QoderGrantExpiryDay[]
     note: string
   }>(`/qoder/grants?days=${days}${region ? `&region=${region}` : ''}`),
-  checkin: (id?: number) => client.post('/qoder/checkin', id ? { id } : {}),
+  checkin: (id?: number, region?: 'cn' | 'intl') =>
+    client.post('/qoder/checkin', id ? { id } : (region ? { region } : {})),
   /** Pro 福利包资格（只读，一次性 +1800）。eligible=null 表示查不出来，不猜成「不能领」 */
   proEligibility: (id?: number) =>
     client.get<{

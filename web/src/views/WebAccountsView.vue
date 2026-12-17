@@ -1085,6 +1085,7 @@ async function loadLoginInfo() {
     loginUrl.value = data.url
     loginSteps.value = data.steps
     browserAvailable.value = data.browser_available !== false
+    loginInfoErr.value = '' // 重试成功要清掉上一次的失败说明
     // 没有可用浏览器时默认切到手动粘贴，否则用户会对着一个点不动的按钮
     if (!browserAvailable.value) addMode.value = 'manual'
   } catch (e: any) {

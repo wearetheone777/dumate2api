@@ -13,6 +13,14 @@
     </div>
 
     <a-alert v-if="error" type="warning" show-icon class="mb-3" :message="error" />
+    <!-- 后端把单通道异常收进 errors（HTTP 仍是 200）：不渲染会让「少了一个
+         tab」看起来像那个通道本来就没有账本 -->
+    <a-alert v-if="reconcileErrors.length" type="warning" show-icon class="mb-3"
+      message="部分通道对账失败（其余通道的结果仍可用）">
+      <template #description>
+        <div v-for="e in reconcileErrors" :key="e.channel" class="text-xs">{{ e.channel }}：{{ e.reason }}</div>
+      </template>
+    </a-alert>
 
     <a-tabs v-model:active-key="tab" size="small">
       <a-tab-pane v-for="ch in data?.channels || []" :key="ch.channel" :tab="`${ch.channel}（${ch.rows.length} 模型）`">
@@ -51,7 +59,7 @@
 
 <script setup lang="ts">
 import { tableSize } from '@/stores/table'
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import LabSelect from '@/components/LabSelect.vue'
 import client from '@/api/client'
 import { channelStore } from '@/stores/channel'
@@ -90,6 +98,8 @@ interface ReconcileData {
 const data = ref<ReconcileData | null>(null)
 const loading = ref(false)
 const error = ref('')
+const reconcileErrors = computed(() =>
+  Object.entries(data.value?.errors || {}).map(([channel, reason]) => ({ channel, reason: String(reason) })))
 // 默认 tab 跟随当前通道：积分明细页是按通道进入的（TRAE 页看到 qoder 的
 // 账本排第一张 tab 是截图核对过的错位——各通道的账只该先看自己的）。
 // 对照账本目前只有 qoder/traework 两家，其余通道维持 qoder 兜底
