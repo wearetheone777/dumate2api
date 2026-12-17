@@ -256,20 +256,27 @@ function togglePick(name: string, on: boolean) {
   selected.value = [...set]
 }
 
+// 扫描可能并发在途（重新扫描与清理后刷新）：旧快照晚到会把刚删掉的行又
+// 列回来，看起来清理失败了
+let loadSeq = 0
 async function load(refresh = false) {
+  const seq = ++loadSeq
   loading.value = true
   try {
-    snap.value = (await storageApi.scan(refresh)).data
+    const s = (await storageApi.scan(refresh)).data
+    if (seq !== loadSeq) return
+    snap.value = s
     scanErr.value = ''
     cleanupErr.value = ''
     // 重新扫描后清掉已不存在的选择，避免「选中了已被外部删除的文件」
     const names = new Set(snap.value.files.map((f) => f.name))
     selected.value = selected.value.filter((n) => names.has(n))
   } catch (e: unknown) {
+    if (seq !== loadSeq) return // 旧扫描的慢失败不能盖到新扫描的横幅上
     scanErr.value = `扫描失败：${errText(e)}`
     message.error(scanErr.value)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

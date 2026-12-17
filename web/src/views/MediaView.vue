@@ -213,8 +213,12 @@ const asrFileName = ref('')
 const asrText = ref('')
 const asrError = ref('')
 const asrElapsed = ref('')
+// 连续选文件时 FileReader 的异步回调可能乱序到达：先读的 A 晚于 B 完成会把
+// B 的内容盖回成 A（界面显示 B 文件名、实际送去转写的是 A）。每次选择领号判废。
+let asrFileSeq = 0
 function onAsrFile(e: Event) {
   const f = (e.target as HTMLInputElement).files?.[0]
+  const seq = ++asrFileSeq
   asrError.value = ''
   asrText.value = ''
   asrAudioB64.value = ''
@@ -223,11 +227,12 @@ function onAsrFile(e: Event) {
   asrFileName.value = f.name
   const reader = new FileReader()
   reader.onload = () => {
+    if (seq !== asrFileSeq) return // 已有更新的选择，这次结果作废
     const s = String(reader.result || '')
     const i = s.indexOf(',')
     asrAudioB64.value = i >= 0 ? s.slice(i + 1) : s
   }
-  reader.onerror = () => { asrError.value = '读取文件失败' }
+  reader.onerror = () => { if (seq === asrFileSeq) asrError.value = '读取文件失败' }
   reader.readAsDataURL(f)
 }
 async function runAsr() {
@@ -236,6 +241,8 @@ async function runAsr() {
   asrBusy.value = true
   asrError.value = ''
   asrText.value = ''
+  // 先清上一次耗时：失败/重跑时旧值不能冒充本次结果
+  asrElapsed.value = ''
   const t0 = Date.now()
   const timer = setInterval(() => { asrElapsed.value = ((Date.now() - t0) / 1000).toFixed(1) + 's' }, 200)
   try {
@@ -403,6 +410,7 @@ async function runTts() {
   ttsBusy.value = true
   ttsError.value = ''
   ttsDataUri.value = ''
+  ttsElapsed.value = '' // 同上：重跑/失败时不留上一次耗时
   const stop = stopwatch()
   try {
     const r = await mediaApi.tts({
@@ -430,6 +438,7 @@ async function runVideo() {
   videoError.value = ''
   videoUrls.value = []
   videoTaskId.value = ''
+  videoElapsed.value = '' // 重跑/失败时清理上一次耗时（成功分支只在结尾写）
   const stop = stopwatch()
   startWatch(videoWaited)
   try {

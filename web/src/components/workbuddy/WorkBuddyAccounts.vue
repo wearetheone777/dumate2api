@@ -205,7 +205,7 @@
               <a-button v-if="!readonly && !isIntl" size="small" :loading="busy[a.id]" @click="checkin(a)">签到</a-button>
               <a-button size="small" @click="openDetail(a)">详情</a-button>
               <a-popconfirm v-if="!readonly" title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
-                <a-button size="small" danger>删除</a-button>
+                <a-button size="small" danger :disabled="busy[a.id]">删除</a-button>
               </a-popconfirm>
             </div>
 
@@ -1114,14 +1114,19 @@ async function loadGrowth() {
     if (seq === growthSeq) growthLoading.value = false
   }
 }
+let busySeq = 0
 async function loadBusy(explicit = false) {
   if (!explicit && busyInfo.value) return
+  const seq = ++busySeq
   busyLoading.value = true
   try {
     const r = regionParam() as 'cn' | 'intl' | undefined
     const { data } = await workbuddyApi.busy({ region: r })
+    // 国内在途时切到国际：旧区（或国际 404 的失败态）的慢响应不能盖到新区
+    if (seq !== busySeq) return
     busyInfo.value = data
   } catch (e: any) {
+    if (seq !== busySeq) return
     // 失败也留一条可解释的状态：静默不动会让人以为「没拥挤」
     busyInfo.value = {
       ok: false, region: 'cn', models: [], levels: {}, crowded: [],
@@ -1129,7 +1134,7 @@ async function loadBusy(explicit = false) {
       error: e?.response?.data?.error || e?.message || '探测失败', note: '', at: Date.now(),
     }
   } finally {
-    busyLoading.value = false
+    if (seq === busySeq) busyLoading.value = false
   }
 }
 
@@ -1414,12 +1419,17 @@ async function toggle(a: WorkBuddyAccount, v: boolean) {
 }
 
 async function remove(a: WorkBuddyAccount) {
+  // 在途防重：连点删除会发两次请求，第二次对已删除的账号只会报一个假错误
+  if (busy[a.id]) return
+  busy[a.id] = true
   try {
     await workbuddyApi.removeAccount(a.id)
     message.success('已移入回收站（30 天内可恢复）')
     await load()
   } catch (e: any) {
     message.error(e?.response?.data?.error || e?.message || '删除失败')
+  } finally {
+    busy[a.id] = false
   }
 }
 
@@ -1448,6 +1458,9 @@ async function checkin(a: WorkBuddyAccount) {
 
 async function checkinAll() {
   loading.value = true
+  // 重跑前清旧横幅：一次失败后旧「全部完成」仍挂着，会被读成本轮也成功
+  checkinMsg.value = ''
+  checkinDetail.value = []
   try {
     // 选中分组时只签该组（M2.4）；不选中 = 全部可用账号
     const { data } = await workbuddyApi.checkin(undefined, groupFilter.value || undefined, regionStore.current)

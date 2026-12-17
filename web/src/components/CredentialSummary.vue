@@ -33,7 +33,7 @@
         <StatCard
           title="通道状态"
           :value="status?.ready ? '就绪' : '不可用'"
-          :value-style="status?.ready ? 'color:var(--lab-ok)' : 'color:var(--lab-danger)'"
+          :value-style="status?.ready ? { color: 'var(--lab-ok)' } : { color: 'var(--lab-danger)' }"
         >
           {{ status?.ready ? '至少有一个启用且凭证完整的账号' : (status?.error || '—') }}
         </StatCard>
@@ -42,7 +42,7 @@
         <StatCard
           title="最近到期"
           :value="soonestText"
-          :value-style="soonestSoon ? 'color:var(--lab-warn)' : undefined"
+          :value-style="soonestSoon ? { color: 'var(--lab-warn)' } : undefined"
         >
           <template v-if="soonestAt">access token 最早到期的账号</template>
           <span v-else>—</span>

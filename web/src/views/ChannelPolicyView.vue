@@ -322,11 +322,17 @@ function resetChannel(channel: string) {
   message.info(`${channel} 已标记为重置，点「保存」后生效`)
 }
 
+// 竞态守卫：手动「刷新」与保存后的自动重读会并发在途，慢的旧响应（尤其保存
+// 前的快照）晚到会把刚保存的表单值（maxEdge 等）回填回去——回填值与刚落盘的
+// 生效值不一致时，下一次保存还会被当作「没变化」而漏清压缩缓存
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   loadErr.value = ''
   try {
     const { data } = await throttleApi.get() as { data: ThrottleSnapshot }
+    if (seq !== loadSeq) return // 已有更新的请求发出，这次结果作废
     file.value = data.file || ''
     channels.value = data.channels || []
     throttleMaxMs.effective = data.throttleMaxMs?.value ?? 600000
@@ -358,9 +364,10 @@ async function load() {
     }
     loaded.value = true
   } catch (e: any) {
+    if (seq !== loadSeq) return // 旧请求的慢失败不能盖到新结果上
     loadErr.value = e?.response?.data?.error || '读取风控参数失败'
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

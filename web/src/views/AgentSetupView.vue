@@ -288,9 +288,11 @@ async function loadKeys() {
 function openApply(c: SetupClient) {
   dlgClient.value = c
   applyError.value = ''
-  // 换了客户端，旧预览作废（别让上一份 diff 被当成这一份的真相）
+  // 换了客户端，旧预览作废（别让上一份 diff 被当成这一份的真相）；
+  // 「预览已作废」的提示是针对上一次那一份的，新弹窗没有预览，不该挂着
   preview.value = null
   previewError.value = ''
+  previewStale.value = ''
   // 默认用已有明文 Key 的第一把：鉴权强制后 nokey 必 401，默认值就该是能用的
   const first = keyOptions.value[0]
   form.keyId = first ? first.value : undefined

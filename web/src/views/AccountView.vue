@@ -63,6 +63,8 @@
         </a-form>
       </a-modal>
 
+      <a-spin v-if="loading && !qw" size="small" class="mt-4" />
+
       <a-alert
         v-if="qw && !qw.ok"
         type="error"
@@ -87,7 +89,7 @@
           </a-col>
           <a-col :span="8" :xs="24" :sm="8">
             <StatCard title="登录态" :value="tokenStateText"
-              :value-style="`color:${tokenStateColor}`">
+              :value-style="{ color: tokenStateColor }">
               {{ qw.ready ? '通道就绪' : '通道未就绪' }}
               <template v-if="qw.wasm"> · 签名 {{ qw.wasm }}</template>
             </StatCard>
@@ -498,15 +500,19 @@ let loadSeq = 0
 async function load() {
   // 切通道时旧请求晚到会覆盖新通道的登录态（千问/搭子结构不同，串了就是假数据）
   const seq = ++loadSeq
-  // TRAE 的数据由子组件自己拉（它是自持凭证，字段与千问不同），
-  // 这里只负责千问与搭子两条
-  if (isTw.value) return
+  // TRAE/Qoder/WorkBuddy 的数据由各自子组件自己拉（自持凭证，字段与千问不同），
+  // 这里只负责千问与搭子两条。Qoder/WorkBuddy 原先漏在这个判断外，会多打一次
+  // /account（搭子接口）并在失败时写一个页面上根本看不到的 accErr
+  if (isTw.value || isQd.value || isWb.value) return
   if (isQw.value) {
+    loading.value = true
     try {
       const { data: d } = await qwenworkApi.login()
       if (seq === loadSeq) qw.value = d
     } catch (e: any) {
       if (seq === loadSeq) qw.value = { ok: false, error: e?.message || '读取失败' } as QwLogin
+    } finally {
+      if (seq === loadSeq) loading.value = false
     }
     return
   }

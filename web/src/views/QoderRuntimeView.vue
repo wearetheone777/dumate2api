@@ -720,6 +720,9 @@ function tokenRefreshText(a: QoderAccount) {
 }
 
 async function saveRuntime() {
+  // 三个保存动作共用一个 saving 标记：一个在途时再点另一个会让两次写请求
+  // 与后续 load 交错，表单留在混合态
+  if (saving.value) return
   saving.value = true
   try {
     const { data } = await qoderApi.saveRuntime({
@@ -754,6 +757,7 @@ async function resetRuntime() {
 }
 
 async function saveAuto() {
+  if (saving.value) return
   saving.value = true
   try {
     const { data } = await qoderApi.saveAutocheckin({
@@ -770,7 +774,7 @@ async function saveAuto() {
 
 /** 开关切换：打开时后端会立即跑一轮（用户点了就想看到结果） */
 async function toggleAuto(enabled?: boolean, includeIntl?: boolean) {
-  if (togglingAuto.value) return
+  if (togglingAuto.value || saving.value) return
   togglingAuto.value = true
   try {
     const payload: any = {}

@@ -63,7 +63,7 @@
           </template>
         </template>
       </a-table>
-      <div v-if="!loading && !rules.length" class="text-xs text-slate-400 mt-2">
+      <div v-if="!loading && !err && !rules.length" class="text-xs text-slate-400 mt-2">
         还没有任何规则。新建一条 → 编辑模型清单 → 「应用到账号」或到下面的账号表里逐个挂载。
       </div>
     </a-card>
@@ -119,11 +119,11 @@
       <div class="space-y-3" style="max-width: 520px">
         <label class="field-line block">
           <span class="text-xs text-slate-400">规则名（≤40 字）</span>
-          <a-input v-model:value="form.name" placeholder="如：贵模型白名单" :maxlength="40" />
+          <a-input v-model:value="form.name" aria-label="规则名" placeholder="如：贵模型白名单" :maxlength="40" />
         </label>
         <div class="field-line">
           <span class="text-xs text-slate-400">模式</span>
-          <a-radio-group v-model:value="form.mode">
+          <a-radio-group v-model:value="form.mode" aria-label="模式">
             <a-radio value="deny">deny 黑名单（名单内的模型不可用）</a-radio>
             <a-radio value="allow">allow 白名单（只有名单内的可用）</a-radio>
           </a-radio-group>
@@ -134,6 +134,7 @@
           </span>
           <a-select
             v-model:value="form.models"
+            aria-label="模型清单"
             mode="tags"
             style="width: 100%"
             :options="modelOptions"
@@ -146,7 +147,7 @@
         </label>
         <label class="field-line block">
           <span class="text-xs text-slate-400">备注（可选）</span>
-          <a-input v-model:value="form.note" placeholder="为什么建这条规则" />
+          <a-input v-model:value="form.note" aria-label="备注" placeholder="为什么建这条规则" />
         </label>
       </div>
     </a-modal>

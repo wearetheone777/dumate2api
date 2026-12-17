@@ -329,11 +329,17 @@ async function openLocalFiles(session: DumateSession) {
   await loadLocalDir(session.directory || '')
 }
 
+// 本地目录/文件读取的序号判废：连续点击目录或文件时，慢的旧响应晚到
+// 会把新目录的列表/预览覆盖回旧内容（上层 loadAll 有判废，这两个漏了）
+let localSeq = 0
+
 async function loadLocalDir(dir: string, rel = '') {
+  const seq = ++localSeq
   localLoading.value = true
   localError.value = ''
   try {
     const r = await dumateApi.localFiles(rel ? `${dir}/${rel}` : dir)
+    if (seq !== localSeq) return // 已有更新的目录/文件读取，这次结果作废
     // 子目录进入：后端锚定校验的是**完整路径**，相对路径直接拼进 dir 传
     if (r.ok) {
       localDir.value = r.dir || dir
@@ -343,9 +349,9 @@ async function loadLocalDir(dir: string, rel = '') {
       localEntries.value = []
     }
   } catch (e: any) {
-    localError.value = e?.response?.data?.error || e?.message || '读取失败'
+    if (seq === localSeq) localError.value = e?.response?.data?.error || e?.message || '读取失败'
   } finally {
-    localLoading.value = false
+    if (seq === localSeq) localLoading.value = false
   }
 }
 
@@ -361,16 +367,18 @@ function enterLocalDir(name: string) {
 function previewLocalFile(name: string) {
   if (!localSession.value) return
   const rel = currentRelPath.value ? `${currentRelPath.value}/${name}` : name
+  const seq = ++localSeq
   localLoading.value = true
   dumateApi.readLocalFile(localSession.value.directory || '', rel).then((r) => {
+    if (seq !== localSeq) return // 已有更新的文件预览，这次结果作废
     if (r.ok && r.text != null) {
       preview.value = { name: r.name || name, text: r.text }
     } else {
       localError.value = r.error || '读取失败'
     }
   }).catch((e: any) => {
-    localError.value = e?.response?.data?.error || e?.message || '读取失败'
-  }).finally(() => { localLoading.value = false })
+    if (seq === localSeq) localError.value = e?.response?.data?.error || e?.message || '读取失败'
+  }).finally(() => { if (seq === localSeq) localLoading.value = false })
 }
 
 // 相对路径栈：进入子目录 push，返回列表 pop——比字符串切割可靠

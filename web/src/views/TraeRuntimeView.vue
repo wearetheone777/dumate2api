@@ -112,7 +112,8 @@
         <!-- 当日用量读数：回答「为什么这个号被拦了」。口径与护栏判定同源 -->
         <div class="flex items-center gap-2 mt-2">
           <a-button size="small" class="ghost-btn" :loading="usageLoading" @click="loadUsage">查看今日用量</a-button>
-          <span v-if="usage" class="text-xs text-slate-500">
+          <span v-if="usageErr" class="text-xs" style="color: var(--lab-danger)">{{ usageErr }}（上面显示的是上一次的读数）</span>
+          <span v-else-if="usage" class="text-xs text-slate-500">
             {{ usage.day }} · token 合计 {{ fmtCredit(usage.totals.tokens) }} · 积分合计 {{ fmtCredit(usage.totals.credits) }}
           </span>
         </div>
@@ -231,6 +232,8 @@ const accounts = ref<any>({})
 const maxProbe = ref<any>(null)
 const usage = ref<any>(null)
 const usageLoading = ref(false)
+// 用量读取失败的明示：失败时保留上次读数，失败原因写在这里而不是只有 toast
+const usageErr = ref('')
 // TRAE credits 是 0.17 级小数，裸插值会露浮点长尾；token/请求数过千分位
 const fmtCredit = (n: number | null | undefined) => fmtNum(n)
 
@@ -244,10 +247,18 @@ async function loadUsage() {
   usageLoading.value = true
   try {
     const { data } = await traeRuntimeApi.usage()
-    usage.value = data
-    if (!data.ok) message.warning(data.error || '用量读取不完整')
+    // 200 + {ok:false,error} 是「本次读取不完整」：先把上次的读数留在界面，
+    // 不能把失败信封整包写进 usage（表格与合计会一起消失，只剩一个 toast）
+    if (data.ok) {
+      usage.value = data
+      usageErr.value = ''
+    } else {
+      usageErr.value = data.error || '用量读取不完整'
+      message.warning(usageErr.value)
+    }
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '读取用量失败')
+    usageErr.value = e?.response?.data?.error || '读取用量失败'
+    message.error(usageErr.value)
   } finally { usageLoading.value = false }
 }
 /** 某项是否已达上限（0 = 不限，不算超） */

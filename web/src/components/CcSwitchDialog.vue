@@ -29,6 +29,8 @@ const applying = ref(false)
 const opening = ref(false)
 const applyResult = ref<CcApplyResult | null>(null)
 const openResult = ref<CcOpenResult | null>(null)
+// 预览生成失败的原因：失败与「还没选通道」是两件事，空态文案要分开
+const loadErr = ref('')
 
 const models = computed(() => data.value?.all_models || [])
 const derived = computed(() => data.value?.derived || null)
@@ -54,6 +56,9 @@ async function load() {
   const seq = ++loadSeq
   loading.value = true
   openResult.value = null
+  applyResult.value = null
+  // 切通道/应用后，上一次写入的结果不再适用——留着会让人以为新通道也写成功了
+  loadErr.value = ''
   // 请求在途时旧通道/旧应用的配置文本不能继续可见可点——
   // 此时 picked 已清空，用旧文本去导入会写错东西
   data.value = null
@@ -68,7 +73,9 @@ async function load() {
     data.value = d
   } catch (e: any) {
     if (seq !== loadSeq) return
-    message.error(e?.response?.data?.error || '生成失败')
+    // 失败要留痕：空态说「选择通道后生成配置」会把读取失败读成「没选通道」
+    loadErr.value = e?.response?.data?.error || e?.message || '生成失败'
+    message.error(loadErr.value)
     data.value = null
   } finally {
     if (seq === loadSeq) loading.value = false
@@ -432,6 +439,7 @@ defineExpose({ openDialog })
           <a-textarea :value="configText" aria-label="生成的接入配置" readonly :rows="12" class="cc-code" />
         </details>
       </div>
+      <a-empty v-else-if="loadErr" :description="`生成配置失败：${loadErr}`" />
       <a-empty v-else description="选择通道后生成配置" />
     </a-spin>
   </a-modal>

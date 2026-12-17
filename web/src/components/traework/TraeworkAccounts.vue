@@ -627,6 +627,10 @@ async function load() {
 }
 
 async function toggle(a: TraeworkAccount, v: boolean) {
+  // 在途防重：连续拨动开关的两次 patch 乱序到达，最终态会是先发后到的那个，
+  // 而不是用户拨到的终态（别的通道同款守卫）
+  if (busy[a.id]) return
+  busy[a.id] = true
   try {
     await traeworkApi.patchAccount(a.id, { enabled: v })
     await load()
@@ -634,17 +638,23 @@ async function toggle(a: TraeworkAccount, v: boolean) {
     // 失败要让开关回弹到真实状态（load 拿服务端数据覆盖）并说明原因
     message.error(e?.response?.data?.error || e?.message || '切换失败')
     await load()
+  } finally {
+    busy[a.id] = false
   }
 }
 
 /** 模型请求开关（P0-4）：与总闸分开，关闭后账号仍能签到领积分 */
 async function toggleModel(a: TraeworkAccount, v: boolean) {
+  if (busy[a.id]) return
+  busy[a.id] = true
   try {
     await traeworkApi.patchAccount(a.id, { modelEnabled: v })
     await load()
   } catch (e: any) {
     message.error(e?.response?.data?.error || e?.message || '切换失败')
     await load()
+  } finally {
+    busy[a.id] = false
   }
 }
 
@@ -678,6 +688,10 @@ async function remove(a: TraeworkAccount) {
 
 async function checkin(a: TraeworkAccount) {
   busy[a.id] = true
+  // 失败前先清掉上一轮的签到结果：否则一次失败后旧横幅仍挂着，读成
+  // 「这一轮也成功了」（其他通道同款）
+  checkinMsg.value = ''
+  checkinDetail.value = []
   try {
     const { data } = await traeworkApi.checkin(a.id)
     reportCheckin(data)
@@ -691,6 +705,9 @@ async function checkin(a: TraeworkAccount) {
 
 async function checkinAll() {
   loading.value = true
+  // 同上：重跑前清旧横幅，失败时界面是「本轮没结果」而不是上一轮的结果
+  checkinMsg.value = ''
+  checkinDetail.value = []
   try {
     const { data } = await traeworkApi.checkin(undefined, regionStore.current)
     reportCheckin(data)

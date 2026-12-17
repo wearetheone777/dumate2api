@@ -233,19 +233,25 @@ function timeText(v: number | string): string {
   return Number.isNaN(d.getTime()) ? String(v) : fmtTime(d.getTime())
 }
 
+// 竞态守卫：刷新与导入后的重读并发在途，慢的旧响应会把导入后的分区表
+// 覆盖回导入前的快照，让导入成功的消息与表对不上
+let loadAllSeq = 0
 async function loadAll() {
+  const seq = ++loadAllSeq
   loading.value = true
   err.value = ''
   try {
     const { data } = await backupApi.sections()
+    if (seq !== loadAllSeq) return
     rows.value = data.sections || []
     // 已选里被后端移除的分区顺手清掉
     const ids = new Set(rows.value.map((r) => r.id))
     selected.value = new Set([...selected.value].filter((id) => ids.has(id)))
   } catch (e: any) {
+    if (seq !== loadAllSeq) return // 旧请求的慢失败不能盖到新结果的横幅上
     err.value = e?.response?.data?.error || e?.message || '加载失败'
   } finally {
-    loading.value = false
+    if (seq === loadAllSeq) loading.value = false
   }
 }
 

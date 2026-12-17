@@ -134,6 +134,9 @@
         <div class="text-xs text-slate-400 mt-2">
           刻意不搬：<code>{{ excluded.join(' / ') }}</code>——{{ excludedNote }}
         </div>
+        <div v-if="fieldsErr" class="text-xs text-red-500 mt-1">
+          字段白名单读取失败：{{ fieldsErr }}（不影响导出/导入，白名单以服务端为准）
+        </div>
       </a-collapse-panel>
     </a-collapse>
   </a-modal>
@@ -169,6 +172,8 @@ const importResult = ref<TransferImportResult | null>(null)
 const err = ref('')
 // 概览读取失败标记：数字不可信时如实说明，别让「共 0 个」被读成真没号
 const sumErr = ref('')
+// 字段白名单读取失败标记
+const fieldsErr = ref('')
 
 const channel = computed(() => channelStore.current)
 const currentLabel = computed(() => channelLabel(channel.value))
@@ -186,6 +191,9 @@ const regionOptions = [
 function openModal() {
   open.value = true
   err.value = ''
+  // 上一轮导入的成功结果是那一次的事实，重新打开时先清掉——否则它挂在
+  // 弹窗里，像这次导入已经发生
+  importResult.value = null
   // 每次打开都刷新概览：账号数是在别的操作里变的（加号 / 删号 / 签到），
   // 用挂载时那一份会把「导出 N 个」显示成旧值。
   loadSummary()
@@ -210,7 +218,11 @@ async function loadFields() {
     fieldRows.value = data.channels || []
     excluded.value = data.excluded || []
     excludedNote.value = data.excludedNote || ''
-  } catch (e) { /* 同上 */ }
+    fieldsErr.value = ''
+  } catch (e: any) {
+    // 失败要留痕：面板空着分不出「后端真的没有字段」与「读取失败」
+    fieldsErr.value = e?.response?.data?.error || e?.message || '字段白名单读取失败'
+  }
 }
 
 async function doExport(ch: string) {

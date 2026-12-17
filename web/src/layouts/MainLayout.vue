@@ -383,19 +383,27 @@ async function loadAccountAlerts() {
     if (channelStore.current !== 'traework' || regionStore.current !== reg) return
     const a = data.alerts || {}
     accountAlerts.value = (a.needRelogin || 0) + (a.exhausted || 0) + (a.disabled || 0)
-  } catch { accountAlerts.value = 0 }
+  } catch {
+    // 失败也要判上下文：旧通道的慢失败不能把新通道刚拿到的角标清零
+    if (channelStore.current === 'traework' && regionStore.current === reg) accountAlerts.value = 0
+  }
 }
 
 // 运维告警角标：未恢复的告警数。与账号角标分开——这个是通道无关的运维面，
 // 通道无关所以不随顶栏切换器变化，只在进页面/手动刷新时更新。
 const activeAlertCount = ref(0)
+let alertCountSeq = 0
 async function loadAlertCount() {
+  const seq = ++alertCountSeq
   try {
     const { data } = await client.get('/alerts')
+    if (seq !== alertCountSeq) return // 路由连续切换时的旧响应作废
     // 只数 actionable（warn/crit）：info 级的「非工作时段请求」深夜自己用一下
     // 就会命中，计入角标会让红灯天天常亮，等于把人训练成忽略告警。
     activeAlertCount.value = Array.isArray(data.actionable) ? data.actionable.length : 0
-  } catch { activeAlertCount.value = 0 }
+  } catch {
+    if (seq === alertCountSeq) activeAlertCount.value = 0
+  }
 }
 
 // 区域切换器只在有区域概念的通道显示（TRAE / Qoder）

@@ -38,7 +38,7 @@
         </a-col>
         <a-col :xs="12" :sm="12" :xl="5">
           <a-card :bordered="false" class="h-full">
-            <a-statistic title="有效期内" :value="twSummary?.valid ?? '—'" value-style="color:var(--lab-ok)">
+            <a-statistic title="有效期内" :value="twSummary?.valid ?? '—'" :value-style="{ color: 'var(--lab-ok)' }">
               <template v-if="twSummary?.valid != null" #suffix><span class="text-sm text-slate-400">个</span></template>
             </a-statistic>
             <div class="text-xs text-slate-500 mt-2">
@@ -57,7 +57,7 @@
               :value="twExpiringPoints ?? 0"
               :formatter="() => twExpiringPoints == null ? '—' : fmt(twExpiringPoints)"
               :precision="smartPrecision(twExpiringPoints)"
-              :value-style="(twExpiringPoints ?? 0) > 0 ? 'color:var(--lab-warn)' : ''"
+              :value-style="(twExpiringPoints ?? 0) > 0 ? { color: 'var(--lab-warn)' } : {}"
             />
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="twExpiring.length">
@@ -81,7 +81,7 @@
         </a-col>
         <a-col :xs="12" :sm="12" :xl="4">
           <a-card :bordered="false" class="h-full">
-            <a-statistic title="今日请求" :value="usage?.cards.today.requests ?? '—'" value-style="color:var(--lab-primary)" />
+            <a-statistic title="今日请求" :value="usage?.cards.today.requests ?? '—'" :value-style="{ color: 'var(--lab-primary)' }" />
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="usage">{{ compact(usage.cards.today.tokens) }} Token</template>
               <span v-else>—</span>
@@ -364,7 +364,7 @@
               title="剩余积分合计"
               :value="wbCreditsTotals.remain ?? '—'"
               :precision="smartPrecision(wbCreditsTotals.remain)"
-              value-style="color:var(--lab-primary)"
+              :value-style="{ color: 'var(--lab-primary)' }"
             />
             <div class="text-xs text-slate-500 mt-2">
               {{ isIntlRegion() ? '国际版订阅制，无积分口径' : 'billing 套餐包按账号独立' }}
@@ -377,7 +377,7 @@
               title="7 天内到期积分"
               :value="!isIntlRegion() && wbCreditsTotals.unknown && wbCreditsTotals.remain == null ? '—' : wbExpiring.amount"
               :precision="!isIntlRegion() && wbCreditsTotals.unknown && wbCreditsTotals.remain == null ? undefined : smartPrecision(wbExpiring.amount)"
-              :value-style="wbExpiring.amount > 0 ? 'color:var(--lab-warn)' : ''"
+              :value-style="wbExpiring.amount > 0 ? { color: 'var(--lab-warn)' } : {}"
             />
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="wbExpiring.count">
@@ -417,7 +417,7 @@
             <a-statistic
               title="refresh 过期"
               :value="wbSummary?.refreshExpired ?? '—'"
-              :value-style="(wbSummary?.refreshExpired ?? 0) > 0 ? 'color:var(--lab-warn)' : ''"
+              :value-style="(wbSummary?.refreshExpired ?? 0) > 0 ? { color: 'var(--lab-warn)' } : {}"
             >
               <template v-if="wbSummary?.refreshExpired != null" #suffix><span class="text-sm text-slate-400">个</span></template>
             </a-statistic>
@@ -576,7 +576,7 @@
               title="即将过期积分"
               :value="qdCreditsSummary?.expiringAmount ?? '—'"
               :precision="smartPrecision(qdCreditsSummary?.expiringAmount)"
-              :value-style="(qdCreditsSummary?.expiringAmount ?? 0) > 0 ? 'color:var(--lab-warn)' : ''"
+              :value-style="(qdCreditsSummary?.expiringAmount ?? 0) > 0 ? { color: 'var(--lab-warn)' } : {}"
             />
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="qdCreditsSummary?.expiringCount">
@@ -817,7 +817,7 @@
         </a-col>
         <a-col :xs="12" :sm="12" :xl="5">
           <a-card :bordered="false" class="h-full">
-            <a-statistic title="有效期内" :value="qwSummary?.valid ?? '—'" value-style="color:var(--lab-ok)">
+            <a-statistic title="有效期内" :value="qwSummary?.valid ?? '—'" :value-style="{ color: 'var(--lab-ok)' }">
               <template v-if="qwSummary?.valid != null" #suffix><span class="text-sm text-slate-400">个</span></template>
             </a-statistic>
             <div class="text-xs text-slate-500 mt-2">
@@ -834,7 +834,7 @@
               title="即将过期积分"
               :value="qwSummary?.expiringSoonPoints ?? '—'"
               :precision="smartPrecision(qwSummary?.expiringSoonPoints, 4)"
-              :value-style="(qwSummary?.expiringSoonPoints ?? 0) > 0 ? 'color:var(--lab-warn)' : ''"
+              :value-style="(qwSummary?.expiringSoonPoints ?? 0) > 0 ? { color: 'var(--lab-warn)' } : {}"
             />
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="qwSummary?.expiringSoon">
@@ -859,7 +859,7 @@
         </a-col>
         <a-col :xs="12" :sm="12" :xl="4">
           <a-card :bordered="false" class="h-full">
-            <a-statistic title="今日请求" :value="usage?.cards.today.requests ?? '—'" value-style="color:var(--lab-primary)" />
+            <a-statistic title="今日请求" :value="usage?.cards.today.requests ?? '—'" :value-style="{ color: 'var(--lab-primary)' }" />
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="usage">{{ compact(usage.cards.today.tokens) }} Token</template>
               <span v-else>—</span>
@@ -1296,7 +1296,7 @@
 
       <a-col :xs="12" :sm="12" :xl="5">
         <a-card :bordered="false" class="h-full">
-          <a-statistic title="有效期内" :value="dash?.summary.valid ?? '—'" value-style="color:var(--lab-ok)">
+          <a-statistic title="有效期内" :value="dash?.summary.valid ?? '—'" :value-style="{ color: 'var(--lab-ok)' }">
             <template v-if="dash?.summary.valid != null" #suffix><span class="text-sm text-slate-400">个</span></template>
           </a-statistic>
           <div class="text-xs text-slate-500 mt-2">
@@ -1314,7 +1314,7 @@
             title="即将过期积分"
             :value="dash?.summary.expiring_points ?? '—'"
             :precision="smartPrecision(dash?.summary.expiring_points)"
-            :value-style="(dash?.summary.expiring_points ?? 0) > 0 ? 'color:var(--lab-warn)' : ''"
+            :value-style="(dash?.summary.expiring_points ?? 0) > 0 ? { color: 'var(--lab-warn)' } : {}"
           />
           <div class="text-xs text-slate-500 mt-2">
             <template v-if="dashExpiringRows.length">
@@ -1357,7 +1357,7 @@
 
       <a-col :xs="12" :sm="12" :xl="4">
         <a-card :bordered="false" class="h-full">
-          <a-statistic title="今日 Token" :value="todayTokensText" value-style="color:var(--lab-primary)" />
+          <a-statistic title="今日 Token" :value="todayTokensText" :value-style="{ color: 'var(--lab-primary)' }" />
           <div class="text-xs text-slate-500 mt-2">
             <template v-if="stats">{{ stats.today.requests }} 次请求</template>
             <span v-else>—</span>

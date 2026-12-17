@@ -20,6 +20,7 @@
       <template #extra>
         <a-button type="primary" size="small" @click="openCreate">新建账户</a-button>
       </template>
+      <a-alert v-if="loadErr" type="error" show-icon :message="loadErr" class="mb-2" />
       <a-table
         :size="tableSize()"
         :pagination="false"
@@ -292,6 +293,8 @@ const columns = [
 ]
 
 const createOpen = ref(false)
+// 账户列表读取失败横幅（表空会被读成「没有账户」）
+const loadErr = ref('')
 const createForm = reactive({ username: '', password: '', role: 'viewer' })
 const createFormRef = ref<any>(null)
 const pwdOpen = ref(false)
@@ -307,8 +310,12 @@ async function load() {
     const { data } = await client.get('/auth/users')
     users.value = data.users || []
     me.value = data.me || auth.user?.username || ''
+    // 成功必须清掉横幅：否则重试成功后仍挂着「读取失败」
+    loadErr.value = ''
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '加载失败')
+    // 读取失败不能只靠 toast：toast 几秒消失，空表会被读成「没有账户」
+    loadErr.value = e?.response?.data?.error || e?.message || '账户列表加载失败'
+    message.error(loadErr.value)
   } finally {
     loading.value = false
   }

@@ -1318,6 +1318,7 @@ async function loadWb(force = false) {
     wbCreditsLoaded.value = !wbCreditsError.value
     wbStatus.value = s.data as any
   } catch (e: any) {
+    if (seq !== modelsSeq) return // 旧区域的慢失败不能清掉新区域刚落的表
     wbModels.value = []
     wbError.value = e?.message || '读取 WorkBuddy 模型失败'
     wbCreditsError.value = e?.response?.data?.error || e?.message || '读取 WorkBuddy 额度失败'
@@ -1524,6 +1525,7 @@ async function loadQd(force = false) {
     // 读不到就不显示那行小字，不影响模型表本身
     loadProbes().catch(() => { /* 同上 */ })
   } catch (e: any) {
+    if (seq !== modelsSeq) return // 旧区域的慢失败不能清掉新区域刚落的表
     qdModels.value = []
     qdInfoRows.value = []
     qdCreditsLoaded.value = false
@@ -2225,7 +2227,9 @@ async function reset() {
 onMounted(async () => {
   await load()
   await loadRouteGroups()
-  if (!isQw.value && !isTw.value && !isQd.value) {
+  if (!isQw.value && !isTw.value && !isQd.value && !isWb.value) {
+    // WorkBuddy 与直连通道一样没有「网关模型列表/上限观测」区块——
+    // watch 分支已排除 isWb，这里先前漏了，进页面会白打两次
     await loadGateway()
     await loadCaps()
   }

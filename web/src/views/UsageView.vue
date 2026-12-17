@@ -39,14 +39,14 @@
     <a-row :gutter="[16, 16]">
       <a-col :xs="24" :sm="12" :xl="6">
         <StatCard title="今日请求" :value="data?.cards.today.requests ?? '—'"
-          value-style="color:var(--lab-primary)" :loading="loading && !data">
+          :value-style="{ color: 'var(--lab-primary)' }" :loading="loading && !data">
           {{ data ? compact(data.cards.today.tokens) : '—' }} Token
         </StatCard>
       </a-col>
 
       <a-col :xs="24" :sm="12" :xl="6">
         <StatCard title="本周请求" :value="data?.cards.week.requests ?? '—'"
-          value-style="color:var(--lab-warn)" :loading="loading && !data">
+          :value-style="{ color: 'var(--lab-warn)' }" :loading="loading && !data">
           {{ data ? compact(data.cards.week.tokens) : '—' }} Token
         </StatCard>
       </a-col>
@@ -78,7 +78,7 @@
                     : isQd
                       ? smartPrecision(qdTotal)
                       : smartPrecision(data?.cards.today.consumed_points)"
-              :value-style="isQw || isTw || isWb || isQd ? 'color:var(--lab-primary)' : undefined"
+              :value-style="isQw || isTw || isWb || isQd ? { color: 'var(--lab-primary)' } : undefined"
             />
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="isTw">
@@ -136,7 +136,7 @@
 
       <a-col :xs="24" :sm="12" :xl="6">
         <StatCard title="活跃密钥" :value="data?.cards.active_keys ?? '—'"
-          value-style="color:var(--lab-ok)" :loading="loading && !data">
+          :value-style="{ color: 'var(--lab-ok)' }" :loading="loading && !data">
           主力模型 {{ data?.cards.top_model || '—' }}
         </StatCard>
       </a-col>
@@ -719,6 +719,7 @@
 <script setup lang="ts">
 import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
+import LabSelect from '@/components/LabSelect.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatCard from '@/components/StatCard.vue'

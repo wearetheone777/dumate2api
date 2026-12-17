@@ -249,7 +249,7 @@
               <a-statistic
                 :title="w.label"
                 :value="fmtQw(w.balance)"
-                value-style="color:var(--lab-info)"
+                :value-style="{ color: 'var(--lab-info)' }"
               />
               <div class="text-xs text-slate-500 mt-2">
                 <a-tag color="blue">付费</a-tag>
@@ -266,7 +266,7 @@
               <a-statistic
                 title="今日消耗"
                 :value="fmtQw(qwCredits.today.total)"
-                value-style="color:var(--lab-warn)"
+                :value-style="{ color: 'var(--lab-warn)' }"
               />
               <div class="text-xs text-slate-500 mt-2">
                 经本网关 · {{ qwCredits.today.requests }} 次请求
@@ -363,7 +363,7 @@
               <a-statistic
                 title="已消耗（签到积分）"
                 :value="qdUsed.addOn != null ? fmtQw(qdUsed.addOn) : '—'"
-                value-style="color:var(--lab-warn)"
+                :value-style="{ color: 'var(--lab-warn)' }"
               />
               <div class="text-xs text-slate-500 mt-2">
                 上游累积真值 · 含客户端直连
@@ -375,7 +375,7 @@
               <a-statistic
                 title="已消耗（订阅额度）"
                 :value="qdUsed.user != null ? fmtQw(qdUsed.user) : '—'"
-                value-style="color:var(--lab-warn)"
+                :value-style="{ color: 'var(--lab-warn)' }"
               />
               <div class="text-xs text-slate-500 mt-2">
                 Free 套餐恒为 0
@@ -387,7 +387,7 @@
               <a-statistic
                 title="剩余可用合计"
                 :value="qdTotals.left != null ? fmtQw(qdTotals.left) : '—'"
-                value-style="color:var(--lab-primary)"
+                :value-style="{ color: 'var(--lab-primary)' }"
               />
               <div class="text-xs text-slate-500 mt-2">
                 签到 {{ fmtQw(qdTotals.addOn) }} · 订阅 {{ fmtQw(qdTotals.user) }}
@@ -982,7 +982,7 @@
           <a-col :xs="12" :lg="6">
             <StatCard title="剩余积分合计" :value="wbTotals.remain ?? '—'"
               :precision="smartPrecision(wbTotals.remain)"
-              value-style="color:var(--lab-primary)">
+              :value-style="{ color: 'var(--lab-primary)' }">
               billing 套餐包按账号独立，不共享
             </StatCard>
           </a-col>
@@ -996,7 +996,7 @@
             <StatCard title="7 天内到期积分"
               :value="wbTotals.unknown && wbTotals.remain == null ? '—' : wbExpiring.amount"
               :precision="wbTotals.unknown && wbTotals.remain == null ? undefined : smartPrecision(wbExpiring.amount)"
-              :value-style="wbExpiring.amount > 0 ? 'color:var(--lab-warn)' : ''">
+              :value-style="wbExpiring.amount > 0 ? { color: 'var(--lab-warn)' } : {}">
               <template v-if="wbExpiring.count">
                 {{ wbExpiring.count }} 个套餐包临期 · 到期即作废
                 <span v-if="wbTotals.unknown" class="text-orange-700"> · {{ wbTotals.unknown }} 个账号未读取（未计入）</span>
@@ -2335,7 +2335,8 @@ async function loadQw() {
     const [credits, records] = await Promise.all([
       qwenworkApi.credits().catch((e: any) => ({ data: { ok: false, error: e?.message || '取不到千问积分' } })),
       qwenworkApi.creditRecords(200).catch((e: any) => {
-        qwRecordErr.value = e?.response?.data?.error || e?.message || '逐笔明细读取失败'
+        // 旧通道的慢失败不能写进新通道的逐笔错误态（与 loadQd 同款判废）
+        if (seq === ptsSeq) qwRecordErr.value = e?.response?.data?.error || e?.message || '逐笔明细读取失败'
         return { data: { rows: [], window: { total: 0, requests: 0 } } }
       }),
     ])

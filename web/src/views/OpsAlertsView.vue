@@ -275,10 +275,15 @@ function ruleLabel(rule: string) {
   return ALERT_RULES.find((r) => r.rule === rule)?.label || rule
 }
 
+// 序号判废：自动刷新 tick 与手动「刷新」可能并发，慢的旧响应后到会把
+// 新一次成功的结果/横幅覆盖回旧状态（save/evaluate 之后紧接着刷新也会打架）
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   try {
     const { data } = await alertsApi.get()
+    if (seq !== loadSeq) return // 已有更新的请求发出，这次结果作废
     // 用户正在编辑时不回填阈值（其余只读状态照常更新）：否则自动刷新会把
     // 未保存的改动悄悄还原。首次加载 / 无改动时照常同步服务端配置。
     if (!dirty.value) applyConfig(data.config)
@@ -290,12 +295,13 @@ async function load() {
     loadErr.value = ''
     loaded.value = true
   } catch (e: any) {
+    if (seq !== loadSeq) return // 旧请求的慢失败不能盖到新结果上
     // load() 挂在 useAutoRefresh 上：连续失败只弹第一次（10s 档坏接口 =
     // 每分钟 6 条同样的 toast），成功后复位。手动保存/评估的报错不走这里
     loadErr.value = e?.response?.data?.error || e?.message || '读取告警配置失败'
     quietError(message.error, 'ops-alerts', loadErr.value)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

@@ -35,7 +35,7 @@
           :ok-button-props="{ danger: true }"
           @confirm="doClear"
         >
-          <a-button size="small" danger :loading="acting" :disabled="acting || !entries.length">清空回收站</a-button>
+          <a-button size="small" danger :loading="acting" :disabled="acting || !entries.length || data?.corrupt">清空回收站</a-button>
         </a-popconfirm>
       </div>
 
@@ -79,9 +79,9 @@
                 cancel-text="取消"
                 @confirm="doRestore(record)"
               >
-                <a-button size="small" :loading="acting" :disabled="acting">恢复</a-button>
+                <a-button size="small" :loading="acting" :disabled="acting || data?.corrupt">恢复</a-button>
               </a-popconfirm>
-              <a-button v-if="isAdmin" size="small" danger :loading="acting" :disabled="acting" @click="confirmPurge(record)">永久删除</a-button>
+              <a-button v-if="isAdmin" size="small" danger :loading="acting" :disabled="acting || data?.corrupt" @click="confirmPurge(record)">永久删除</a-button>
             </a-space>
           </template>
         </template>
@@ -98,6 +98,7 @@ import { trashApi, type TrashEntry, type TrashList, type TrashChannel } from '@/
 import { CHANNELS } from '@/stores/channel'
 import { isAdmin } from '@/stores/auth'
 import { fmtTime } from '@/utils/format'
+import { errText } from '@/utils/errText'
 
 // message 走 App.useApp() 的上下文（App.vue 已包 <a-app>），静态方法拿不到主题上下文
 // modal 也走 useApp：静态 Modal.confirm 拿不到 ConfigProvider 的暗色算法
@@ -141,7 +142,7 @@ async function load() {
     data.value = res.data
   } catch (e: unknown) {
     if (seq !== loadSeq || props.channel !== channel) return
-    loadErr.value = (e as Error).message || '请求失败'
+    loadErr.value = errText(e, '请求失败')
     message.error(`回收站加载失败：${loadErr.value}`)
   } finally {
     if (seq === loadSeq) loading.value = false
@@ -174,7 +175,7 @@ async function doRestore(record: TrashEntry) {
     await load()
     emit('restored') // 让账号列表立刻反映恢复结果（父级重挂/重拉）
   } catch (e: unknown) {
-    message.error(`恢复失败：${(e as Error).message}`)
+    message.error(`恢复失败：${errText(e)}`)
   } finally {
     acting.value = false
   }
@@ -199,7 +200,7 @@ function confirmPurge(record: TrashEntry) {
         message.success('已永久删除')
         await load()
       } catch (e: unknown) {
-        message.error(`永久删除失败：${(e as Error).message}`)
+        message.error(`永久删除失败：${errText(e)}`)
       } finally {
         acting.value = false
       }
@@ -219,7 +220,7 @@ async function doClear() {
     message.success(`已清空 ${r.removed} 条`)
     await load()
   } catch (e: unknown) {
-    message.error(`清空失败：${(e as Error).message}`)
+    message.error(`清空失败：${errText(e)}`)
   } finally {
     acting.value = false
   }

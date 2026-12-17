@@ -79,6 +79,7 @@
 <script setup lang="ts">
 import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
+import LabSelect from '@/components/LabSelect.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { App } from '@/components/antd'
 import PageHeader from '@/components/PageHeader.vue'
