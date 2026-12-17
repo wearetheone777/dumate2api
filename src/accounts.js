@@ -10,6 +10,7 @@ const crypto = require('crypto');
 const filelock = require('./filelock');
 const fileperm = require('./fileperm');
 const { normalizeProxyUrl, redactProxyUrl } = require('./proxy-agent');
+const cookieUtil = require('./cookie');
 
 const DATA_DIR = process.env.DUMATE_ADMIN_DATA || path.resolve(__dirname, '..', 'data');
 const FILE = 'web-accounts.json';
@@ -49,14 +50,10 @@ function save(data) {
 }
 
 // 从 cookie 串里抽出关键身份字段。不解析全部，只取判断归属和展示要用的。
+// 2026-12-17 P1-2：引号感知解析统一走 src/cookie.js（值里带 `;` 的引号
+// 不再被撕成两条）；同名 cookie 取首份（与服务端同口径）。
 function parseCookie(cookieStr) {
-  const out = {};
-  for (const part of String(cookieStr || '').split(/;\s*/)) {
-    const i = part.indexOf('=');
-    if (i <= 0) continue;
-    out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
-  }
-  return out;
+  return cookieUtil.parseCookieMap(cookieStr);
 }
 
 // 从 cookie 里能拿到的身份线索。BDUSS 本身不含昵称，昵称要调接口才知道，
@@ -71,17 +68,50 @@ function cookieSummary(cookieStr) {
     // 用于界面上区分账号，不用于鉴权
     bduss_tail: has('BDUSS') ? c.BDUSS.slice(-6) : '',
     baiduid: c.BAIDUID || '',
+    // 2026-12-17 P1-2：网页 cookie 里的 bce-login-accountid 与桌面 auth.json
+    // 的 bceAccountId 是同一个值（points.js 同口径）——账号身份优先键。
+    account_id: String(c['bce-login-accountid'] || '').trim(),
+    has_session: !!(c['bce-sessionid'] || c['bce-long-term-sessionid']),
+    has_user_info: !!c['bce-user-info'],
   };
 }
 
 function normalizeCookie(raw) {
-  // 用户可能整段粘贴（含 "Cookie: " 前缀、换行、多余空格），清洗一下
-  let s = String(raw || '').trim();
-  s = s.replace(/^cookie:\s*/i, '');
-  s = s.replace(/[\r\n]+/g, '; ');
-  s = s.replace(/;\s*;/g, ';');
-  s = s.replace(/;\s*$/, '');
-  return s.trim();
+  // 用户可能整段粘贴（含 "Cookie: " 前缀、换行、多余空格），清洗一下。
+  // 引号感知：值里带 `;` 的引号片段保持完整（见 src/cookie.js）。
+  return cookieUtil.normalizeCookie(raw);
+}
+
+// 账号身份键（P1-2）：uid 优先（上游 bceAccountId / cookie bce-login-accountid），
+// 没有 uid 才退回 BDUSS 尾。统一在这里推导，create / update / 导入共用一份口径。
+function accountIdentity(account) {
+  if (!account) return { uid: '', account_id: '', bduss_tail: '' };
+  const sum = cookieSummary(account.cookie || '');
+  return {
+    uid: String(account.uid || '').trim(),
+    account_id: sum.account_id,
+    bduss_tail: sum.bduss_tail,
+  };
+}
+
+// 在账号列表里找与「这份 cookie / uid」重复的账号：先比 uid（两侧任一侧的
+// bce 账号 id 一致即同一账号），没有 uid 可判时才用 BDUSS 尾兜底。
+// `uid` 可选：cookie 里没有 bce-login-accountid 时由调用方（桌面 profile 导入 /
+// 备份导入）显式给身份值。返回命中的原始记录或 null。
+function findDuplicate(cookie, list, uid) {
+  const sum = cookieSummary(cookie);
+  const arr = Array.isArray(list) ? list : load().accounts;
+  const wantUid = String((uid !== undefined && uid !== null && uid !== '' ? uid : sum.account_id) || '').trim();
+  if (wantUid) {
+    const byUid = arr.find((a) => {
+      if (!a) return false;
+      const ident = accountIdentity(a);
+      return ident.uid === wantUid || ident.account_id === wantUid;
+    });
+    if (byUid) return byUid;
+  }
+  if (!sum.bduss_tail) return null;
+  return arr.find((a) => a && cookieSummary(a.cookie).bduss_tail === sum.bduss_tail) || null;
 }
 
 /**
@@ -182,8 +212,10 @@ function create(opts = {}) {
     }
 
     // 同一个 BDUSS 重复添加没有意义，会变成两个账号各自签到——但签到本身
-    // 按账号去重，所以后果是列表里出现两条一样的记录，容易被误读成两个账号
-    const dup = data.accounts.find((a) => cookieSummary(a.cookie).bduss_tail === sum.bduss_tail);
+    // 按账号去重，所以后果是列表里出现两条一样的记录，容易被误读成两个账号。
+    // 2026-12-17 P1-2：判重优先 uid（bceAccountId / cookie bce-login-accountid），
+    // 没有 uid 可判才退回 BDUSS 尾（findDuplicate 单一实现）。
+    const dup = findDuplicate(cookie, data.accounts, opts.uid);
     if (dup) throw new Error(`该账号已存在（${dup.name}）`);
 
     const id = data.accounts.reduce((m, a) => Math.max(m, a.id || 0), 0) + 1;
@@ -196,8 +228,9 @@ function create(opts = {}) {
       updated_at: now,
       enabled: opts.enabled !== false,
       proxy: normalizeProxyField(opts.proxy),
-      // 上游返回的身份信息，首次调接口后回填
-      uid: '',
+      // 上游返回的身份信息，首次调接口后回填；cookie 自带 bce-login-accountid
+      // 或调用方显式给了 uid（桌面多 profile 导入）时先落下来，判重与展示即用。
+      uid: String(opts.uid || sum.account_id || '').trim(),
       nickname: '',
       last_login_ok_at: null,
       last_error: '',
@@ -239,7 +272,19 @@ function update(id, patch = {}) {
       const c = normalizeCookie(patch.cookie);
       const sum = cookieSummary(c);
       if (!sum.has_bduss) throw new Error('cookie 里没有 BDUSS');
+      // 防串号（P1-2）：已有账号身份（uid 或旧 cookie 的 bce-login-accountid）
+      // 与这份新 cookie 的身份都能读到时，二者必须一致——不一致说明拿的是
+      // 另一个账号的 cookie，覆盖下去会把 A 的凭证写进 B 的记录。
+      const oldIdent = accountIdentity(a);
+      // 旧 cookie 自带的 bce-login-accountid 是权威身份；没有时才看记录上的 uid
+      const oldUid = oldIdent.account_id || oldIdent.uid;
+      if (oldUid && sum.account_id && oldUid !== sum.account_id) {
+        throw new Error(`cookie 属于另一个账号（uid=${sum.account_id}，本账号 uid=${oldUid}），已拒绝覆盖以防串号`);
+      }
+      const dup = findDuplicate(c, data.accounts.filter((x) => x.id !== a.id));
+      if (dup) throw new Error(`该账号已存在（${dup.name}）`);
       a.cookie = c;
+      if (!a.uid && sum.account_id) a.uid = sum.account_id;
     }
     a.updated_at = Date.now();
     save(data);
@@ -273,6 +318,25 @@ function remove(id) {
   });
 }
 
+// 每账号虚拟设备 ID（2026-12-17 P1-1）：首次在文件锁内生成并落盘，之后稳定复用。
+// 生成算法在 client-shape.js（HMAC-SHA256）；这里只负责持锁读写，避免并发首用
+// 各写一份不同设备（写盘沿用 web-accounts.json 的 0600 + 原子替换）。
+function ensureDeviceId(id) {
+  const DEVICE_RE = /^1\|windows\.[0-9a-f]{64}$/;
+  return filelock.withLock(filePath(), () => {
+    cache = { mtime: -1, data: null };
+    const data = load();
+    const a = data.accounts.find((x) => x.id === Number(id));
+    if (!a) return '';
+    if (DEVICE_RE.test(String(a.deviceId || ''))) return a.deviceId;
+    const derived = require('./client-shape').deriveDeviceIdFromGuid(crypto.randomUUID());
+    a.deviceId = derived;
+    a.updated_at = Date.now();
+    save(data);
+    return derived;
+  });
+}
+
 module.exports = {
   filePath,
   load,
@@ -285,8 +349,11 @@ module.exports = {
   update,
   patchInternal,
   remove,
+  ensureDeviceId,
   parseCookie,
   cookieSummary,
   normalizeCookie,
+  accountIdentity,
+  findDuplicate,
   displayName,
 };

@@ -479,15 +479,21 @@
           <a-alert type="info" show-icon class="mb-3">
             <template #message>读本机 DuMate 客户端的登录态，一键导入</template>
             <template #description>
-              解密 <code>%APPDATA%\qianfan-desktop-app\auth.json</code>（AES-256-GCM，
-              排布实测见 <code>src/auth-import.js</code>）——无需装客户端的机器用不了这个方式，
-              改走「手动粘贴」。同一账号重复导入会被 BDUSS 去重如实挡住。
+              解密 <code>%APPDATA%\qianfan-desktop-app\auth.json</code>（排布实测见
+              <code>src/auth-import.js</code>）——无需装客户端的机器用不了这个方式，
+              改走「手动粘贴」。默认只导当前激活账号；可勾选导入全部已登录 profile。
+              重复导入按 uid（bceAccountId）优先、BDUSS 尾兜底去重，不会串号覆盖。
             </template>
           </a-alert>
 
           <a-form layout="vertical">
             <a-form-item label="备注名称（可选）">
               <a-input v-model:value="form.name" placeholder="留空则用账号昵称" />
+            </a-form-item>
+            <a-form-item>
+              <a-checkbox v-model:checked="desktopImportAll">
+                导入客户端已登录的全部账号（多 profile）
+              </a-checkbox>
             </a-form-item>
           </a-form>
 
@@ -1151,21 +1157,37 @@ async function saveProxy() {
   }
 }
 
-// ── 桌面端直读导入（清单项 6 尾巴）──
+// ── 桌面端直读导入（清单项 6 尾巴 + 2026-12-17 P1-2 多 profile）──
 // 解密在后端 src/auth-import.js（排布实测）；前端只触发并展示结果。
 const desktopImporting = ref(false)
+const desktopImportAll = ref(false)
 const desktopImportResult = ref<{ ok: boolean; text: string } | null>(null)
 
 async function importDesktop() {
   desktopImporting.value = true
   desktopImportResult.value = null
   try {
-    const { data: r } = await client.post('/web-accounts/import-desktop', { name: form.name })
-    desktopImportResult.value = {
-      ok: true,
-      text: `已导入 ${r.cookie_count} 条 cookie（跳过无关域 ${r.skipped_domains} 条）→ 账号「${r.account?.name}」`,
+    const { data: r } = await client.post('/web-accounts/import-desktop', {
+      name: form.name,
+      ...(desktopImportAll.value ? { all: true } : {}),
+    })
+    if (r?.all) {
+      const errs = (r.results || []).filter((x: any) => !x.ok && x.status !== 'exists')
+      desktopImportResult.value = {
+        ok: r.failed_count === 0,
+        text: `共 ${r.total} 个账号：新增 ${r.created_count}，已存在跳过 ${r.exists_count}，失败 ${r.failed_count}`
+          + (errs.length ? `（${errs.map((x: any) => `${x.name || x.profile_id}: ${x.error}`).join('；')}）` : ''),
+      }
+      if (r.created_count > 0) message.success(`已导入 ${r.created_count} 个账号`)
+      else if (r.failed_count > 0) message.warning('没有新账号导入')
+      else message.info('账号都已存在，无需重复导入')
+    } else {
+      desktopImportResult.value = {
+        ok: true,
+        text: `已导入 ${r.cookie_count} 条 cookie（跳过无关域 ${r.skipped_domains} 条）→ 账号「${r.account?.name}」`,
+      }
+      message.success('导入成功')
     }
-    message.success('导入成功')
     await load()
   } catch (e: any) {
     const msg = e?.response?.data?.error || e?.message || '导入失败'

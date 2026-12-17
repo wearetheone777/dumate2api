@@ -122,3 +122,44 @@
   两个界面（仪表盘账号卡、账号管理页）共用这个工具，不要各写一份——上一版就是
   因为各写一份且判据写反，才出现「同一账号一处红一处不红」的漂移。旧的无时间戳
   遗留值已一次性清理（2026-10-02）。
+
+**多 profile 桌面导入 / 账号身份口径（2026-12-17 P1-2，社区 auth / nircikt / plus 同款）**：
+
+- **`auth-import.js` 读全部个人版 profile**：`auth.accountProfiles[]` 每项
+  `{profileId, loginType, bceAccountId, bceUserId, displayName, encryptedCookies}`
+  各自解密（深一层 `encryptedCookies` 优先；激活 profile 缺失时回退顶层
+  `auth.cookies`；无 `accountProfiles` 的旧版仍解顶层 cookies）。单个 profile
+  解密失败/无凭据只进 `failed` 列表，不拖垮其余；`loginType` 非 `bce` 跳过；
+  已过期 cookie（`expirationDate <= now`）过滤。`/api/admin/web-accounts/import-desktop`
+  支持 `all: true`（全部 profile）或 `profileId` 指定；默认仍只导当前激活 profile
+  （旧前端兼容）。导入时把 `uid`（`bceAccountId` 优先）与 `nickname`（`displayName`）
+  真正落进账号记录——旧实现只塞进响应、没写库。
+- **身份判重与防串号**：`accounts.cookieSummary` 增加 `account_id`（来自 cookie 的
+  `bce-login-accountid`，与 `bceAccountId` 同值）、`has_session`、`has_user_info`。
+  `accounts.findDuplicate`（create / update / account-transfer 共用）**优先比 uid**，
+  没有 uid 才退回 BDUSS 尾。`accounts.update` 换 cookie 时：已有账号身份（`uid` 或旧
+  cookie 的 `bce-login-accountid`）与新 cookie 身份冲突 → 拒绝（防把 A 的 cookie 写进
+  B）；`backfillNickname` 遇到 `user/info` 返回的 `bceAccountId` 与记录 uid 不一致时
+  只记 `last_error` 不覆盖。`userInfo` 的 `uid` 优先取 `bceAccountId`。
+- **Cookie 工具收口到 `src/cookie.js`**：引号感知切分（`bce-user-info="a;b=c"` 不再被
+  `;` 撕开）、只剥成对的外层引号、`O'Brien` 之类撇号不误伤；`normalizeCookie`、
+  `mergeSetCookies`（同名替换/多份同名清旧/`Max-Age<=0` 或过期 `Expires` 删除）、
+  `buildCookieHeader`（域过滤 + 按值特殊字符加引号）、`extractCsrfToken`（只读，当前
+  **不默认发送** csrf 头——未实测上游是否需要）。
+- **302 + Set-Cookie 轮换**：`dumate-web.js` 的 GET 请求遇到 3xx 且带 `Set-Cookie` 时
+  合并后**同域重试一次**（POST 不重放副作用；302 也不触发换域，仍只认裸 403 / GET
+  空 200）；3xx 判 `expired: true`（失效会话会被 302 到登录页）。`userInfo` 把轮换后的
+  cookie 带出（`cookie` 字段），`backfillNickname` 写回账号记录。`web-pool.getToken`
+  的 `token/get`（只读 GET）同样处理并在成功后写回 `web-accounts.json`。
+
+**搭子出站请求头形状与虚拟设备（2026-12-17 P1-1 离线脚手架）**：`src/client-shape.js`
+的 `dumateChatHeaders(account, opts)` 是 `callModel`/`streamOnce` 共用唯一构造点。
+2026-12-17 真机 A/B 后**默认已切 `official`**（`DUMATE_CLIENT_SHAPE=web` 可一键退回旧的
+`X-Dumate-Client-Type: web` + `X-Dumate-Account-Id: global`）；`official` 发官方聊天 UA、per-account `bceAccountId` 账号头（**cookie 的 `bce-login-accountid` 优先于记录上可能是旧 userId UUID 的 `uid`**）、`X-Dumate-Prd-Source: personal`、
+每次尝试新 `X-Dumate-Request-Id`/`Traceparent`、`Baggage`、虚拟设备头
+`X-Dumate-Device-Id: 1|windows.<64hex>` 与 `X-Dumate-Session-Id`（进站 `x-dumate-session-id`
+优先，否则本仓 `session_key` 短 hash）。设备 ID 按账号随机 GUID → HMAC-SHA256(key=GUID,
+msg="qianfan") 派生，首次经 `accounts.ensureDeviceId` 文件锁内写进 `web-accounts.json` 的
+`deviceId`（不同账号不共享，不用真实 MachineGuid）。真机 A/B（2026-12-17，两个账号）：`model-text` 两形状都 200；`official` 解锁
+`ernie-v55-flash-preview`/`doubao-seed-2-1-lite`（web 下 400 required headers invalid），
+`minimax-m4`/`glm-54` 从 400 变 403 `model_access_denied`（两账号均无权限）。

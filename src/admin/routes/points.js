@@ -53,8 +53,8 @@ function listAccounts() {
   const webAccounts = require('../../accounts');
   const webByAccountId = new Map();
   for (const w of webAccounts.load().accounts) {
-    const c = webAccounts.parseCookie(w.cookie);
-    const id = c['bce-login-accountid'] || w.uid || '';
+    const sum = webAccounts.cookieSummary(w.cookie);
+    const id = sum.account_id || w.uid || '';
     if (id) webByAccountId.set(id, w);
   }
 

@@ -28,6 +28,17 @@ export interface ModelInfoRow {
   backend?: string
   /** 该名字是否在本仓实测集合里（桌面清单条目用；其他通道不填） */
   verified?: boolean
+  /**
+   * P1-3 模型可用性探针结论（2026-12-17，只有搭子有；没有/过期 = null）。
+   * ok 200 / dead 404 / required_headers 400 / denied 403 / error 其他；
+   * dead/required_headers/denied 会从 /v1/models 隐藏（7 天 TTL）。
+   */
+  availability?: {
+    status: 'ok' | 'dead' | 'required_headers' | 'denied' | 'error'
+    http: number | null
+    message: string
+    checked_at: number
+  } | null
   /** 搭子思考档位（清单里只有 deepseek-v41-flash 带 variants） */
   reasoningEfforts?: string[] | null
   /**

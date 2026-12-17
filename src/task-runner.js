@@ -16,9 +16,15 @@ const accounts = require('./accounts');
 const web = require('./dumate-web');
 const pool = require('./web-pool');
 const records = require('./records');
+const taskCaps = require('./task-caps');
 
 // 可自动完成的任务类型
 const AUTO_TYPES = new Set(['QUERY_INPUT', 'USE_SKILL']);
+// 永远不自动做：要真人手机端/邀请他人/自动续费（付费）——社区用户裁定，别伪造
+const NEVER_AUTO_TYPES = new Set([
+  'DUAL_LOGIN', 'MOBILE_PUSH', 'DOWNLOAD_MOBILE_CHAT', 'INVITATION', 'INVITED',
+  'FIRST_PRO_AUTO_RENEW', 'PRO_AUTO_RENEW', 'COFFEE2026',
+]);
 
 // 每个账号的运行记录。落盘是为了让「今天跑过没」跨重启可见。
 const fs = require('fs');
@@ -43,6 +49,8 @@ function appendLog(entry) {
       title: entry.title,
       via: entry.via || '',
       already: !!entry.already,
+      skipped: !!entry.skipped,
+      not_in_window: !!entry.not_in_window,
       task_type: entry.task_type || '',
       ms: entry.ms ?? null,
       model_ms: entry.model_ms ?? null,
@@ -79,7 +87,7 @@ function egress(account) {
 // 让指定账号「做」一个任务。
 // 返回 { ok, task_id, title, error, via }
 async function runTask(account, task) {
-  if (!AUTO_TYPES.has(task.task_type)) {
+  if (NEVER_AUTO_TYPES.has(task.task_type) || !AUTO_TYPES.has(task.task_type)) {
     return { ok: false, task_id: task.task_id, title: task.title, skipped: true, error: `${task.task_type} 无法自动完成` };
   }
 
@@ -114,6 +122,17 @@ async function runTask(account, task) {
   // 再上报完成
   const c = await web.api.completeTask(account.cookie, task.task_id, egress(account));
 
+  // 不在时间窗（code 1000 + GrowthPlanTask/NotInCurrentWindow）：跳过、不重试、
+  // 不计失败（P1-6，社区 2026-12-01 实测）。也不再做积分快照，省一次请求。
+  if (!c.ok && c.notInWindow) {
+    return {
+      ok: false, skipped: true, not_in_window: true,
+      task_id: task.task_id, title: task.title, via,
+      expected: task.reward_points || 0, model_ms: modelMs, ms: Date.now() - startedAt,
+      task_type: task.task_type, error: c.error || '任务不在当前时间窗',
+    };
+  }
+
   // 完成任务可能发的是抽奖次数而不是积分，所以差值可能为 0；
   // 那不代表失败，只是这次奖励的形式不是积分。
   const after = await records.pointsSnapshot(account.cookie, account);
@@ -139,14 +158,60 @@ async function runTask(account, task) {
 
 // 跑一个账号的所有可自动任务
 async function runForAccount(account) {
+  const now = Date.now();
+  // 活动页闸（P1-6，L0NE-6 同口径）：显式关闭/不在时间窗直接跳过；
+  // 状态查不到时如实报错、不盲跑任务（避免对关闭的活动空打接口撞风控）。
+  const page = await web.api.pageStatus(account.cookie, egress(account));
+  if (!page || !page.ok) {
+    return {
+      account_id: account.id, name: accounts.displayName(account), ok: false,
+      error: `查询活动状态失败：${(page && page.error) || '未知错误'}`,
+      expired: !!(page && page.expired),
+    };
+  }
+  if (web.pageOpen(page) === false) {
+    return {
+      account_id: account.id, name: accounts.displayName(account), ok: true,
+      skipped: true, activity_closed: true, note: '活动未开启/不在时间窗，跳过',
+      done_count: 0, already_count: 0, fail_count: 0, skipped_count: 0,
+      results: [], not_automatable: [], tasks: [],
+    };
+  }
+
   const t = await web.api.tasks(account.cookie, egress(account));
   if (!t.ok) return { account_id: account.id, name: accounts.displayName(account), ok: false, error: t.error, expired: !!t.expired };
 
   const pending = t.tasks.filter((x) => !x.done && AUTO_TYPES.has(x.task_type));
   const skipped = t.tasks.filter((x) => !x.done && !AUTO_TYPES.has(x.task_type));
 
+  // 每账号每日上限（P1-6，北京时间日界）：complete <= 10、QUERY_INPUT 提问 <= 3
+  let completeLeft = taskCaps.remaining(account.id, 'complete', now);
+  let queryLeft = taskCaps.remaining(account.id, 'query', now);
+
   const results = [];
   for (const task of pending) {
+    if (completeLeft <= 0 || (task.task_type === 'QUERY_INPUT' && queryLeft <= 0)) {
+      const cap = completeLeft <= 0 ? 'complete' : 'query';
+      const r = {
+        ok: false, skipped: true, cap,
+        task_id: task.task_id, title: task.title, task_type: task.task_type,
+        error: `已达每日上限（${cap}）`,
+      };
+      results.push(r);
+      appendLog({
+        ts: Date.now(), account_id: account.id, account: accounts.displayName(account),
+        task_id: r.task_id, title: r.title, ok: false, via: 'cap', task_type: r.task_type || '',
+        skipped: true, error: r.error,
+      });
+      continue;
+    }
+    // 先耗额度再发起动作：失败尝试也计数，防止反复失败刷爆限额（与社区口径一致）
+    try { taskCaps.consume(account.id, 'complete', now); } catch (e) { /* 计数失败不阻断 */ }
+    completeLeft -= 1;
+    if (task.task_type === 'QUERY_INPUT') {
+      try { taskCaps.consume(account.id, 'query', now); } catch (e) { /* 同上 */ }
+      queryLeft -= 1;
+    }
     // 单任务失败不该炸掉整个账号的批次——一个任务抛异常，剩余任务和
     // 其他账号就都不跑了，界面上只看到「什么都没发生」
     let r;
@@ -160,6 +225,7 @@ async function runForAccount(account) {
       ts: Date.now(), account_id: account.id, account: accounts.displayName(account),
       task_id: r.task_id, title: r.title, ok: r.ok, via: r.via,
       task_type: r.task_type || '',
+      skipped: !!r.skipped, not_in_window: !!r.not_in_window,
       // 耗时：总耗时 + 其中发消息的耗时（QUERY_INPUT 任务的大头）
       ms: r.ms ?? null, model_ms: r.model_ms ?? null,
       // 真实积分：差值实测；expected 是任务定义声明的奖励，两者对照
@@ -183,6 +249,7 @@ async function runForAccount(account) {
 
   // 完成后重取一次，让界面能看到最新状态
   const after = await web.api.tasks(account.cookie, egress(account));
+  const skippedResults = results.filter((r) => r.skipped);
 
   return {
     account_id: account.id,
@@ -190,7 +257,13 @@ async function runForAccount(account) {
     ok: true,
     done_count: results.filter((r) => r.ok && !r.already).length,
     already_count: results.filter((r) => r.already).length,
-    fail_count: results.filter((r) => !r.ok).length,
+    // 跳过（时间窗/日上限）不计失败
+    fail_count: results.filter((r) => !r.ok && !r.skipped).length,
+    skipped_count: skippedResults.length,
+    skipped: skippedResults.map((r) => ({
+      task_id: r.task_id, title: r.title, task_type: r.task_type || '',
+      cap: r.cap || '', not_in_window: !!r.not_in_window, error: r.error || '',
+    })),
     results,
     // 明确列出「看着没完成但不能自动做」的任务，避免用户以为漏跑了
     not_automatable: skipped.map((x) => ({ task_id: x.task_id, title: x.title, type: x.task_type })),
@@ -239,4 +312,4 @@ async function listTasks() {
   return out;
 }
 
-module.exports = { runAll, runForAccount, listTasks, recentRuns, AUTO_TYPES, LOG_FILE };
+module.exports = { runAll, runForAccount, listTasks, recentRuns, AUTO_TYPES, NEVER_AUTO_TYPES, LOG_FILE };

@@ -20,6 +20,8 @@ const webFallback = require('./fallback-web');
 const dumatePoints = require('./dumate-points');
 // 进程身份（2026-11-07 融合项 P1-6）：/health 的 role 字段 + X-Service 响应头
 const serviceIdentity = require('./service-identity');
+// 上游限流等待头（2026-12-17 P0-1）：guard-retry-after-ms / retry-after 单一解析
+const { retryHeadersFromResponse } = require('./retry-after');
 
 // 按通道选用预算策略。收敛在这里而不是在四个调用点各写一遍 if——
 // 分开写必然漂移（曾经就漏了千问，导致小预算直接截断正文）。
@@ -794,6 +796,11 @@ function forwardWithFallback(portOrTarget, path, method, headers, body, clientRe
       // 云端网关回传的真实后端模型（响应头 X-Dumate-Gw-Realmodel），
       // 响应头一到就回填，赶在埋点落笔之前
       onRealModel: (m) => { if (m && clientReq) clientReq._realModel = String(m); },
+      // P1-1 会话归并：本仓跨协议稳定的 session_key（只读 hash 短键）送上游；
+      // 仅 official 形状使用（web 形状忽略）。进站自带 x-dumate-session-id 优先。
+      ...(clientReq && clientReq._sessionKey ? { sessionKey: clientReq._sessionKey } : {}),
+      ...(clientReq && clientReq.headers && clientReq.headers['x-dumate-session-id']
+        ? { clientSessionId: String(clientReq.headers['x-dumate-session-id']) } : {}),
     });
     // 标记这次走了回落——埋点与界面据此区分「用的是哪套凭证」
     if (clientReq) clientReq._credentialSource = 'web';
@@ -1192,6 +1199,25 @@ function noteRouteGroup(req, res, route) {
  *
  * @returns {boolean} true = 已回 413，调用方必须 return
  */
+/**
+ * 搭子出站请求的纯正向修形（P0-3 / P0-4）：
+ *   · 严格网关需要的 tools schema / arguments / 消息 name 128 上限；
+ *   · 远程 http(s) 图片内联为 data URI（失败保留原 URL）。
+ * 只对 needsModelMap（搭子）路径调用；任何一步失败都保留原请求，不影响转发。
+ */
+async function fixDumateOutbound(req, payload, route) {
+  if (!route || !route.target || !route.target.needsModelMap) return;
+  try { require('./dumate-body-fix').apply(payload); } catch (e) { /* 修形失败保留原 body */ }
+  try {
+    const slim = require('./body-slim');
+    if (slim.enabled()) {
+      const r = slim.apply(payload);
+      if (r.changed && req) req._bodySlimRemoved = r.removed;
+    }
+  } catch (e) { /* 去重失败保留原 body */ }
+  try { await require('./image-inline').inlinePayloadImages(payload, {}); } catch (e) { /* 下载失败保留原 URL */ }
+}
+
 function enforceImageBudget(req, res, payload, ctx) {
   let verdict = null;
   // 压缩（默认关，P1-6 第二批）：超长边的内联 PNG 就地缩小重编码。
@@ -1375,6 +1401,13 @@ async function handleOpenAIModels(req, res) {
       },
     });
   }
+
+  // 模型可用性探针（2026-12-17 P1-3）：探针明确判定 dead / required_headers
+  // 的搭子模型默认不暴露；没探测过/结果过期（7 天）一律照旧显示（不猜）。
+  try {
+    const avail = require('./dumate-availability');
+    data = data.filter((m) => !avail.isHidden(m.id));
+  } catch (e) { /* 读不到探针结果不影响列表 */ }
 
   // dumate-points 伪模型（2026-11-07 融合项 P0-1）：余额读数入口——列表里
   // 可发现才有人用。owned_by 用 dumate-proxy：它不是上游真名，也没有 chat
@@ -2086,6 +2119,7 @@ async function handleOpenAIChat(req, res) {
   }
   // 内联图片上限（P1-6）：放在可用性闸门**之前**——图太大是客户端自己能修的问题，
   // 先回「没有可用账号」会把人带去查错方向；这条判定不需要账号，可离线验证。
+  await fixDumateOutbound(req, reqBody, route);
   if (enforceImageBudget(req, res, reqBody, { startedAt, info })) return;
 
   const avail = router.availability(route.channel);
@@ -2145,6 +2179,27 @@ async function handleOpenAIChat(req, res) {
       return sendJSON(res, 502, { error: { message: 'DuMate upstream unavailable', type: 'api_error' } });
     }
 
+    // 上游错误（含 429 限流）：不管是流式还是非流式请求，都按 HTTP 状态 + 原错误体回给客户端，
+    // 并带上 Retry-After（guard-retry-after-ms 换算）。流式请求若上游直接回 4xx，也不能
+    // 用 text/event-stream 的壳子把 JSON 错误塞回去。
+    if ((upstreamRes.statusCode || 0) >= 400) {
+      return collectAndFinish(upstreamRes, (data) => {
+        const status = upstreamRes.statusCode || 502;
+        if (data == null) {
+          logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_too_large' });
+          return sendUpstreamTooLarge(res);
+        }
+        logRequest(req, res, startedAt, info, status, null, { error: 'upstream_error' });
+        res.writeHead(status, {
+          'Content-Type': 'application/json',
+          ...(res._cors || {}),
+          ...retryHeadersFromResponse(upstreamRes),
+          'Content-Length': Buffer.byteLength(data),
+        });
+        res.end(data);
+      });
+    }
+
     if (reqBody.stream) {
       // Pass-through streaming
       res.writeHead(upstreamRes.statusCode, {
@@ -2175,7 +2230,18 @@ async function handleOpenAIChat(req, res) {
         if (!res.writableEnded && !res.destroyed) res.end();
       };
       upstreamRes.on('aborted', finishStream);
-      upstreamRes.on('error', finishStream);
+      upstreamRes.on('error', (e) => {
+        // 流已开始后上游正文空闲超时（或被看门狗断开）：给客户端补一个合法
+        // SSE 错误帧 + [DONE] 再收尾，不能静默截断成「正常结束」。
+        if (!res.writableEnded && !res.destroyed && e
+          && (e.code === 'sse_idle_timeout' || e.code === 'stream_idle_timeout')) {
+          try {
+            res.write(`data: ${JSON.stringify({ error: { message: e.message || 'upstream stream idle timeout', type: 'upstream_timeout', code: 'sse_idle_timeout' } })}\n\n`);
+            res.write('data: [DONE]\n\n');
+          } catch (err) { /* 写失败不影响收尾 */ }
+        }
+        finishStream();
+      });
 
       // 网页回落返回的是**伪上游响应**（EventEmitter + statusCode/headers，
       // 见 fallback-web.js）——它没有 pipe 方法。原先这里无条件
@@ -2356,6 +2422,7 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
   }
   const target = route.target;
   // 内联图片上限（P1-6）：默认不限；超限时给一句能照做的错，并把它记进闸门日志
+  await fixDumateOutbound(req, openaiReq, route);
   if (enforceImageBudget(req, res, openaiReq, { startedAt, info })) return;
   if (target.direct) {
     openaiReq.stream = isStream;
@@ -2383,7 +2450,7 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
         logRequest(req, res, startedAt, info, upstreamRes.statusCode, null, { error: 'upstream_error' });
         sendJSON(res, upstreamRes.statusCode, {
           error: { code: upstreamRes.statusCode, message: 'Upstream error: ' + data.substring(0, 300), status: 'UNAVAILABLE' },
-        });
+        }, retryHeadersFromResponse(upstreamRes));
       });
     }
 
@@ -2495,6 +2562,7 @@ async function handleOpenAIResponses(req, res) {
   }
   const target = route.target;
   // 内联图片上限（P1-6）：默认不限；超限时给一句能照做的错，并把它记进闸门日志
+  await fixDumateOutbound(req, openaiReq, route);
   if (enforceImageBudget(req, res, openaiReq, { startedAt, info })) return;
   if (target.direct) {
     openaiReq.stream = isStream;
@@ -2518,7 +2586,7 @@ async function handleOpenAIResponses(req, res) {
         logRequest(req, res, startedAt, info, upstreamRes.statusCode || 502, null, { error: 'upstream_error' });
         sendJSON(res, upstreamRes.statusCode || 502, {
           error: { message: 'Upstream error: ' + data.substring(0, 300), type: 'api_error' },
-        });
+        }, retryHeadersFromResponse(upstreamRes));
       });
     }
 
@@ -2622,6 +2690,7 @@ async function handleAnthropicMessages(req, res) {
   }
   const target = route.target;
   // 内联图片上限（P1-6）：默认不限；超限时给一句能照做的错，并把它记进闸门日志
+  await fixDumateOutbound(req, openaiReq, route);
   if (enforceImageBudget(req, res, openaiReq, { startedAt, info })) return;
   if (target.direct) {
     openaiReq.stream = !!anthropicReq.stream;
@@ -2637,6 +2706,32 @@ async function handleAnthropicMessages(req, res) {
     if (upstreamRes.fakeResponse) {
       logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_unavailable' });
       return sendJSON(res, 502, { type: 'error', error: { type: 'api_error', message: 'DuMate upstream unavailable' } });
+    }
+
+    // 上游错误必须先于翻译分支处理：429/4xx 的 JSON 错误体交给 Anthropic 翻译器
+    // 只会被当成一帧没有 delta 的数据丢掉，客户端拿不到错误原因。
+    if (!upstreamRes.statusCode || upstreamRes.statusCode >= 400) {
+      return collectAndFinish(upstreamRes, (data) => {
+        const status = upstreamRes.statusCode || 502;
+        if (data == null) {
+          logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_too_large' });
+          return sendUpstreamTooLarge(res);
+        }
+        let msg = 'Upstream error';
+        try {
+          const j = JSON.parse(data);
+          const e = j && j.error;
+          if (e && typeof e.message === 'string') msg = e.message;
+          else if (e && typeof e === 'string') msg = e;
+          else if (j && typeof j.message === 'string') msg = j.message;
+        } catch (e) { /* 非 JSON 保留通用文案 + 截断原文 */ }
+        if (msg === 'Upstream error' && data.trim()) msg = 'Upstream error: ' + data.trim().slice(0, 300);
+        logRequest(req, res, startedAt, info, status, null, { error: 'upstream_error' });
+        sendJSON(res, status, {
+          type: 'error',
+          error: { type: anthErrorType(status, msg), message: String(msg).slice(0, 500) },
+        }, retryHeadersFromResponse(upstreamRes));
+      });
     }
 
     if (anthropicReq.stream) {

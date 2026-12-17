@@ -105,7 +105,7 @@ npm run admin        # 管理端 :9081（另开终端）
 
 **百度搭子**（二选一）：
 
-- **桌面凭证**：安装 [DuMate 桌面客户端](https://cloud.baidu.com/doc/Dumate/index.html)并登录一次，之后不必再打开界面。cookie 过期时需重新打开客户端登录（唯一绕不过的一步）。
+- **桌面凭证**：安装 [DuMate 桌面客户端](https://cloud.baidu.com/doc/Dumate/index.html)并登录一次，之后不必再打开界面。cookie 过期时需重新打开客户端登录（唯一绕不过的一步）。「账号管理 → 添加账号 → 桌面端直读」可勾选导入客户端已登录的**全部账号**（多 profile），按 uid（`bceAccountId`）优先去重、BDUSS 尾兜底，不会串号覆盖。
 - **网页凭证（默认，不装客户端）**：管理端「账号管理」→ 浏览器登录器登一次 `www.dumate.cn`（或手动粘贴 cookie）→ 可添加多个账号。**这是默认链路**，跳过桌面探测，短会话里直接可用。
 
 **千问办公 / TRAE Work / Qoder**（均为 OAuth 自取，不需要客户端）：

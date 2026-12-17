@@ -18,6 +18,7 @@
 // 认证：浏览器同源 cookie（BDUSS 等）。桌面端把请求交给 Go 后端的
 // cookie-proxy 转发，我们这里直接带 cookie 请求云端。
 const https = require('https');
+const cookieUtil = require('./cookie');
 
 const BASE = process.env.DUMATE_WEB_BASE || 'https://www.dumate.cn';
 const TIMEOUT = parseInt(process.env.DUMATE_WEB_TIMEOUT || '20000', 10);
@@ -82,7 +83,9 @@ function normalizeResult(statusCode, data, method) {
   if (!empty) {
     try { parsed = JSON.parse(text); } catch (e) { parsed = null; }
   }
-  const expired = statusCode === 401 ||
+  // 3xx（重定向到登录页）= 会话失效（社区 2026-12 真机：失效会话 302）
+  const redirect = statusCode >= 300 && statusCode < 400;
+  const expired = statusCode === 401 || redirect ||
     (parsed && (parsed.code === 10001 || parsed.code === 10006));
   const emptyGet = method === 'GET' && statusCode === 200 && empty;
   const ok = statusCode >= 200 && statusCode < 300 &&
@@ -91,11 +94,73 @@ function normalizeResult(statusCode, data, method) {
     ok,
     status: statusCode,
     expired: !!expired,
+    redirect,
     data: parsed,
     raw: parsed ? null : text.slice(0, 300),
     empty,
     error: emptyGet ? `上游返回空响应（HTTP ${statusCode}）` : undefined,
   };
+}
+
+/**
+ * 严格数字解析（P1-6，与社区 `strictCount` 同口径）：null/undefined/布尔/对象/
+ * 空白串一律返回 null——`Number(null)===0` 会把「上游没报剩余次数」读成
+ * 「抽完了」，当天还有免费次数却提前停抽。
+ */
+function strictCount(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'boolean' || typeof value === 'object') return null;
+  if (typeof value === 'string' && !value.trim()) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * 业务信封判定（P1-6）：`{code, success, message, result}` 形状。
+ * 社区实测陷阱：`code:null + message:"系统繁忙"` 不能因 Number(null)===0 当成功；
+ * `code:"0"` / `200` 是合法成功码；`410121` / `1000` 等数字码要原样带出给调用方
+ * 按幂等/跳过语义处理（不能折叠成通用失败）。
+ */
+function bizOutcome(res) {
+  const env = res && res.data && typeof res.data === 'object' && !Array.isArray(res.data)
+    ? res.data : {};
+  const message = String(env.message || env.msg || env.error_message || '').trim();
+  const raw = env.code;
+  const codeAbsent = raw === undefined;
+  const codeEmpty = raw === null || raw === '';
+  let code = null;
+  if (!codeAbsent && !codeEmpty) {
+    if (typeof raw === 'number' && Number.isFinite(raw)) code = raw;
+    else if (typeof raw === 'string' && /^-?\d+$/.test(raw.trim())) code = Number(raw.trim());
+  }
+  const result = ('result' in env) ? env.result : (('data' in env) ? env.data : undefined);
+  if (env.success === false) {
+    return { ok: false, code, message: message || (code != null ? `业务错误 ${code}` : '业务失败'), result };
+  }
+  if (codeEmpty && message) return { ok: false, code: null, message, result };
+  if (!codeAbsent && !codeEmpty && code === null) {
+    return { ok: false, code: null, message: message || '业务码格式异常', result };
+  }
+  if (code != null && code !== 0 && code !== 200) {
+    return { ok: false, code, message: message || `业务错误 ${code}`, result };
+  }
+  if (codeAbsent && env.success !== true && result === undefined && message) {
+    return { ok: false, code: null, message, result };
+  }
+  return { ok: true, code: code === null ? 0 : code, message, result };
+}
+
+/**
+ * 活动页状态是否开放（pageStatus 的 data）：显式 `enabled===false` 或
+ * `growth_plan_enable/growthPlanEnable===false` 才判否；缺字段按开放（不猜）。
+ */
+function pageOpen(pageRes) {
+  if (!pageRes || !pageRes.ok) return null;
+  const d = pageRes.data && typeof pageRes.data === 'object' && !Array.isArray(pageRes.data)
+    ? pageRes.data : {};
+  const gp = d.growth_plan_enable !== undefined ? d.growth_plan_enable : d.growthPlanEnable;
+  if (d.enabled === false || gp === false) return false;
+  return true;
 }
 
 function requestOnce(cookie, method, urlPath, body, opts, base) {
@@ -117,6 +182,8 @@ function requestOnce(cookie, method, urlPath, body, opts, base) {
       Referer: base + '/app',
       Origin: base,
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
+      // 调用方可带自定义头（目前用于 draw 的 X-Bce-Request-Id）
+      ...((opts && opts.headers) || {}),
     };
     if (payload) {
       headers['Content-Type'] = 'application/json';
@@ -140,7 +207,10 @@ function requestOnce(cookie, method, urlPath, body, opts, base) {
         res.setEncoding('utf8');
         res.on('data', (c) => { data += c; });
         res.on('end', () => {
-          resolve(normalizeResult(res.statusCode, data, method));
+          const out = normalizeResult(res.statusCode, data, method);
+          const sc = res.headers && res.headers['set-cookie'];
+          if (sc) out.set_cookies = Array.isArray(sc) ? sc : [sc];
+          resolve(out);
         });
       }
     );
@@ -155,12 +225,27 @@ async function request(cookie, method, urlPath, body, opts = {}) {
   // 绝对 URL 自带目标，不走 base 候选
   const candidates = urlPath.startsWith('http') ? [BASE] : baseCandidates();
   let res;
+  let curCookie = cookie;
+  let rotated = '';
   for (let i = 0; i < candidates.length; i += 1) {
-    res = await requestOnce(cookie, method, urlPath, body, opts, candidates[i]);
+    res = await requestOnce(curCookie, method, urlPath, body, opts, candidates[i]);
+    // 302 + Set-Cookie 轮换（2026-12-17 P1-2）：只对只读 GET（或显式放行）
+    // 合并新 cookie 后**同域**重试一次；POST 有副作用不重放。302 仍不算
+    // 换域信号（shouldFailover 只认裸 403 / GET 空 200）。
+    if (res && res.status >= 300 && res.status < 400 && Array.isArray(res.set_cookies)
+      && res.set_cookies.length && (method === 'GET' || opts.allowCookieRotation)) {
+      const merged = cookieUtil.mergeSetCookies(curCookie, res.set_cookies);
+      if (merged && merged !== curCookie) {
+        curCookie = merged;
+        rotated = merged;
+        res = await requestOnce(curCookie, method, urlPath, body, opts, candidates[i]);
+      }
+    }
     // 裸 403 与 GET 空 200 才换域；两域候选只在生产 base 下存在，
     // 自建 base 只有一个候选，不会把凭证发到未配置的域（见 baseCandidates）。
     if (!shouldFailover(res, method) || i === candidates.length - 1) break;
   }
+  if (res && rotated) res.rotated_cookie = rotated;
   return res;
 }
 
@@ -266,7 +351,12 @@ const api = {
     const res = await request(cookie, 'GET', '/api/dumate/user/info', undefined, eopts);
     if (!res.ok) return { ok: false, error: errOf(res), expired: res.expired };
     const r = pick(res) || {};
-    return { ok: true, uid: r.uid || r.userId || '', nickname: r.nickname || r.displayName || r.name || '', raw: r };
+    // 身份 uid 优先 bceAccountId（社区真机实测 user/info 返回它，桌面 auth.json
+    // 与网页 cookie 的 bce-login-accountid 是同一个值）——旧写法只有 r.uid/r.userId。
+    const uid = String(r.bceAccountId || r.bceAccountID || r.uid || r.userId || '').trim();
+    const out = { ok: true, uid, nickname: r.nickname || r.displayName || r.name || '', raw: r };
+    if (res.rotated_cookie) out.cookie = res.rotated_cookie;
+    return out;
   },
 
   // ---- 签到 ----
@@ -405,7 +495,9 @@ const api = {
     const r = pick(res) || {};
     return {
       ok: true,
-      remaining_draws: r.remaining_draws ?? r.remainingDraws ?? 0,
+      // 严格解析：上游没报剩余次数 → null（不是 0）。原来 ?? 0 会让 draw-all
+      // 在 remaining_draws:null 时直接停抽（社区 R9-15 同款误判）。
+      remaining_draws: strictCount(r.remaining_draws ?? r.remainingDraws),
       prizes: r.prizes ?? [],
       my_prizes: r.my_prizes ?? [],
       winning_records: r.winning_records ?? [],
@@ -415,13 +507,23 @@ const api = {
 
   // 抽奖需要幂等键：客户端用 randomUUID 生成，服务端据此防重复扣次数。
   // 必须每次生成新的，复用同一个值会让第二次抽奖被当成重复请求。
+  // 2026-12-17 P1-6：对齐社区实锤的请求形状——body 带 `x-bce-request-id`
+  // 与 `source:"pc"`、头带 `X-Bce-Request-Id`；旧的 `request_id` 保留同值
+  // （两者都带不产生额外副作用，且兼容本仓此前一直工作的形状）。
   async draw(cookie, requestId, eopts = {}) {
+    const headers = { ...((eopts && eopts.headers) || {}), 'X-Bce-Request-Id': requestId };
     const res = await request(cookie, 'POST', '/api/dumate/activity/growth-plan/draw', {
+      'x-bce-request-id': requestId,
       request_id: requestId,
-    }, eopts);
+      source: 'pc',
+    }, { ...eopts, headers });
     if (!res.ok) return { ok: false, error: errOf(res), expired: res.expired };
     const r = pick(res) || {};
-    return { ok: true, remaining_draws: r.remaining_draws ?? r.remainingDraws ?? null, result: r };
+    return {
+      ok: true,
+      remaining_draws: strictCount(r.remaining_draws ?? r.remainingDraws),
+      result: r,
+    };
   },
 
   // 领奖。注意：实测积分与会员类奖品抽到即 status=SUCCESS，自动到账，
@@ -472,16 +574,22 @@ const api = {
   async completeTask(cookie, taskId, eopts = {}) {
     const res = await request(cookie, 'POST', '/api/dumate/activity/growth-plan/task/complete', {
       task_id: taskId,
+      source: 'pc',
     }, eopts);
     if (!res.ok) return { ok: false, error: errOf(res), expired: res.expired };
-    const r = pick(res);
-    // 业务层可能返回 success:false + code（如 410121 该任务次数已发放）。
-    // 只看 HTTP 状态会把「已发放」当成完成，所以业务码也要判。
-    const biz = res.data || {};
-    if (biz.success === false || (typeof biz.code === 'number' && biz.code !== 0)) {
-      return { ok: false, code: biz.code, error: biz.message || `业务错误 ${biz.code}`, result: r };
+    // 业务信封严格判定（P1-6）：字符串码 / code:null / 布尔码都按同一口径；
+    // 410121 该任务次数已发放仍作为 code 带出（调用方按幂等「已完成」处理）。
+    const biz = bizOutcome(res);
+    if (!biz.ok) {
+      // 1000 + GrowthPlanTask/NotInCurrentWindow = 任务不在时间窗：跳过、不重试、
+      // 不计失败（社区 2026-12-01 实测）。
+      const notInWindow = /NotInCurrentWindow/i.test(biz.message || '');
+      return {
+        ok: false, code: biz.code, error: biz.message || `业务错误 ${biz.code}`,
+        notInWindow, result: biz.result,
+      };
     }
-    return { ok: true, result: r };
+    return { ok: true, code: biz.code, result: biz.result };
   },
 
   async pageStatus(cookie, eopts = {}) {
@@ -491,4 +599,7 @@ const api = {
   },
 };
 
-module.exports = { BASE, request, pick, errOf, agentFor, splitPools, api, normalizeResult, shouldFailover };
+module.exports = {
+  BASE, request, pick, errOf, agentFor, splitPools, api, normalizeResult, shouldFailover,
+  strictCount, bizOutcome, pageOpen,
+};

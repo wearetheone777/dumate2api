@@ -250,6 +250,16 @@
           </div>
           <!-- verified === false 出现在清单条目（桌面配置或云端目录）上：名字存在但本仓没实测过 -->
           <a-tag v-if="record.verified === false" color="orange" class="mt-1">未实测</a-tag>
+          <!-- P1-3 可用性探针结论（只对搭子；7 天 TTL）。探针判 dead/denied 的
+               模型 /v1/models 默认不暴露（管理端照样列出，便于排查） -->
+          <a-tooltip v-if="record.availability && record.availability.status !== 'ok'"
+            :title="`${record.availability.message || record.availability.status}（${relTime(record.availability.checked_at)}）`">
+            <a-tag v-if="record.availability.status === 'dead'" color="red" class="mt-1">探针：不存在</a-tag>
+            <a-tag v-else-if="record.availability.status === 'denied'" color="orange" class="mt-1">探针：无权限</a-tag>
+            <a-tag v-else-if="record.availability.status === 'required_headers'" color="orange" class="mt-1">探针：需官方头</a-tag>
+            <a-tag v-else color="default" class="mt-1">探针：其他错误</a-tag>
+          </a-tooltip>
+          <a-tag v-else-if="record.availability && record.availability.status === 'ok'" color="green" class="mt-1">探针：可用</a-tag>
         </template>
 
         <template v-else-if="column.key === 'prefixed'">

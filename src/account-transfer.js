@@ -256,8 +256,9 @@ function importOne(channel, rec, mode) {
       const cookie = accounts.normalizeCookie(rec.cookie);
       const sum = accounts.cookieSummary(cookie);
       if (!sum.has_bduss) throw new Error('cookie 里没有 BDUSS');
-      const existing = accounts.load().accounts
-        .find((a) => accounts.cookieSummary(a.cookie).bduss_tail === sum.bduss_tail);
+      // 2026-12-17 P1-2：判重优先 uid（cookie 的 bce-login-accountid / rec.uid），
+      // 没有 uid 才退回 BDUSS 尾——口径与 accounts.create 同一份实现。
+      const existing = accounts.findDuplicate(cookie, null, rec.uid);
       if (existing) {
         if (mode !== 'overwrite') return { action: 'skipped', id: existing.id };
         accounts.update(existing.id, {

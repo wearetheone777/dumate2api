@@ -27,6 +27,10 @@
 const https = require('https');
 const http = require('http');
 const crypto = require('crypto');
+const { parseRetryAfterMs } = require('./retry-after');
+const { createSseActivityTracker } = require('./sse-activity');
+const { mergeSetCookies } = require('./cookie');
+const { dumateChatHeaders } = require('./client-shape');
 const accounts = require('./accounts');
 const { classify } = require('./upstream-errors');
 const pool = require('./pool').pool;
@@ -205,6 +209,19 @@ async function getToken(account, force = false, agent = null) {
     for (const host of TOKEN_HOSTS) {
       r = await httpsJSON(host, host.basePath + '/api/dumate/app/token/get',
         'GET', { Cookie: account.cookie }, null, TOKEN_TIMEOUT, ag);
+      // 302 + Set-Cookie 轮换（2026-12-17 P1-2）：token/get 是只读 GET，合并
+      // 新 cookie 后同域重试一次（不换域：302 不是「域挂了」），并把新 cookie
+      // 写回账号记录。
+      const sc = r && r.headers && r.headers['set-cookie'];
+      if (r && r.status >= 300 && r.status < 400 && sc) {
+        const merged = mergeSetCookies(account.cookie, sc);
+        if (merged && merged !== account.cookie) {
+          account.cookie = merged;
+          try { accounts.patchInternal(account.id, { cookie: merged }); } catch (e) { /* 写回失败仍用内存新 cookie */ }
+          r = await httpsJSON(host, host.basePath + '/api/dumate/app/token/get',
+            'GET', { Cookie: account.cookie }, null, TOKEN_TIMEOUT, ag);
+        }
+      }
       tried.push(`${host.label}=${r.status || 'net-err'}`);
       const okNow = r.status === 200 && r.json && r.json.result && r.json.result.token;
       if (okNow) break;
@@ -288,6 +305,90 @@ function markFailure(id, info) {
   return pool.noteError(id, cls);
 }
 
+// 流式正文空闲看门狗阈值（ms）：上游可能先回 200 SSE 再只发 `: keepalive`，
+// socket 不会空闲所以 req timeout 永不触发。0 = 关闭（不推荐）。
+// 读环境变量每次现读，测试与运行期可调；默认 90s（nircikt 用 45s 更激进，
+// 本仓思考模型可能先静默较久，取宽松值）。
+const DEFAULT_STREAM_IDLE_MS = 90000;
+function streamIdleMs() {
+  const raw = process.env.DUMATE_DUMATE_STREAM_IDLE_MS;
+  if (raw === undefined || raw === '') return DEFAULT_STREAM_IDLE_MS;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : DEFAULT_STREAM_IDLE_MS;
+}
+
+/** 某账号当前软冷却剩余毫秒（用于把真实冷却时长回给客户端）；不冷却返回 0 */
+function softRemainingMs(id) {
+  try {
+    const st = pool.status(id);
+    if (st && st.cooling && st.cool_kind === 'soft' && Number(st.until) > 0) {
+      return Math.max(0, Number(st.until) - Date.now());
+    }
+  } catch (e) { /* 状态读不到就退回上游给的时长 */ }
+  return 0;
+}
+
+/**
+ * 池子当前是否处于「所有启用账号都在软冷却（429 限流）」——这时没有发起
+ * 任何尝试就 pick 不到账号，对客户端应当回 429 + Retry-After 而不是 503。
+ */
+function allCoolingInfo() {
+  try {
+    const list = accounts.load().accounts.filter((a) => a.enabled !== false);
+    if (!list.length) return null;
+    let minRemain = Infinity;
+    for (const a of list) {
+      const st = pool.status(a.id);
+      if (!st || !st.cooling || st.cool_kind !== 'soft') return null;
+      const remain = Math.max(0, Number(st.until) - Date.now());
+      if (remain < minRemain) minRemain = remain;
+    }
+    if (!Number.isFinite(minRemain)) return null;
+    return { retryAfterMs: Math.max(1000, Math.floor(minRemain)) };
+  } catch (e) { return null; }
+}
+
+/**
+ * 故障转移全失败时的统一结果：
+ *   - 全部 429 → 429（不再折叠成 502）+ 最早可重试时长；
+ *   - 全部流式空闲超时 → 504（让客户端知道是超时，不是坏网关）；
+ *   - 其余保持旧口径 502 / 503。
+ */
+function failoverSummary(errors, triedSize) {
+  if (!errors.length) {
+    const cooling = allCoolingInfo();
+    if (cooling) {
+      return {
+        ok: false, status: 429,
+        error: '没有可用账号（全部处于限流冷却中）',
+        retryAfterMs: cooling.retryAfterMs,
+        errors, attempts: triedSize,
+      };
+    }
+    return { ok: false, status: 503, error: '没有可用账号（全部禁用或冷却中）', errors, attempts: triedSize };
+  }
+  const all429 = errors.every((e) => e.status === 429);
+  if (all429) {
+    const list = errors.map((e) => Number(e.retryAfterMs)).filter((n) => Number.isFinite(n) && n > 0);
+    return {
+      ok: false, status: 429,
+      error: '所有账号均被限流',
+      ...(list.length ? { retryAfterMs: Math.min(...list) } : {}),
+      errors, attempts: triedSize,
+    };
+  }
+  const allTimeout = errors.every((e) => e.idleTimeout || e.status === 504);
+  if (allTimeout) {
+    return {
+      ok: false, status: 504,
+      error: '上游流式响应超时（长时间无正文）',
+      ...(errors.every((e) => e.idleTimeout) ? { idleTimeout: true } : {}),
+      errors, attempts: triedSize,
+    };
+  }
+  return { ok: false, status: 502, error: '所有账号均调用失败', errors, attempts: triedSize };
+}
+
 // 调云端模型网关。返回 { ok, status, json, raw, account }。
 // 在途帽：并发超限 fast-fail（busy 标记让故障转移换号而不惩罚该账号）。
 async function callModel(account, path, method, body, opts = {}) {
@@ -304,9 +405,10 @@ async function callModel(account, path, method, body, opts = {}) {
 
     const r = await httpsJSON(GATEWAY_HOST, GATEWAY_PREFIX + path, method, {
       Authorization: `Bearer ${t.token}`,
-      // 与桌面客户端一致：标记来源与账号域
-      'X-Dumate-Client-Type': 'web',
-      'X-Dumate-Account-Id': 'global',
+      // 形状单一构造点（P1-1，默认 web 与旧行为一致；official 待 A/B 探针）
+      ...dumateChatHeaders(account, {
+        sessionKey: opts.sessionKey, clientSessionId: opts.clientSessionId,
+      }),
     }, body, opts.timeout || 600000, agent);
 
     // 云端网关回传的真实后端模型（X-Dumate-Gw-Realmodel）。响应头一到就
@@ -322,7 +424,11 @@ async function callModel(account, path, method, body, opts = {}) {
       return callModel(account, path, method, body, { ...opts, forceToken: true, _retried: true });
     }
 
-    return { ok: r.status >= 200 && r.status < 300, status: r.status, json: r.json, raw: r.raw, headers: r.headers, account };
+    const retryAfterMs = parseRetryAfterMs(r.headers);
+    return {
+      ok: r.status >= 200 && r.status < 300, status: r.status, json: r.json, raw: r.raw,
+      headers: r.headers, account, ...(retryAfterMs > 0 ? { retryAfterMs } : {}),
+    };
   } finally {
     pool.release(account.id);
   }
@@ -334,11 +440,42 @@ async function callModel(account, path, method, body, opts = {}) {
 // 包装层的强刷重试与故障转移就全被短路了。
 async function streamOnce(account, path, method, body, onChunk, agent, opts) {
   return await new Promise((resolve) => {
+    let settled = false;
+    let req = null;
+    let idleTimer = null;
+    let idleMs = streamIdleMs();
+    if (Number.isFinite(Number(opts && opts.streamIdleMs)) && Number(opts.streamIdleMs) >= 0) {
+      idleMs = Number(opts.streamIdleMs);
+    }
+    const clearIdle = () => {
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+    };
+    const finish = (r) => {
+      if (settled) return;
+      settled = true;
+      clearIdle();
+      resolve(r);
+    };
+    const armIdle = () => {
+      if (!(idleMs > 0)) return;
+      clearIdle();
+      idleTimer = setTimeout(() => {
+        idleTimer = null;
+        try { if (req) req.destroy(); } catch (e) { /* 已断开 */ }
+        finish({
+          ok: false, status: 504, account, idleTimeout: true, code: 'sse_idle_timeout',
+          error: `上游 ${Math.max(1, Math.round(idleMs / 1000))} 秒无正文响应（疑似限流挂起）`,
+        });
+      }, idleMs);
+      if (idleTimer.unref) idleTimer.unref();
+    };
+
     getToken(account, opts.forceToken, agent).then((t) => {
-      if (!t.ok) return resolve({ ok: false, status: 401, error: t.error, expired: t.expired, account });
+      if (settled) return;
+      if (!t.ok) return finish({ ok: false, status: 401, error: t.error, expired: t.expired, account });
 
       const payload = JSON.stringify(body);
-      const req = https.request(
+      req = https.request(
         {
           hostname: GATEWAY_HOST,
           path: GATEWAY_PREFIX + path,
@@ -349,27 +486,31 @@ async function streamOnce(account, path, method, body, onChunk, agent, opts) {
             'Content-Type': 'application/json',
             Accept: 'text/event-stream',
             Authorization: `Bearer ${t.token}`,
-            'X-Dumate-Client-Type': 'web',
-            'X-Dumate-Account-Id': 'global',
+            // 与 callModel 共用同一构造点（P1-1）
+            ...dumateChatHeaders(account, {
+              sessionKey: opts.sessionKey, clientSessionId: opts.clientSessionId,
+            }),
             'Content-Length': Buffer.byteLength(payload),
           },
         },
         (res) => {
+          if (settled) { try { res.resume(); } catch (e) { /* 已断开 */ } return; }
           // 401 拦截（仅首次尝试）：token 可能在本地 expired_at 之前被服务端
           // 作废（同账号在别处重新登录会顶掉旧票）。丢弃错误体、交包装层强刷
           // 重试——这次尝试对外不存在，onStatus/onChunk 都不触发。
           if (res.statusCode === 401 && opts._swallow401) {
             res.resume();
-            return resolve({ ok: false, status: 401, swallowed: true, account });
+            return finish({ ok: false, status: 401, swallowed: true, account });
           }
+          const retryAfterMs = parseRetryAfterMs(res.headers);
           // 响应头一到就回调：调用方要在「还没转发任何内容」时决定
           // 是否接受这次响应（否则只能等整条流结束，那就没法做故障转移了）
           if (typeof opts.onStatus === 'function') {
-            try { opts.onStatus(res.statusCode); } catch (e) { /* 忽略 */ }
+            try { opts.onStatus(res.statusCode, res.headers); } catch (e) { /* 忽略 */ }
           }
           // 云端网关回传的真实后端模型（X-Dumate-Gw-Realmodel）。响应头
           // 一到就上报——埋点在流结束时落笔，晚一步就赶不上
-          const realModel = res.headers['x-dumate-gw-realmodel'] || '';
+          const realModel = (res.headers && res.headers['x-dumate-gw-realmodel']) || '';
           if (realModel && typeof opts.onRealModel === 'function') {
             try { opts.onRealModel(realModel); } catch (e) { /* 忽略 */ }
           }
@@ -378,31 +519,78 @@ async function streamOnce(account, path, method, body, onChunk, agent, opts) {
           // 这里改为尾部固定窗口——语义不变，内存有界。
           const TEXT_TAIL = 1024 * 1024;
           let text = '';
-          res.setEncoding('utf8');
-          res.on('data', (c) => {
+          const is2xx = res.statusCode >= 200 && res.statusCode < 300;
+          const tracker = is2xx ? createSseActivityTracker() : null;
+          let seenReal = !is2xx; // 非 2xx 的错误体不抑制（原有行为）
+          let held = '';
+          const forward = (c) => {
             text += c;
             if (text.length > TEXT_TAIL) text = text.slice(-TEXT_TAIL);
             try { onChunk(c); } catch (e) { /* 下游写失败不影响上游读取 */ }
+          };
+          res.setEncoding('utf8');
+          res.on('data', (c) => {
+            if (settled) return;
+            const chunk = String(c);
+            if (is2xx) {
+              const real = tracker.feed(chunk);
+              if (real) armIdle();
+              if (!seenReal) {
+                if (!real) {
+                  // 前导 keepalive/空 data 行先扣住：不喂 onChunk（否则 committed
+                  // 被置位 / fallback-web 先 settle(200) 发头，watchdog 触发后状态
+                  // 就改不了），也不续期空闲计时器。
+                  if (held.length < 64 * 1024) held += chunk;
+                  else { seenReal = true; forward(held + chunk); held = ''; }
+                  return;
+                }
+                seenReal = true;
+                const out = held + chunk;
+                held = '';
+                forward(out);
+              } else {
+                forward(chunk);
+              }
+            } else {
+              armIdle(); // 错误体的任何字节也算活跃（错误体小，主要防挂死）
+              forward(chunk);
+            }
           });
           res.on('end', () => {
-            const ok = res.statusCode >= 200 && res.statusCode < 300;
-            resolve({
+            clearIdle();
+            if (held) { forward(held); held = ''; } // 仅心跳就正常结束：按旧行为交出
+            const ok = is2xx;
+            let json = null;
+            if (!is2xx && text) { try { json = JSON.parse(text); } catch (e) { json = null; } }
+            finish({
               ok, status: res.statusCode, text, account, streamed: true,
-              realModel: res.headers['x-dumate-gw-realmodel'] || '',
+              realModel: (res.headers && res.headers['x-dumate-gw-realmodel']) || '',
+              // 非 2xx 错误体随结果带出：失败尝试不再进 onChunk（否则会污染
+              // failover / fallback 首块嗅探），由上层从结果里取原文
+              ...(!is2xx && text ? { raw: text, ...(json ? { json } : {}) } : {}),
+              ...(retryAfterMs > 0 ? { retryAfterMs } : {}),
             });
           });
+          res.on('aborted', () => {
+            finish({ ok: false, status: 0, error: 'upstream aborted', account, ...(retryAfterMs > 0 ? { retryAfterMs } : {}) });
+          });
+          res.on('error', (e) => {
+            finish({ ok: false, status: 0, error: e.message, account, ...(retryAfterMs > 0 ? { retryAfterMs } : {}) });
+          });
+          armIdle();
         },
       );
       req.on('error', (e) => {
-        resolve({ ok: false, status: 0, error: e.message, account });
+        finish({ ok: false, status: 0, error: e.message, account });
       });
       req.on('timeout', () => {
-        req.destroy();
-        resolve({ ok: false, status: 0, error: 'timeout', account });
+        try { req.destroy(); } catch (e) { /* 已断开 */ }
+        finish({ ok: false, status: 0, error: 'timeout', account });
       });
+      armIdle(); // 等响应头期间也受限（限流时上游有时连头都不回）
       req.write(payload);
       req.end();
-    }).catch((e) => resolve({ ok: false, status: 0, error: e.message, account }));
+    }).catch((e) => finish({ ok: false, status: 0, error: e.message, account }));
   });
 }
 
@@ -446,6 +634,8 @@ async function callWithFailover(path, method, body, opts = {}) {
   const tried = new Set();
   const errors = [];
   const maxAttempts = Math.max(1, opts.maxAttempts || 3);
+  let lastRaw = '';
+  let lastJson = null;
   // 模型名/收费标记随选号下传：模型级负缓存与积分保底都要按 (账号,模型) 判
   const model = body && body.model ? String(body.model) : (opts.model || '');
 
@@ -459,6 +649,10 @@ async function callWithFailover(path, method, body, opts = {}) {
       markSuccess(item.account.id);
       return { ...r, attempts: i + 1 };
     }
+
+    // 保留末次尝试的上游错误体，供 fallback-web 原样透传真实原因
+    if (r.json) { lastJson = r.json; lastRaw = r.raw || JSON.stringify(r.json); }
+    else if (typeof r.raw === 'string' && r.raw) lastRaw = r.raw;
 
     const status = r.status || 0;
     // 在途满：不是账号的错，换下一个但不惩罚
@@ -491,18 +685,22 @@ async function callWithFailover(path, method, body, opts = {}) {
         code: r.json && r.json.error && r.json.error.code,
         message: r.error || (r.json && r.json.error && r.json.error.message) || `HTTP ${status}`,
         model,
+        ...(Number(r.retryAfterMs) > 0 ? { retryAfterMs: Number(r.retryAfterMs) } : {}),
       });
     }
-    errors.push({ account: accounts.displayName(item.account), status, error: r.error || r.last_error });
+    const remain = (!opts.probe && softRemainingMs(item.account.id)) || Number(r.retryAfterMs) || 0;
+    errors.push({
+      account: accounts.displayName(item.account), status, error: r.error || r.last_error,
+      ...(remain > 0 ? { retryAfterMs: remain } : {}),
+    });
   }
 
-  return {
-    ok: false,
-    status: errors.length ? 502 : 503,
-    error: errors.length ? '所有账号均调用失败' : '没有可用账号（全部禁用或冷却中）',
-    errors,
-    attempts: tried.size,
-  };
+  const summary = failoverSummary(errors, tried.size);
+  if (lastRaw) {
+    summary.raw = lastRaw;
+    if (lastJson) summary.json = lastJson;
+  }
+  return summary;
 }
 
 // 带故障转移的流式调用。
@@ -519,6 +717,8 @@ async function callStreamWithFailover(path, method, body, onChunk, opts = {}) {
   const maxAttempts = Math.max(1, opts.maxAttempts || 3);
   const model = body && body.model ? String(body.model) : (opts.model || '');
   let committed = false;
+  let lastRaw = '';
+  let lastJson = null;
   const guardedChunk = (c) => { committed = true; onChunk(c); };
 
   for (let i = 0; i < maxAttempts; i++) {
@@ -533,10 +733,14 @@ async function callStreamWithFailover(path, method, body, onChunk, opts = {}) {
     // 且纯文本时同账号补发续写、帧接进同一条流；细节与边界见 src/continue.js。
     let gate = null;
     const r = await callModelStream(item.account, path, method, body, (c) => {
+      // 非 2xx 的响应体是错误体，绝不交给终端，也不算「已提交」——
+      // 否则 HTTP 429/400 的 body 会置位 committed 并把 failover 短路，
+      // 或者混进 fallback 缓冲与下一次成功尝试的流拼在一起。
+      if (!accepted) return;
       if (gate) gate.onChunk(c); else guardedChunk(c);
     }, {
       ...opts,
-      onStatus: (code) => {
+      onStatus: (code, headers) => {
         accepted = code >= 200 && code < 300;
         if (accepted && !gate) {
           try {
@@ -546,7 +750,9 @@ async function callStreamWithFailover(path, method, body, onChunk, opts = {}) {
             }
           } catch (e) { /* 闸门建不起来就按旧行为透传 */ }
         }
-        if (typeof opts.onStatus === 'function') { try { opts.onStatus(code); } catch (e) { /* 忽略 */ } }
+        if (typeof opts.onStatus === 'function') {
+          try { opts.onStatus(code, headers); } catch (e) { /* 忽略 */ }
+        }
       },
     });
 
@@ -573,7 +779,10 @@ async function callStreamWithFailover(path, method, body, onChunk, opts = {}) {
     }
 
     const status = r.status || 0;
-    const failInfo = () => ({ status, message: r.error || `HTTP ${status}`, model });
+    const failInfo = () => ({
+      status, message: r.error || `HTTP ${status}`, model,
+      ...(Number(r.retryAfterMs) > 0 ? { retryAfterMs: Number(r.retryAfterMs) } : {}),
+    });
 
     // 已经吐过内容就不能重试了——客户端已经收到半截回答
     if (committed) {
@@ -598,16 +807,24 @@ async function callStreamWithFailover(path, method, body, onChunk, opts = {}) {
       return { ...r, attempts: i + 1, no_retry: true };
     }
     markFailure(item.account.id, failInfo());
-    errors.push({ account: accounts.displayName(item.account), status, error: r.error });
+    if (r.raw) { lastRaw = r.raw; lastJson = r.json || null; }
+    const remain = softRemainingMs(item.account.id) || Number(r.retryAfterMs) || 0;
+    errors.push({
+      account: accounts.displayName(item.account), status, error: r.error || `HTTP ${status}`,
+      ...(remain > 0 ? { retryAfterMs: remain } : {}),
+      ...(r.idleTimeout ? { idleTimeout: true } : {}),
+    });
   }
 
-  return {
-    ok: false,
-    status: errors.length ? 502 : 503,
-    error: errors.length ? '所有账号均调用失败' : '没有可用账号（全部禁用或冷却中）',
-    errors,
-    attempts: tried.size,
-  };
+  const summary = failoverSummary(errors, tried.size);
+  // 把末次失败尝试的上游错误体带出去：fallback-web 非流式/未提交失败分支
+  // 依赖 r.raw && r.json.error 原样透传真实原因（此前靠 onChunk 泄漏，
+  // 会破坏 failover；现在只从最终结果取）。
+  if (lastRaw) {
+    summary.raw = lastRaw;
+    if (lastJson) summary.json = lastJson;
+  }
+  return summary;
 }
 
 // 池状态快照，供管理端展示。惩罚态/计数从 src/pool.js 读（落盘、重启恢复），
