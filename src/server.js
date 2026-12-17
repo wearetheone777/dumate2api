@@ -1760,26 +1760,62 @@ async function handleWorkbuddySpeech(req, res, body, startedAt, regionOverride) 
   }
 }
 
+/**
+ * /v1/audio/transcriptions 双通道分派（P1-4）：multipart 的 model 字段决定走哪家。
+ * `dumate-asr` / `dumate/asr` / `dumate:asr` → 搭子 ASR；其余（缺省、whisper-1、
+ * wb 前缀）仍走 WorkBuddy——保持既有调用方零改动。鉴权段同样按这个判据归通道
+ * （见 reqChannel 分支：multipart 的 model 在鉴权段不可得，统一在读体后判定）。
+ */
+async function handleTranscriptionsDispatch(req, res) {
+  const startedAt = Date.now();
+  let part = req._multipart || null;
+  if (!part) {
+    const raw = await readBodyBuffer(req, Math.max(
+      require('./workbuddy/audio').MAX_AUDIO_BYTES + require('./workbuddy/audio').ASR_BODY_SLACK,
+      require('./dumate-audio').MAX_WAV_BYTES + 64 * 1024,
+    ));
+    if (raw == null) {
+      return sendJSON(res, 413, {
+        error: { message: '音频超过上限', type: 'invalid_request_error', code: 'audio_too_large' },
+      }, { Connection: 'close' });
+    }
+    try {
+      part = require('./workbuddy/audio').parseMultipartAudio(raw, req.headers['content-type']);
+    } catch (e) {
+      return sendJSON(res, e.statusCode || 400, { error: { message: e.message, type: 'invalid_request_error' } });
+    }
+    req._multipart = part;
+  }
+  const model = String((part.fields && part.fields.model) || '').trim();
+  if (isDumateAsrModel(model)) {
+    return handleDumateTranscriptions(req, res, startedAt, part);
+  }
+  // WorkBuddy：把已读出的 part 直接传下去（不二次读流）
+  return handleWorkbuddyTranscriptions(req, res, startedAt, part);
+}
+
 // 语音转文本（OpenAI /v1/audio/transcriptions 形状）。本项目此前完全没有 ASR
 // 能力——这条是第一条。multipart 解析与上游转发都在 workbuddy/audio.js。
-async function handleWorkbuddyTranscriptions(req, res) {
-  const startedAt = Date.now();
+async function handleWorkbuddyTranscriptions(req, res, startedAtIn, parsedPart) {
+  const startedAt = startedAtIn || Date.now();
   req._logPath = '/v1/audio/transcriptions';
   req._channel = 'workbuddy';
   const wbAudio = require('./workbuddy/audio');
-  // 3MB 上限在入口钳（读盘/转发之前）；Buffer 读——multipart 是二进制，
-  // utf8 字符串路径会打碎音频字节
-  const raw = await readBodyBuffer(req, wbAudio.MAX_AUDIO_BYTES + wbAudio.ASR_BODY_SLACK);
-  if (raw == null) {
-    return sendJSON(res, 413, {
-      error: { message: '音频超过 3MB 上游上限（请求体含 multipart 分帧余量 64KiB）', type: 'invalid_request_error', code: 'audio_too_large' },
-    }, { Connection: 'close' });
-  }
-  let part;
-  try {
-    part = wbAudio.parseMultipartAudio(raw, req.headers['content-type']);
-  } catch (e) {
-    return sendJSON(res, e.statusCode || 400, { error: { message: e.message, type: 'invalid_request_error' } });
+  let part = parsedPart;
+  if (!part) {
+    // 3MB 上限在入口钳（读盘/转发之前）；Buffer 读——multipart 是二进制，
+    // utf8 字符串路径会打碎音频字节
+    const raw = await readBodyBuffer(req, wbAudio.MAX_AUDIO_BYTES + wbAudio.ASR_BODY_SLACK);
+    if (raw == null) {
+      return sendJSON(res, 413, {
+        error: { message: '音频超过 3MB 上游上限（请求体含 multipart 分帧余量 64KiB）', type: 'invalid_request_error', code: 'audio_too_large' },
+      }, { Connection: 'close' });
+    }
+    try {
+      part = wbAudio.parseMultipartAudio(raw, req.headers['content-type']);
+    } catch (e) {
+      return sendJSON(res, e.statusCode || 400, { error: { message: e.message, type: 'invalid_request_error' } });
+    }
   }
   // OpenAI 的 response_format：json（默认）/ text；srt/vtt/verbose_json 要时间戳，
   // 上游不返回，明确拒掉而不是静默回 json（panel 同口径）
@@ -1808,6 +1844,91 @@ async function handleWorkbuddyTranscriptions(req, res) {
     return sendJSON(res, status, {
       error: { message: e.message, type: status < 500 ? 'invalid_request_error' : 'api_error' },
     });
+  }
+}
+
+/**
+ * 搭子 ASR（2026-12-17 P1-4）：OpenAI /v1/audio/transcriptions 形状，走
+ * sessionToken → BOS 上传 → topspeed 识别（src/dumate-audio.js）。
+ * 模型名以 `dumate-asr` 开头（或 `dumate:` 前缀）时分派到这里；默认仍走
+ * WorkBuddy（handleWorkbuddyTranscriptions），保持旧行为。
+ * 只接受 16k 单声道 PCM16 WAV ≤60s（上游约束），其它格式如实 415。
+ */
+function isDumateAsrModel(name) {
+  const raw = String(name || '').trim().toLowerCase();
+  return /^(dumate[:/-])?asr$/i.test(raw) || /^dumate[:/-]asr/i.test(raw);
+}
+
+async function handleDumateTranscriptions(req, res, startedAt, parsedPart) {
+  const dumateAudio = require('./dumate-audio');
+  req._logPath = '/v1/audio/transcriptions';
+  req._channel = 'dumate';
+  let part = parsedPart;
+  if (!part) {
+    const raw = await readBodyBuffer(req, dumateAudio.MAX_WAV_BYTES + 64 * 1024);
+    if (raw == null) {
+      return sendJSON(res, 413, {
+        error: { message: '音频超过 60 秒上限（16k 单声道 PCM16 约 1.92MB）', type: 'invalid_request_error', code: 'audio_too_large' },
+      }, { Connection: 'close' });
+    }
+    try {
+      part = require('./workbuddy/audio').parseMultipartAudio(raw, req.headers['content-type']);
+    } catch (e) {
+      return sendJSON(res, e.statusCode || 400, { error: { message: e.message, type: 'invalid_request_error' } });
+    }
+  }
+  const fmt = String((part.fields && part.fields.response_format) || 'json').toLowerCase();
+  if (!(fmt === '' || fmt === 'json' || fmt === 'text')) {
+    return sendJSON(res, 400, {
+      error: { message: `response_format "${part.fields.response_format}" 不支持：上游不返回时间戳，可选 json / text`, type: 'invalid_request_error' },
+    });
+  }
+  const wavCheck = dumateAudio.validateWav(part.bytes);
+  if (!wavCheck.ok) {
+    return sendJSON(res, 415, {
+      error: { message: wavCheck.error, type: 'invalid_request_error', code: wavCheck.code },
+    });
+  }
+  try {
+    // 选账号：复用 web-pool 的 pick + getToken（同一套冷却/熔断），不另建 token 缓存
+    const webPool = require('./web-pool');
+    const picked = webPool.pick(new Set());
+    if (!picked || !picked.account) {
+      logRequest(req, res, startedAt, { model: 'dumate/asr', stream: false, messages: 0 }, 503, null,
+        { media: 'dm_asr', error: '没有可用网页账号' });
+      return sendJSON(res, 503, { error: { message: '搭子没有可用网页账号（或全部在冷却/禁用）', type: 'api_error' } });
+    }
+    const acc = picked.account;
+    const tok = await webPool.getToken(acc, false);
+    if (!tok.ok) {
+      logRequest(req, res, startedAt, { model: 'dumate/asr', stream: false, messages: 0 }, 401, null,
+        { media: 'dm_asr', error: tok.error });
+      return sendJSON(res, 401, { error: { message: tok.error || '取网关 token 失败', type: 'authentication_error' } });
+    }
+    const r = await dumateAudio.transcribe({
+      cookie: acc.cookie,
+      wav: part.bytes,
+      gatewayToken: tok.token,
+      accountId: require('./client-shape').accountIdOf(acc),
+    });
+    if (!r.ok) {
+      const status = r.statusCode || 502;
+      logRequest(req, res, startedAt, { model: 'dumate/asr', stream: false, messages: 0 }, status, null,
+        { media: 'dm_asr', error: r.error });
+      return sendJSON(res, status, { error: { message: r.error || 'ASR 失败', type: status < 500 ? 'invalid_request_error' : 'api_error', code: r.code || undefined } });
+    }
+    logRequest(req, res, startedAt, { model: 'dumate/asr', stream: false, messages: 0 }, 200, null,
+      { media: 'dm_asr', chars: String(r.text || '').length, ms: r.ms });
+    if (fmt === 'text') {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', ...(res._cors || {}) });
+      return res.end(r.text);
+    }
+    return sendJSON(res, 200, { text: r.text });
+  } catch (e) {
+    const status = e.statusCode || 502;
+    logRequest(req, res, startedAt, { model: 'dumate/asr', stream: false, messages: 0 }, status, null,
+      { media: 'dm_asr', error: e.message });
+    return sendJSON(res, status, { error: { message: e.message, type: status < 500 ? 'invalid_request_error' : 'api_error' } });
   }
 }
 
@@ -3220,7 +3341,8 @@ const server = http.createServer(async (req, res) => {
       let model = null;
       const hasModelRule = key && Array.isArray(key.model_allowlist) && key.model_allowlist.length > 0;
       const hasChannelRule = key && !!key.channel;
-      if ((hasModelRule || hasChannelRule) && req.method === 'POST') {
+      const isAudioTranscribePath = /^\/(v1\/)?audio\/transcriptions/.test(url);
+      if ((hasModelRule || hasChannelRule) && req.method === 'POST' && !isAudioTranscribePath) {
         // Google 的模型名在 URL 路径里，且**可能带通道前缀**（qwen/pro），
         // 所以不能排除 '/'——早期写成 [^:/?]+ 会把 qwen/pro 截断成匹配失败。
         const gm = url.match(/^\/v1beta\/models\/([^:?]+):/);
@@ -3259,10 +3381,24 @@ const server = http.createServer(async (req, res) => {
           const r = require('./upstream-router').resolve(model);
           reqChannel = r.channel || '';
         } catch (e) { reqChannel = ''; }
-      } else if (req.method === 'POST' && /^\/(v1\/)?audio\/transcriptions/.test(url)) {
-        // WorkBuddy ASR（批次九）：本项目唯一的 ASR 实现，路径归通道即可——
-        // multipart 的 model/realm 字段在鉴权段不可得（form-data 不按 JSON 解析）。
+      } else if (req.method === 'POST' && isAudioTranscribePath) {
+        // ASR 双通道（P1-4）：默认 WorkBuddy（保持旧行为）。model 字段在
+        // multipart 里（鉴权段不解析 form-data）——只有当 key 配了通道绑定
+        // 或模型白名单时才预读并轻解析 multipart 的 model 字段做判定，避免误判 403。
         reqChannel = 'workbuddy';
+        if (hasChannelRule || hasModelRule) {
+          const rawBuf = await readBodyBuffer(req, 2 * 1024 * 1024);
+          if (rawBuf) {
+            req._rawBodyBuf = rawBuf;
+            try {
+              const mp = require('./workbuddy/audio').parseMultipartAudio(rawBuf, req.headers['content-type']);
+              const m = String((mp.fields && mp.fields.model) || '').trim();
+              if (m) model = m;
+              if (isDumateAsrModel(m)) reqChannel = 'dumate';
+              req._multipart = mp;
+            } catch (e) { /* 解析失败保持 workbuddy 默认 */ }
+          }
+        }
       } else if (req.method === 'POST' && /^\/(v1\/)?audio\/speech/.test(url)) {
         // TTS 双通道分派（批次九）：hunyuan-tts / wb: 前缀 → workbuddy；其余
         // （tts-1 占位名、搭子模型、无 model）仍归搭子。与 handleSpeech 的
@@ -3373,7 +3509,7 @@ const server = http.createServer(async (req, res) => {
       return await handleWorkbuddyEmbeddings(req, res);
     }
     if ((url === '/v1/audio/transcriptions' || url === '/audio/transcriptions') && req.method === 'POST') {
-      return await handleWorkbuddyTranscriptions(req, res);
+      return await handleTranscriptionsDispatch(req, res);
     }
 
     // Responses API (Codex CLI 0.155+ 只认 wire_api="responses")

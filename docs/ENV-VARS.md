@@ -82,6 +82,7 @@
 | `DUMATE_IMAGE_INLINE_MAX_IMAGES` | `20` | 单请求最多尝试内联的远程图片数，其余计入 `skipped` 保留原 URL |
 | `DUMATE_IMAGE_INLINE_ALLOW_PRIVATE` | 未设（拒绝） | 设 `1` 才允许内联私网/环回/链路本地/云元数据地址（含 DNS 解析结果）；默认拒绝防 SSRF，自建图床/测试才开 |
 | `DUMATE_CLIENT_SHAPE` | `official`（2026-12-17 探针后切换） | 搭子出站聊天头形状：`official`（默认：官方聊天 UA + 每账号 `bceAccountId` + 虚拟设备头 `X-Dumate-Device-Id` + 每次尝试新 `X-Dumate-Request-Id`/`Traceparent` + `Baggage` + `X-Dumate-Session-Id`）或 `web`（旧形状：`X-Dumate-Client-Type: web` + `X-Dumate-Account-Id: global`，出问题时一键退回）。真机 A/B：两账号 `model-text` 都 200；`ernie-v55-flash-preview`/`doubao-seed-2-1-lite` 在 `official` 下 200（`web` 下 400 required headers invalid），`minimax-m4`/`glm-54` 从 400 变 403 model_access_denied。每次调用现读；设备 ID 落 `web-accounts.json` 的 `deviceId` 字段 |
+| `DUMATE_DESKTOP_VERSION` | `1.0.100` | 搭子 ASR `sessionToken` 请求的 `dumate-version` 头（桌面 console 形态；上游是否校验未实测） |
 | `DUMATE_DUMATE_BODY_DEDUPE` | 未设（关闭） | 设 `1` 开启搭子出站请求体无损去重（`src/body-slim.js`）：只折叠相邻逐字节相同的普通消息/连续重复 system；`tool`/`function`/带 `tool_calls` 的 assistant 永远豁免。默认关（重复消息有时是用户有意为之） |
 
 ## 千问办公

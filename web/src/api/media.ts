@@ -74,6 +74,15 @@ export const mediaApi = {
       )
       .then((r) => r.data),
 
+  asr: (payload: { audio_base64: string }) =>
+    client
+      .post<{ ok: boolean; text?: string; duration_s?: number; ms?: number; error?: string }>(
+        '/media/asr',
+        payload,
+        { timeout: 120_000 },
+      )
+      .then((r) => r.data),
+
   imageSearch: (payload: { query: string; count?: number }) =>
     client
       .post<{ ok: boolean; items?: MediaImageSearchItem[]; error?: string }>(

@@ -132,6 +132,20 @@
       </a-col>
     </a-row>
 
+    <!-- 语音转写（搭子 ASR，P1-4）：16k 单声道 PCM16 WAV ≤60s -->
+    <a-card :bordered="false" title="语音转写 ASR · 百度搭子" class="mb-3">
+      <div class="flex flex-col gap-2">
+        <a-alert type="info" show-icon :message="'仅支持 16 kHz 单声道 PCM16 WAV，≤60 秒（上游约束）'" />
+        <div class="flex flex-wrap items-center gap-2">
+          <input type="file" accept=".wav,audio/wav,audio/x-wav" aria-label="选择 WAV 文件" :disabled="asrBusy" @change="onAsrFile" />
+          <a-button size="small" type="primary" :loading="asrBusy" :disabled="!asrAudioB64" @click="runAsr">转写</a-button>
+          <span v-if="asrElapsed" class="text-xs text-slate-400 num">{{ asrElapsed }}</span>
+        </div>
+        <a-alert v-if="asrError" type="error" show-icon :message="asrError" class="mt-1" />
+        <div v-if="asrText" class="text-sm whitespace-pre-wrap break-words">{{ asrText }}</div>
+      </div>
+    </a-card>
+
     <!-- 视频生成：分钟级任务，单独占一整行 -->
     <a-card :bordered="false">
       <template #title>视频生成 · 百度搭子（分钟级任务）</template>
@@ -181,6 +195,50 @@ const imageError = ref('')
 const imageUrls = ref<string[]>([])
 const imageTaskId = ref('')
 const imageElapsed = ref('')
+
+// 搭子 ASR（P1-4）
+const asrBusy = ref(false)
+const asrAudioB64 = ref('')
+const asrFileName = ref('')
+const asrText = ref('')
+const asrError = ref('')
+const asrElapsed = ref('')
+function onAsrFile(e: Event) {
+  const f = (e.target as HTMLInputElement).files?.[0]
+  asrError.value = ''
+  asrText.value = ''
+  asrAudioB64.value = ''
+  asrFileName.value = ''
+  if (!f) return
+  asrFileName.value = f.name
+  const reader = new FileReader()
+  reader.onload = () => {
+    const s = String(reader.result || '')
+    const i = s.indexOf(',')
+    asrAudioB64.value = i >= 0 ? s.slice(i + 1) : s
+  }
+  reader.onerror = () => { asrError.value = '读取文件失败' }
+  reader.readAsDataURL(f)
+}
+async function runAsr() {
+  if (!asrAudioB64.value) return
+  asrBusy.value = true
+  asrError.value = ''
+  asrText.value = ''
+  const t0 = Date.now()
+  const timer = setInterval(() => { asrElapsed.value = ((Date.now() - t0) / 1000).toFixed(1) + 's' }, 200)
+  try {
+    const data = await mediaApi.asr({ audio_base64: asrAudioB64.value })
+    if (data?.ok) asrText.value = data.text || ''
+    else asrError.value = data?.error || '转写失败'
+  } catch (e: any) {
+    asrError.value = e?.response?.data?.error || e?.message || '转写失败'
+  } finally {
+    clearInterval(timer)
+    asrBusy.value = false
+    asrElapsed.value = ((Date.now() - t0) / 1000).toFixed(1) + 's'
+  }
+}
 
 const ttsForm = reactive({ text: '', voice: '', format: 'mp3' })
 const ttsBusy = ref(false)

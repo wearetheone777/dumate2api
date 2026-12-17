@@ -87,6 +87,36 @@ const routes = [
     },
   },
   {
+    // 搭子 ASR（P1-4）：base64 WAV → 文本。只接受 16k 单声道 PCM16 WAV ≤60s。
+    // 与网关 /v1/audio/transcriptions（model=dumate-asr）同一条链路。
+    method: 'POST',
+    path: '/asr',
+    handler: async ({ res, body }) => {
+      const dumateAudio = require('../../dumate-audio');
+      const b64 = String((body && body.audio_base64) || '').trim();
+      if (!b64) return sendJSON(res, 400, { ok: false, error: '缺少 audio_base64（16k 单声道 PCM16 WAV）' });
+      let wav;
+      try { wav = Buffer.from(b64, 'base64'); } catch (e) { return sendJSON(res, 400, { ok: false, error: 'audio_base64 不是合法 base64' }); }
+      const v = dumateAudio.validateWav(wav);
+      if (!v.ok) return sendJSON(res, 415, { ok: false, error: v.error, code: v.code });
+      const webPool = require('../../web-pool');
+      const picked = webPool.pick(new Set());
+      if (!picked || !picked.account) {
+        return sendJSON(res, 503, { ok: false, error: '搭子没有可用网页账号（或全部在冷却/禁用）' });
+      }
+      const tok = await webPool.getToken(picked.account, false);
+      if (!tok.ok) return sendJSON(res, 401, { ok: false, error: tok.error || '取网关 token 失败' });
+      const r = await dumateAudio.transcribe({
+        cookie: picked.account.cookie,
+        wav,
+        gatewayToken: tok.token,
+        accountId: require('../../client-shape').accountIdOf(picked.account),
+      });
+      if (!r.ok) return sendJSON(res, r.statusCode || 502, { ok: false, error: r.error, error_code: r.errorCode });
+      return sendJSON(res, 200, { ok: true, text: r.text, duration_s: r.durationSec, ms: r.ms });
+    },
+  },
+  {
     method: 'POST',
     path: '/search',
     handler: async ({ res, body }) => {
