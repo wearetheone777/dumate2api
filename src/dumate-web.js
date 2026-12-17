@@ -451,6 +451,28 @@ const api = {
     };
   },
 
+  /**
+   * 只读限流诊断（2026-12-17 P2-4）：GET /api/dumate/user/rate_limit/check
+   * （带 clientType=desktop&enableTimer=true，社区 2026-12 真机实测的端点）。
+   * **注意语义**：它回答的是模型降级（modelThrottleInfo.throttled），不是
+   * 用户级交互窗口（user_rate_limit_exceeded）——界面必须如实区分，别把它
+   * 读成「没被限流」。失败不喂池、不消耗积分、不改账号状态。
+   */
+  async rateLimitCheck(cookie, eopts = {}) {
+    const res = await request(cookie, 'GET',
+      '/api/dumate/user/rate_limit/check?clientType=desktop&enableTimer=true',
+      undefined, eopts);
+    if (!res.ok) return { ok: false, error: errOf(res), expired: res.expired };
+    const r = pick(res) || {};
+    const mti = (r.modelThrottleInfo && typeof r.modelThrottleInfo === 'object') ? r.modelThrottleInfo : null;
+    return {
+      ok: true,
+      throttled: !!(mti && mti.throttled),
+      model_throttle_info: mti,
+      raw: r,
+    };
+  },
+
   // 积分消耗记录。实测必须带 startAt/endAt，否则报「参数错误:StartAt」。
   // 返回里最有价值的是 consumedPoints（窗口内总扣费）与 totalCount，
   // 计费规则在上游，本地无法从 token 数推算。

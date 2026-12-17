@@ -1585,6 +1585,36 @@ const routes = [
     },
   },
   {
+    // 只读限流诊断（2026-12-17 P2-4）：查上游 modelThrottleInfo（模型降级），
+    // 不是用户级交互窗口（user_rate_limit_exceeded）——返回体 note 写明。
+    // 不喂池、不改账号状态、不消耗积分（只读 GET）。
+    method: 'GET',
+    path: '/:id/rate-limit',
+    handler: async ({ res, params }) => {
+      const acc = accounts.getRaw(params[0]);
+      if (!acc) return sendJSON(res, 404, { error: '账号不存在' });
+      let agent;
+      try { agent = web.agentFor(acc); } catch (e) {
+        return sendJSON(res, 502, { ok: false, error: e.message });
+      }
+      const r = await web.api.rateLimitCheck(acc.cookie, { agent });
+      if (!r.ok) return sendJSON(res, 502, { ok: false, error: r.error, expired: !!r.expired });
+      const poolSt = accountPool.status(acc.id);
+      return sendJSON(res, 200, {
+        ok: true,
+        id: acc.id,
+        name: accounts.displayName(acc),
+        throttled: r.throttled,
+        model_throttle_info: r.model_throttle_info,
+        // 本仓池状态（429 软冷却才是真正的用户级限流观测）
+        cooling: !!(poolSt && poolSt.cooling),
+        cool_kind: (poolSt && poolSt.cool_kind) || '',
+        cool_remaining_s: (poolSt && poolSt.cool_remaining_s) || 0,
+        note: '上游 rate_limit/check 只回答模型降级（modelThrottleInfo.throttled），不是用户级交互窗口；用户级限流看本仓池的软冷却',
+      });
+    },
+  },
+  {
     // 探测某账号能否跑模型（走一次真实的 1-token 调用）
     method: 'POST',
     path: '/:id/probe-model',

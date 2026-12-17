@@ -377,6 +377,15 @@
             >
               测试
             </a-button>
+            <a-button
+              v-if="!readonly"
+              type="link"
+              size="small"
+              :loading="rateChecking[record.id]"
+              @click="checkRateLimit(record)"
+            >
+              限流诊断
+            </a-button>
           </template>
         </template>
       </a-table>
@@ -987,6 +996,26 @@ async function drawAll() {
 }
 
 // 探测账号能否真的跑模型（走一次真实的 1-token 调用）
+// 只读限流诊断（P2-4）：调上游 rate_limit/check，结果用 toast + 消息提示。
+// 语义边界：上游只答模型降级（modelThrottleInfo），用户级限流看本仓池软冷却。
+const rateChecking = reactive<Record<number, boolean>>({})
+async function checkRateLimit(a: PoolAccount) {
+  if (rateChecking[a.id]) return
+  rateChecking[a.id] = true
+  try {
+    const { data } = await client.get(`/web-accounts/${a.id}/rate-limit`)
+    if (data?.throttled) {
+      message.warning(`「${a.name ?? a.id}」上游模型降级中（modelThrottleInfo.throttled=true）；本仓池${data.cooling ? '也在软冷却' : '未冷却'}`)
+    } else {
+      message.success(`「${a.name ?? a.id}」上游未报告模型降级；本仓池${data.cooling ? '软冷却中' : '正常'}`)
+    }
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '限流诊断失败')
+  } finally {
+    rateChecking[a.id] = false
+  }
+}
+
 async function probeModel(a: PoolAccount) {
   probing[a.id] = true
   try {
