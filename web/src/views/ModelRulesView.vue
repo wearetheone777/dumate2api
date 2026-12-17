@@ -23,7 +23,7 @@
       </template>
     </a-alert>
 
-    <a-alert v-if="err" type="warning" show-icon class="mb-3" :message="err" />
+    <a-alert v-if="err" type="warning" show-icon :message="err" />
 
     <!-- ========= 规则列表 ========= -->
     <a-card :bordered="false" title="规则">
@@ -166,6 +166,7 @@
       </div>
       <a-select
         v-model:value="assignIds"
+        aria-label="挂载到该账号的规则"
         mode="multiple"
         style="width: 100%"
         :options="ruleOptions"

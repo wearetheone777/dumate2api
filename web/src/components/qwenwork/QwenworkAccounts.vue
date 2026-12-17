@@ -199,7 +199,7 @@
     <!-- 添加账号：两步。与 TRAE 的「粘贴回调地址」不同——
          千问的授权结果记在服务端，浏览器登录后这里轮询即可，
          用户不需要复制任何东西。 -->
-    <a-modal v-model:open="loginOpen" title="添加千问办公账号" :footer="null" width="min(640px, calc(100vw - 32px))">
+    <a-modal v-model:open="loginOpen" title="添加千问办公账号" :footer="null" width="min(640px, calc(100vw - 32px))" @cancel="cancelLogin">
       <a-steps :current="loginStep" size="small" class="mb-4">
         <a-step title="获取登录链接" />
         <a-step title="浏览器登录" />
@@ -320,6 +320,8 @@ const urlHrefFailed = ref(false)
 const waitedMs = ref(0)
 
 let timer: number | null = null
+// 卸载后仍在 await 的那一次轮询不能再弹 toast / 写状态；stopTimer 只清未来 tick
+let alive = true
 // 连续轮询失败计数：瞬时网络错误不终止 device flow，只累计
 let pollFails = 0
 
@@ -492,6 +494,7 @@ function startPolling() {
   stopTimer()
   const started = Date.now()
   timer = window.setInterval(async () => {
+    if (!alive) return
     waitedMs.value = Date.now() - started
     // 超过 5 分钟：服务端那边也认为这次登录作废了
     if (waitedMs.value > 5 * 60 * 1000) {
@@ -501,6 +504,7 @@ function startPolling() {
     }
     try {
       const { data } = await qwenworkApi.loginPoll(loginNonce.value)
+      if (!alive) return
       pollFails = 0
       const r = data as QwLoginPoll
       if (r.status === 'ok') {
@@ -530,7 +534,7 @@ async function cancelLogin() {
   loginOpen.value = false
 }
 
-onUnmounted(stopTimer)
+onUnmounted(() => { alive = false; stopTimer() })
 
 // 本页只在千问通道下有意义——其余通道由 WebAccountsView 的对应分支渲染
 onMounted(() => { if (isQwenwork()) load() })

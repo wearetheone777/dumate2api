@@ -273,17 +273,17 @@
       <a-divider plain class="text-xs text-slate-400">或手动粘贴 token</a-divider>
       <a-form layout="vertical">
         <a-form-item label="accessToken">
-          <a-textarea v-model:value="tokenForm.accessToken" :rows="2" placeholder="粘贴 access token" />
+          <a-textarea v-model:value="tokenForm.accessToken" aria-label="accessToken" :rows="2" placeholder="粘贴 access token" />
         </a-form-item>
         <a-form-item label="refreshToken">
-          <a-textarea v-model:value="tokenForm.refreshToken" :rows="2" placeholder="粘贴 refresh token" />
+          <a-textarea v-model:value="tokenForm.refreshToken" aria-label="refreshToken" :rows="2" placeholder="粘贴 refresh token" />
         </a-form-item>
         <div class="grid grid-cols-2 gap-2">
           <a-form-item label="uid（可选，缺失用 token 尾做占位）">
-            <a-input v-model:value="tokenForm.uid" placeholder="uid" />
+            <a-input v-model:value="tokenForm.uid" aria-label="uid（可选）" placeholder="uid" />
           </a-form-item>
           <a-form-item label="昵称（可选）">
-            <a-input v-model:value="tokenForm.nickname" placeholder="nickname" />
+            <a-input v-model:value="tokenForm.nickname" aria-label="昵称（可选）" placeholder="nickname" />
           </a-form-item>
         </div>
         <div class="text-xs text-slate-400 mb-2">accessToken 与 refreshToken 都必填；uid / 昵称可选（不填 uid 会用 token 尾做占位）。</div>
@@ -340,7 +340,7 @@
 
     <!-- 改名：PATCH /accounts/:id 的 nickname 字段此前没有入口 -->
     <a-modal v-model:open="renameOpen" title="修改昵称" @ok="doRename" :confirm-loading="renameLoading" ok-text="保存" cancel-text="取消">
-      <a-input v-model:value="renameValue" placeholder="昵称（留空恢复为 UID 显示）" @press-enter="doRename" />
+      <a-input v-model:value="renameValue" aria-label="昵称" placeholder="昵称（留空恢复为 UID 显示）" @press-enter="doRename" />
     </a-modal>
 
     <!-- 出站代理：http://[user:pass@]host[:port]。保存时后端 normalize 校验，
@@ -365,6 +365,7 @@
       </a-alert>
       <a-input
         v-model:value="proxyValue"
+        aria-label="出站代理地址"
         placeholder="http://user:pass@host:port（留空保存 = 清除）"
         @press-enter="doSaveProxy"
       />
@@ -384,6 +385,7 @@
     >
       <a-auto-complete
         v-model:value="groupValue"
+        aria-label="分组名"
         :options="groupOptions"
         placeholder="组名（留空保存 = 移出分组）"
         @press-enter="doSaveGroup"

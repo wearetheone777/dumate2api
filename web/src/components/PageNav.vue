@@ -149,7 +149,11 @@ function onScroll() {
 let timers: ReturnType<typeof setTimeout>[] = []
 let resizeObserver: ResizeObserver | null = null
 let resizeDebounce: ReturnType<typeof setTimeout> | null = null
+// 已卸载标志：watch(route/channel/region) 里的 nextTick(rescan) 可能在卸载后才落，
+// 那时 onBeforeUnmount 已清过 timers，新排的定时器就无人回收
+let disposed = false
 function rescan() {
+  if (disposed) return
   timers.forEach(clearTimeout)
   // 卡片多为异步数据渲染，单次扫描会漏掉后挂载的区块——错峰扫三次
   timers = [300, 1500, 4000].map((ms) => setTimeout(() => { scan(); onScroll() }, ms))
@@ -175,6 +179,7 @@ onMounted(() => {
   }
 })
 onBeforeUnmount(() => {
+  disposed = true
   window.removeEventListener('scroll', onScroll)
   timers.forEach(clearTimeout)
   if (resizeDebounce) clearTimeout(resizeDebounce)

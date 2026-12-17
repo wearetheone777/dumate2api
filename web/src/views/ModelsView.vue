@@ -997,7 +997,7 @@
       >
         <template #bodyCell="{ column, record, index }">
           <template v-if="column.key === 'name'">
-            <a-input v-model:value="record.name" size="small" placeholder="客户端模型名" />
+            <a-input v-model:value="record.name" aria-label="客户端模型名" size="small" placeholder="客户端模型名" />
           </template>
           <template v-else-if="column.key === 'target'">
             <!-- 每行一个同名选择器，靠行内容区分：屏幕阅读器要能听出
@@ -1083,11 +1083,12 @@
         >
           <template #bodyCell="{ column, record, index }">
             <template v-if="column.key === 'from'">
-              <a-input v-model:value="record.from" size="small" placeholder="本地模型名，如 glm-5" />
+              <a-input v-model:value="record.from" aria-label="本地模型名" size="small" placeholder="本地模型名，如 glm-5" />
             </template>
             <template v-else-if="column.key === 'to'">
               <a-select
                 v-model:value="record.to"
+                aria-label="云端目标模型名"
                 size="small"
                 style="width: 100%"
                 :options="cloudTargetOptions"

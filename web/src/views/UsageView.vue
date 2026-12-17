@@ -31,7 +31,7 @@
     </PageHeader>
 
     <!-- 读取失败横幅：失败后页面保留旧数据（或显示 —），没有它会读成「窗口内没有请求」 -->
-    <ErrorBanner :message="loadErr" class="mb-3">
+    <ErrorBanner :message="loadErr">
       <template #description>统计数据来自网关埋点；可点右上角「刷新」重试。</template>
     </ErrorBanner>
 
@@ -353,7 +353,6 @@
       v-if="data"
       type="info"
       show-icon
-      class="mt-4"
       :message="data.note"
     />
 

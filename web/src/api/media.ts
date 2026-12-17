@@ -66,29 +66,30 @@ export const mediaApi = {
       )
       .then((r) => r.data),
 
-  search: (payload: { query: string; allowed_domains?: string[]; blocked_domains?: string[] }) =>
+  search: (payload: { query: string; allowed_domains?: string[]; blocked_domains?: string[] }, signal?: AbortSignal) =>
     client
       .post<{ ok: boolean; items?: MediaSearchItem[]; requestId?: string; error?: string }>(
         '/media/search',
         payload,
+        { signal },
       )
       .then((r) => r.data),
 
-  asr: (payload: { audio_base64: string }) =>
+  asr: (payload: { audio_base64: string }, signal?: AbortSignal) =>
     client
       .post<{ ok: boolean; text?: string; duration_s?: number; ms?: number; error?: string }>(
         '/media/asr',
         payload,
-        { timeout: 120_000 },
+        { timeout: 120_000, signal },
       )
       .then((r) => r.data),
 
-  imageSearch: (payload: { query: string; count?: number }) =>
+  imageSearch: (payload: { query: string; count?: number }, signal?: AbortSignal) =>
     client
       .post<{ ok: boolean; items?: MediaImageSearchItem[]; error?: string }>(
         '/media/image-search',
         payload,
-        { timeout: LONG },
+        { timeout: LONG, signal },
       )
       .then((r) => r.data),
 }

@@ -6,7 +6,7 @@
       </template>
     </PageHeader>
 
-    <ErrorBanner :message="loadErr" cls="mb-1" />
+    <ErrorBanner :message="loadErr" />
 
     <a-alert
       :type="data?.require_key ? 'success' : data?.require_key === false ? 'warning' : 'info'"
@@ -224,6 +224,7 @@
         <a-form-item label="IP 白名单">
           <a-textarea
             v-model:value="form.ipText"
+            aria-label="IP 白名单"
             :rows="3"
             placeholder="每行一条，如 127.0.0.1 或 10.0.0.0/8；留空表示不限制"
           />
@@ -233,14 +234,14 @@
           <a-alert v-if="ipError" type="error" :message="ipError" show-icon class="mt-2" />
         </a-form-item>
         <a-form-item label="通道绑定">
-          <a-select v-model:value="form.channel" style="width: 100%" :options="channelOptions" />
+          <a-select v-model:value="form.channel" aria-label="通道绑定" style="width: 100%" :options="channelOptions" />
           <div class="text-xs text-slate-500 mt-1">
             留空 = 不限通道（网关按模型名前缀分流）。选「仅千问办公」后，
             这把 key 只能调 <code>qwen/*</code> 模型，调搭子模型会被 403 拒绝。
           </div>
         </a-form-item>
         <a-form-item label="区域绑定">
-          <a-select v-model:value="form.region" style="width: 100%" :options="regionOptions" />
+          <a-select v-model:value="form.region" aria-label="区域绑定" style="width: 100%" :options="regionOptions" />
           <div class="text-xs text-slate-500 mt-1">
             留空 = 不限区域。「国内/国际」只对 Qoder 与 TRAE 有区分度（按账号池
             过滤）；搭子与千问是纯国内产品，国际 key 打它们会被 403 拒绝。
@@ -251,6 +252,7 @@
         <a-form-item label="模型白名单">
           <a-select
             v-model:value="form.models"
+            aria-label="模型白名单"
             mode="tags"
             style="width: 100%"
             placeholder="留空表示不限制；填写后仅允许这些模型名"
@@ -266,6 +268,7 @@
         >
           <a-select
             v-model:value="form.accounts"
+            aria-label="账号白名单"
             mode="tags"
             style="width: 100%"
             placeholder="留空表示不限制；如 1, workbuddy:2"
@@ -277,6 +280,7 @@
         >
           <a-select
             v-model:value="form.parentId"
+            aria-label="父 Key"
             :options="parentOptions"
             allow-clear
             placeholder="留空 = 独立 Key"
@@ -285,13 +289,14 @@
         <a-form-item label="有效期">
           <a-date-picker
             v-model:value="form.expiresAt"
+            aria-label="有效期"
             show-time
             style="width: 100%"
             placeholder="留空表示不过期"
           />
         </a-form-item>
         <a-form-item label="备注">
-          <a-input v-model:value="form.note" placeholder="可选" />
+          <a-input v-model:value="form.note" aria-label="备注" placeholder="可选" />
         </a-form-item>
         <a-form-item label="每日配额" extra="0 = 不限。超限后该 key 的请求一律 429（客户端自动退避），本地零点重置。适合把 key 发给别人时设上限。">
           <a-space wrap>

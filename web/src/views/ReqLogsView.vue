@@ -70,6 +70,8 @@
            否则分页总数与行内容对不上，会被读成日志少了 -->
       <div v-if="filterSession" class="mb-3">
         <a-tag color="geekblue" class="cursor-pointer select-none" title="点击取消会话筛选"
+          role="button" tabindex="0"
+          @keydown.enter.prevent="clearSession" @keydown.space.prevent="clearSession"
           closable @click="clearSession" @close.prevent="clearSession">
           只看会话 {{ filterSession }}
         </a-tag>

@@ -255,7 +255,7 @@
     </a-alert>
 
     <!-- ============ 添加账号（device flow）============ -->
-    <a-modal v-model:open="loginOpen" title="添加 Qoder 账号" :footer="null" width="min(640px, calc(100vw - 32px))">
+    <a-modal v-model:open="loginOpen" title="添加 Qoder 账号" :footer="null" width="min(640px, calc(100vw - 32px))" @cancel="cancelLogin">
       <a-steps :current="loginStep" size="small" class="mb-4">
         <a-step title="选择区域并生成链接" />
         <a-step title="浏览器登录" />
@@ -473,6 +473,8 @@ const loginError = ref('')
 const urlLoading = ref(false)
 const waitedMs = ref(0)
 let timer: number | null = null
+// 卸载后仍在 await 的那一次轮询不能再弹 toast / 写状态；stopTimer 只清未来 tick
+let alive = true
 // 连续轮询失败计数（瞬时错误不终止流程，只累计供排障/日志）
 let pollFails = 0
 const waitedText = computed(() => {
@@ -516,6 +518,7 @@ function startPolling() {
   stopTimer()
   const started = Date.now()
   timer = window.setInterval(async () => {
+    if (!alive) return
     waitedMs.value = Date.now() - started
     if (waitedMs.value > 5 * 60 * 1000) {
       stopTimer()
@@ -524,6 +527,7 @@ function startPolling() {
     }
     try {
       const { data } = await qoderApi.loginPoll(loginNonce.value)
+      if (!alive) return
       // 成功/后端明确失败才算终态；网络抖动不该一次就打死整个流程
       pollFails = 0
       if (data.status === 'ok') {
@@ -749,7 +753,7 @@ async function checkinAll() {
 }
 
 onMounted(load)
-onUnmounted(stopTimer)
+onUnmounted(() => { alive = false; stopTimer() })
 watch(() => channelStore.current, (v) => { if (isQoder(v)) load() })
 // 切区域重拉：账号列表与额度都按当前区域视图（顶栏国内版/国际版）。
 // 少了这一条，切到国际视图后平台会停在上一区的数据（bsk 真机抓到：

@@ -106,6 +106,7 @@
       <div class="composer">
         <a-textarea
           v-model:value="input"
+          aria-label="消息输入框"
           class="composer-input"
           :auto-size="{ minRows: 2, maxRows: 6 }"
           placeholder="输入内容，Enter 发送，Shift+Enter 换行"

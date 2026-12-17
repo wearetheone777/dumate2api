@@ -15,14 +15,13 @@
       v-if="loadErr"
       type="error"
       show-icon
-      class="mb-3"
       :message="loadErr"
       description="读取余额流水失败；可点右上角「刷新」重试。"
     />
 
     <!-- 观测的部分失败：toast 只看得到前 240 字且一消即逝，失败账号多时
          用户根本不知道哪些号没查到。完整清单留在本页，与成功总数并存 -->
-    <a-alert v-if="observeFailed.length" type="warning" show-icon class="mb-3"
+    <a-alert v-if="observeFailed.length" type="warning" show-icon
       :message="`最近一轮观测：${observeFailed.length} 个账号未查到余额（成功 ${observeSucceeded}，见下方明细）`">
       <template #description>
         <a-button size="small" class="ghost-btn mb-1" @click="observeFailedOpen = !observeFailedOpen">

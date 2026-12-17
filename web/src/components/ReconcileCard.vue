@@ -122,18 +122,23 @@ const fmtNum1 = (n: number | null | undefined) => fmtNum(n, 1)
 // 倍率中位数是除法产物，两位小数千分位（与 fmtNum1 的大数口径互补）
 const fmtRate = (n: number | null | undefined) => fmtNum(n)
 
+// 领号判废：days / channel 快速切换时旧窗口的慢响应晚到不能覆盖新结果
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
     const r = await client.get(`/billing/reconcile?days=${days.value}`).then((res) => res.data)
+    if (seq !== loadSeq) return
     data.value = r
     const channels = (r as ReconcileData).channels || []
     if (!channels.some((c) => c.channel === tab.value)) tab.value = channels[0]?.channel || 'qoder'
   } catch (e: any) {
+    if (seq !== loadSeq) return
     error.value = e?.response?.data?.error || e?.message || '加载失败'
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

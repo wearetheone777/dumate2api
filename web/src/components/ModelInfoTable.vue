@@ -399,7 +399,10 @@ const displayRows = computed(() => {
   return out
 })
 
+// 领号判废：channel/preloaded 变化会重入，旧通道的慢响应晚到不能写新视图
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   // 已预载就直接用（模型页按通道拉过一份，不必再打一次）
   if (props.preloaded && props.preloaded.length) {
     rows.value = props.preloaded
@@ -407,15 +410,18 @@ async function load() {
     return
   }
   loading.value = true
+  const ch = props.channel
   try {
-    const { data } = await client.get('/models/info', { params: { channel: props.channel } })
+    const { data } = await client.get('/models/info', { params: { channel: ch } })
+    if (seq !== loadSeq || ch !== props.channel) return
     rows.value = data.rows || []
     error.value = data.error || ''
   } catch (e: any) {
+    if (seq !== loadSeq || ch !== props.channel) return
     rows.value = []
     error.value = e?.response?.data?.error || e?.message || '取模型信息失败'
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

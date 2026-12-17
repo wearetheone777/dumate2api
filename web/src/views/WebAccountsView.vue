@@ -397,6 +397,7 @@
       title="添加账号"
       :footer="null"
       width="min(560px, calc(100vw - 32px))"
+      @cancel="onAddClose"
     >
       <a-tabs v-model:activeKey="addMode">
         <a-tab-pane key="browser" tab="浏览器登录（推荐）">
@@ -410,7 +411,7 @@
 
           <a-form layout="vertical">
             <a-form-item label="备注名称（可选）">
-              <a-input v-model:value="form.name" placeholder="留空则用账号昵称" />
+              <a-input v-model:value="form.name" aria-label="备注名称" placeholder="留空则用账号昵称" />
             </a-form-item>
           </a-form>
 
@@ -460,11 +461,12 @@
 
           <a-form layout="vertical">
             <a-form-item label="备注名称">
-              <a-input v-model:value="form.name" placeholder="留空则用账号昵称" />
+              <a-input v-model:value="form.name" aria-label="备注名称" placeholder="留空则用账号昵称" />
             </a-form-item>
             <a-form-item label="Cookie" required>
               <a-textarea
                 v-model:value="form.cookie"
+                aria-label="Cookie"
                 :rows="5"
                 placeholder="粘贴完整 Cookie，必须包含 BDUSS=..."
               />
@@ -497,7 +499,7 @@
 
           <a-form layout="vertical">
             <a-form-item label="备注名称（可选）">
-              <a-input v-model:value="form.name" placeholder="留空则用账号昵称" />
+              <a-input v-model:value="form.name" aria-label="备注名称" placeholder="留空则用账号昵称" />
             </a-form-item>
             <a-form-item>
               <a-checkbox v-model:checked="desktopImportAll">
@@ -627,6 +629,7 @@
         >
           <a-input
             v-model:value="proxyForm.proxy"
+            aria-label="代理地址"
             placeholder="如 http://user:pass@127.0.0.1:7890 或 socks5://127.0.0.1:1080"
           />
         </a-form-item>
@@ -768,6 +771,8 @@ let loginStartedAt = 0
 // 取消浏览器登录的在途标记：取消是一次 POST，期间再点会重复发请求
 const canceling = ref(false)
 let pollTimer: any = null
+// 卸载后仍在 await 的那一次轮询不能再弹 toast / 写状态；stopPoll 只清未来 tick
+let alive = true
 // 连续失败计数：后端重启期间恒定 1.5s 重打是风暴，指数退避封顶 15s
 let pollFails = 0
 // 「保存成功 → 1.2s 后关弹窗」的定时器句柄（卸载时清）
@@ -1052,6 +1057,16 @@ function stopPoll() {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
 }
 
+/** 用户点 X / ESC / 遮罩关闭添加弹窗：必须停轮询，正在等待的浏览器登录顺手取消 */
+function onAddClose() {
+  stopPoll()
+  if (addCloseTimer) { clearTimeout(addCloseTimer); addCloseTimer = null }
+  if (loginSession.value?.status === 'waiting') {
+    client.post('/web-accounts/login/cancel').catch(() => { /* 关弹窗时取消失败不值得打扰 */ })
+  }
+  loginSession.value = null
+}
+
 async function startBrowserLogin() {
   try {
     const { data } = await client.post('/web-accounts/login/start', { name: form.name })
@@ -1078,6 +1093,7 @@ async function pollLogin() {
   const q = form.name ? `?name=${encodeURIComponent(form.name)}` : ''
   try {
     const { data } = await client.get(`/web-accounts/login/poll${q}`)
+    if (!alive) return
     loginSession.value = data
     if (data.status === 'saved') {
       stopPoll()
@@ -1344,6 +1360,7 @@ const isDirectView = () => isTw.value || isQw.value || isQd.value || isWb.value
 
 // 浏览器登录等待中切走页面：不清理的话轮询与关弹窗定时器在卸载后继续跑
 onBeforeUnmount(() => {
+  alive = false
   stopPoll()
   if (addCloseTimer) { clearTimeout(addCloseTimer); addCloseTimer = null }
 })

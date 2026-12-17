@@ -103,7 +103,7 @@
     >
       <a-form layout="vertical">
         <a-form-item label="通道">
-          <a-select v-model:value="form.channel" :options="channelOptions" />
+          <a-select v-model:value="form.channel" aria-label="通道" :options="channelOptions" />
           <div class="text-xs text-slate-500 mt-1">
             档位模型按该通道的模型表自动推导（有倍率的按倍率升序取前 3 档）。
             当前账号不可用时会在写入时报错，不会写入空配置。
@@ -112,6 +112,7 @@
         <a-form-item label="API Key">
           <a-select
             v-model:value="form.keyId"
+            aria-label="API Key"
             :options="keyOptions"
             allow-clear
             placeholder="从已登记的 Key 里选一把"
@@ -119,6 +120,7 @@
           />
           <a-input
             v-model:value="form.token"
+            aria-label="API Key Token"
             class="mt-2"
             placeholder="或直接填入 token"
           />

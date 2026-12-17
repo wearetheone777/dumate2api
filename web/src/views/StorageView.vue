@@ -12,11 +12,11 @@
 </template>
     </PageHeader>
 
-    <a-alert v-if="scanErr" type="error" show-icon class="mb-3" :message="scanErr"
+    <a-alert v-if="scanErr" type="error" show-icon :message="scanErr"
       description="扫描失败时下方数字是上一次成功扫描的快照，不代表当前目录状态。" />
-    <a-alert v-if="cleanupErr" type="error" show-icon class="mb-3" :message="cleanupErr" />
+    <a-alert v-if="cleanupErr" type="error" show-icon :message="cleanupErr" />
     <!-- 清理的部分成功：toast 会消失，删了哪些/哪些失败必须能回看 -->
-    <a-alert v-if="cleanupNote" :type="cleanupNoteType" show-icon class="mb-3" :message="cleanupNote" />
+    <a-alert v-if="cleanupNote" :type="cleanupNoteType" show-icon :message="cleanupNote" />
 
     <a-alert type="info" show-icon>
       <template #message>这里是「回收空间」的入口，不是「删配置」的入口</template>

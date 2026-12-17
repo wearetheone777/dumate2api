@@ -15,7 +15,7 @@
 
     <!-- 部分失败横幅：五个通道共用。原先只放在搭子分支末尾，切到
          TRAE/Qoder/千问/WorkBuddy 时接口失败只留下空数据，没有任何提示 -->
-    <a-alert v-if="error" type="warning" show-icon class="mb-3"
+    <a-alert v-if="error" type="warning" show-icon
       :message="`部分数据获取失败：${error}`"
       description="下方数字只覆盖成功取到的部分；「—」表示未取到，不是 0。可点右上角刷新重试。" />
 
@@ -287,7 +287,7 @@
         v-if="wbHold"
         type="error"
         show-icon
-        class="mb-3 wb-hold-banner"
+        class="wb-hold-banner"
       >
         <template #message>
           <span class="font-medium">
@@ -630,7 +630,6 @@
         v-if="qdSummary && qdSummary.refreshExpired > 0"
         type="warning"
         show-icon
-        class="mt-4"
         :message="`${qdSummary.refreshExpired} 个账号的 refresh token 已过期`"
         description="access token 到期后无法自动续期。请到「账号管理」删除后重新登录。"
       />
@@ -1161,7 +1160,6 @@
       v-if="health"
       :type="healthBanner.type"
       show-icon
-      class="mb-4"
     >
       <template #message>
         <span>{{ healthBanner.text }}</span>
@@ -1425,6 +1423,7 @@
         <a-tag v-if="dash" color="green" class="ml-2">在线 {{ dash.summary.valid }}</a-tag>
       </template>
       <a-spin v-if="loading && !dash" />
+      <a-empty v-else-if="error" :description="`账号快照读取失败：${error}`" />
       <a-empty v-else-if="!(dash?.accounts || []).length" description="还没有添加账号——到「账号管理」添加第一个" />
       <a-row v-else-if="dash" :gutter="[16, 16]">
         <a-col v-for="a in dash.accounts" :key="a.id" :xs="24" :sm="12" :lg="8">
@@ -1505,12 +1504,12 @@
     </a-row>
 
     <!-- MCP / CLI 接入（清单项 8）：让 MCP 宿主与终端直接用搭子，产品形态的入口 -->
-    <McpAccessCard class="mt-4" />
+    <McpAccessCard />
     </template>
 
     <!-- 跨通道额度总览（P2-10）：与当前通道无关的全局视野，五个通道分支
          共用一张卡，放在页面底部不抢各通道自己的首屏信息层级 -->
-    <ChannelBalanceCard ref="balanceCard" class="mt-4" />
+    <ChannelBalanceCard ref="balanceCard" />
   </div>
 </template>
 
@@ -2305,6 +2304,8 @@ async function refreshQw(seq = 0) {
     renderQwChart()
     renderQwTokenChart()
   } catch (e: any) {
+    // 旧通道的慢响应失败，不能把错误横幅盖到新视图上（成功路径已有同款判废）
+    if (seq && seq !== dashSeq) return
     error.value = e?.response?.data?.error || e?.message || '未知错误'
   } finally {
     // 序号守卫：旧通道的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
@@ -2351,6 +2352,8 @@ async function refreshQd(seq = 0) {
     await nextTick()
     renderQdChart()
   } catch (e: any) {
+    // 旧通道的慢响应失败，不能把错误横幅盖到新视图上（成功路径已有同款判废）
+    if (seq && seq !== dashSeq) return
     error.value = e?.response?.data?.error || e?.message || '未知错误'
   } finally {
     // 序号守卫：旧通道的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
@@ -2390,6 +2393,8 @@ async function refreshTw(seq = 0) {
     await nextTick()
     renderTwChart()
   } catch (e: any) {
+    // 旧通道的慢响应失败，不能把错误横幅盖到新视图上（成功路径已有同款判废）
+    if (seq && seq !== dashSeq) return
     error.value = e?.response?.data?.error || e?.message || '未知错误'
   } finally {
     // 序号守卫：旧通道的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
@@ -2420,6 +2425,8 @@ async function refreshWb(seq = 0) {
     await nextTick()
     renderWbChart()
   } catch (e: any) {
+    // 旧通道的慢响应失败，不能把错误横幅盖到新视图上（成功路径已有同款判废）
+    if (seq && seq !== dashSeq) return
     error.value = e?.response?.data?.error || e?.message || '未知错误'
   } finally {
     // 序号守卫：旧通道的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
@@ -2591,6 +2598,8 @@ async function refresh(force = false) {
     await nextTick()
     renderChart()
   } catch (e: any) {
+    // 旧通道的慢响应失败，不能把错误横幅盖到新视图上（成功路径已有同款判废）
+    if (seq && seq !== dashSeq) return
     error.value = e?.response?.data?.error || e?.message || '未知错误'
   } finally {
     // 序号守卫：旧通道的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉

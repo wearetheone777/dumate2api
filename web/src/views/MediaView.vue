@@ -62,7 +62,7 @@
       <a-col :xs="24" :lg="12" class="mb-3">
         <a-card :bordered="false" title="语音合成 TTS · 百度搭子" class="h-full">
           <div class="flex flex-col gap-2">
-            <a-textarea v-model:value="ttsForm.text" :rows="3" placeholder="要转成语音的文本"
+            <a-textarea v-model:value="ttsForm.text" aria-label="TTS 待合成文本" :rows="3" placeholder="要转成语音的文本"
               :disabled="ttsBusy" />
             <div class="flex flex-wrap items-center gap-2">
               <LabSelect label="音色" v-model:value="ttsForm.voice" size="small" style="width: 150px"
@@ -133,7 +133,7 @@
     </a-row>
 
     <!-- 语音转写（搭子 ASR，P1-4）：16k 单声道 PCM16 WAV ≤60s -->
-    <a-card :bordered="false" title="语音转写 ASR · 百度搭子" class="mb-3">
+    <a-card :bordered="false" title="语音转写 ASR · 百度搭子">
       <div class="flex flex-col gap-2">
         <a-alert type="info" show-icon :message="'仅支持 16 kHz 单声道 PCM16 WAV，≤60 秒（上游约束）'" />
         <div class="flex flex-wrap items-center gap-2">
@@ -150,7 +150,7 @@
     <a-card :bordered="false">
       <template #title>视频生成 · 百度搭子（分钟级任务）</template>
       <div class="flex flex-col gap-2">
-        <a-textarea v-model:value="videoForm.prompt" :rows="2" placeholder="视频描述，如：一台服务器机柜里长出一棵发光的树，赛博朋克风格"
+        <a-textarea v-model:value="videoForm.prompt" aria-label="视频描述提示词" :rows="2" placeholder="视频描述，如：一台服务器机柜里长出一棵发光的树，赛博朋克风格"
           :disabled="videoBusy" />
         <div class="flex flex-wrap items-center gap-2">
           <LabSelect label="视频模型" v-model:value="videoForm.model" size="small" style="width: 170px"
@@ -185,10 +185,20 @@ const metaError = ref('')
 const meta = ref<MediaMeta | null>(null)
 
 const imageForm = reactive({ prompt: '', model: '', size: '1024x1024', n: 1 })
-// 长任务（生图/TTS/视频）用同一个控制器：切走页面时一律 abort，
-// 否则分钟级视频任务结束还会写已卸载组件的 ref，并白占一条连接
-let taskCtl: AbortController | null = null
-onBeforeUnmount(() => { taskCtl?.abort(); taskCtl = null; stopWatch() })
+// 在途请求控制器集合：生图 / TTS / 视频 / ASR / 搜索各自可能并发跑，切走页面时
+// 一律 abort（否则分钟级任务结束还会写已卸载组件的 ref，并白占一条连接）。
+// 用集合而不是单个变量——单变量时后发起的任务会覆盖前一个的句柄，卸载时漏 abort。
+const taskCtls = new Set<AbortController>()
+function newCtl(): AbortController {
+  const c = new AbortController()
+  taskCtls.add(c)
+  return c
+}
+onBeforeUnmount(() => {
+  for (const c of taskCtls) c.abort()
+  taskCtls.clear()
+  stopWatch()
+})
 
 const imageBusy = ref(false)
 const imageError = ref('')
@@ -222,21 +232,23 @@ function onAsrFile(e: Event) {
 }
 async function runAsr() {
   if (!asrAudioB64.value) return
+  const ctl = newCtl()
   asrBusy.value = true
   asrError.value = ''
   asrText.value = ''
   const t0 = Date.now()
   const timer = setInterval(() => { asrElapsed.value = ((Date.now() - t0) / 1000).toFixed(1) + 's' }, 200)
   try {
-    const data = await mediaApi.asr({ audio_base64: asrAudioB64.value })
+    const data = await mediaApi.asr({ audio_base64: asrAudioB64.value }, ctl.signal)
     if (data?.ok) asrText.value = data.text || ''
     else asrError.value = data?.error || '转写失败'
-  } catch (e: any) {
-    asrError.value = e?.response?.data?.error || e?.message || '转写失败'
+  } catch (e: unknown) {
+    asrError.value = errMsg(e)
   } finally {
     clearInterval(timer)
     asrBusy.value = false
     asrElapsed.value = ((Date.now() - t0) / 1000).toFixed(1) + 's'
+    taskCtls.delete(ctl)
   }
 }
 
@@ -338,8 +350,7 @@ async function loadMeta() {
 }
 
 async function runImage() {
-  const ctl = new AbortController()
-  taskCtl = ctl
+  const ctl = newCtl()
   imageBusy.value = true
   imageError.value = ''
   imageUrls.value = []
@@ -369,12 +380,12 @@ async function runImage() {
     stopWatch()
     imageWaited.value = ''
     imageBusy.value = false
+    taskCtls.delete(ctl)
   }
 }
 
 async function runTts() {
-  const ctl = new AbortController()
-  taskCtl = ctl
+  const ctl = newCtl()
   ttsBusy.value = true
   ttsError.value = ''
   ttsDataUri.value = ''
@@ -395,12 +406,12 @@ async function runTts() {
     ttsError.value = errMsg(e)
   } finally {
     ttsBusy.value = false
+    taskCtls.delete(ctl)
   }
 }
 
 async function runVideo() {
-  const ctl = new AbortController()
-  taskCtl = ctl
+  const ctl = newCtl()
   videoBusy.value = true
   videoError.value = ''
   videoUrls.value = []
@@ -428,11 +439,13 @@ async function runVideo() {
     stopWatch()
     videoWaited.value = ''
     videoBusy.value = false
+    taskCtls.delete(ctl)
   }
 }
 
 async function runSearch() {
   if (!searchForm.query.trim()) return
+  const ctl = newCtl()
   searchBusy.value = true
   searchError.value = ''
   searchItems.value = []
@@ -440,7 +453,7 @@ async function runSearch() {
   // 「没有结果」和真实结果会同时出现
   searchDone.value = false
   try {
-    const r = await mediaApi.search({ query: searchForm.query.trim() })
+    const r = await mediaApi.search({ query: searchForm.query.trim() }, ctl.signal)
     if (!r.ok) {
       searchError.value = withActionHint(r.error || '搜索失败')
       return
@@ -451,11 +464,13 @@ async function runSearch() {
     searchError.value = errMsg(e)
   } finally {
     searchBusy.value = false
+    taskCtls.delete(ctl)
   }
 }
 
 async function runImageSearch() {
   if (!imgSearchForm.query.trim()) return
+  const ctl = newCtl()
   imgSearchBusy.value = true
   imgSearchError.value = ''
   imgSearchItems.value = []
@@ -465,7 +480,7 @@ async function runImageSearch() {
     const r = await mediaApi.imageSearch({
       query: imgSearchForm.query.trim(),
       count: imgSearchForm.count,
-    })
+    }, ctl.signal)
     if (!r.ok) {
       imgSearchError.value = withActionHint(r.error || '搜索失败')
       return
@@ -476,6 +491,7 @@ async function runImageSearch() {
     imgSearchError.value = errMsg(e)
   } finally {
     imgSearchBusy.value = false
+    taskCtls.delete(ctl)
   }
 }
 

@@ -80,6 +80,7 @@
             :columns="twColumns"
             row-key="id"
             :scroll="{ x: 900 }"
+            :sticky="{ offsetHeader: 58 }"
           >
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'name'">
@@ -450,6 +451,7 @@
             :columns="qdColumns"
             row-key="id"
             :scroll="{ x: 720 }"
+            :sticky="{ offsetHeader: 58 }"
           >
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'name'">
@@ -582,6 +584,7 @@
               :columns="qdUsageAccountColumns"
               row-key="key"
               :scroll="{ x: 680 }"
+              :sticky="{ offsetHeader: 58 }"
             >
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'name'">
@@ -635,6 +638,7 @@
               </template>
             </div>
           </template>
+          <a-empty v-else-if="qdUsageErr" :description="`用量读取失败：${qdUsageErr}`" />
           <a-empty v-else description="还没有经网关的请求" />
         </a-card>
 
@@ -1038,6 +1042,7 @@
             :columns="wbColumns"
             row-key="id"
             :scroll="{ x: 640 }"
+            :sticky="{ offsetHeader: 58 }"
             :expand-row-by-click="true"
           >
             <template #expandedRowRender="{ record }">
@@ -1222,7 +1227,7 @@
     <!-- 当前账号大标题：切换后最先看到的反馈 -->
     <div
       v-if="current"
-      class="acct-banner mb-4 flex items-center justify-between flex-wrap gap-2"
+      class="acct-banner flex items-center justify-between flex-wrap gap-2"
     >
       <div class="flex items-center gap-3">
         <span class="text-xs text-slate-500">当前查看</span>
@@ -1237,10 +1242,12 @@
     </div>
 
     <div v-if="!accountOptions.length" class="text-xs text-slate-500">
-      还没有添加网页账号。到「账号管理」里添加后，可与本地后端账号一起切换查看。
+      <template v-if="allPointsErr">账号列表读取失败：{{ allPointsErr }}（可刷新重试）</template>
+      <template v-else-if="loading">正在读取账号…</template>
+      <template v-else>还没有添加网页账号。到「账号管理」里添加后，可与本地后端账号一起切换查看。</template>
     </div>
 
-    <ErrorBanner type="warning" cls="mb-4" :message="`积分获取失败：${currentError}`" />
+    <ErrorBanner type="warning" :message="`积分获取失败：${currentError}`" />
 
     <!-- 明细区按账号 key 化：切换时整块重新挂载并淡入，视觉上能确认「换了一份数据」 -->
     <div :key="selectedId" class="detail-block">
@@ -1278,7 +1285,7 @@
       </a-col>
     </a-row>
 
-    <a-card title="按来源统计" :bordered="false" class="mt-4">
+    <a-card title="按来源统计" :bordered="false">
       <a-alert
         type="info"
         show-icon
@@ -1322,7 +1329,7 @@
       </a-table>
     </a-card>
 
-    <a-card title="每日发放与消耗" :bordered="false" class="mt-4">
+    <a-card title="每日发放与消耗" :bordered="false">
       <a-spin v-if="loading && !current" size="small" />
       <a-empty v-else-if="!current || !current.daily_grant?.length" :description="currentError || '没有发放记录'" />
       <!-- 发放与消耗同为「积分」量纲，所以能共图共用一张 Y 轴；
@@ -1331,7 +1338,7 @@
       <div v-else ref="grantChartEl" class="grant-chart" role="img" aria-label="每日积分发放与消耗对比图" />
     </a-card>
 
-    <a-card title="逐笔发放记录" :bordered="false" class="mt-4">
+    <a-card title="逐笔发放记录" :bordered="false">
       <a-spin v-if="loading && !current" size="small" />
       <a-table
         v-else
@@ -1414,7 +1421,7 @@
         :data-source="ops.daily"
         :columns="opDailyColumns"
         row-key="account_id"
-        class="mb-4"
+        :sticky="{ offsetHeader: 58 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">{{ record.account }}</template>
@@ -1713,6 +1720,7 @@ const qdPeriod = ref<{ bounded: boolean; cost: number; billedRequests: number; a
 // ---- 用量分析（P2-17）：reqlog ⨝ credits，按账号归因 + 积分密度 ----
 const qdUsage = ref<import('@/api/qoder').QoderUsageBucket extends never ? never : any | null>(null)
 const qdUsageLoading = ref(false)
+const qdUsageErr = ref('')
 const qdUsageDays = 30
 const qdUsageAccountColumns = [
   { title: '账号', key: 'name' },
@@ -1749,8 +1757,11 @@ async function loadQdUsage() {
   try {
     const reg = regionParam() as 'cn' | 'intl' | undefined
     const r = await qoderApi.usage(qdUsageDays, reg)
-    if (seq === subCardSeq.qdUsage) qdUsage.value = r.data
-  } catch (e) { /* 用量读不到不挡本页其它卡 */ }
+    if (seq === subCardSeq.qdUsage) { qdUsage.value = r.data; qdUsageErr.value = '' }
+  } catch (e: any) {
+    // 读不到不挡本页其它卡，但本卡不能把失败说成「还没有请求」——记错误态
+    if (seq === subCardSeq.qdUsage) qdUsageErr.value = e?.response?.data?.error || e?.message || '用量读取失败'
+  }
   finally { if (seq === subCardSeq.qdUsage) qdUsageLoading.value = false }
 }
 
@@ -1805,6 +1816,8 @@ const qdRecordColumns = [
 async function loadQd() {
   const seq = ++ptsSeq
   loading.value = true
+  // 每轮先清上一轮的逐笔明细错误：否则一次失败后即使后续成功，空态仍挂着旧错误文案
+  qdRecordErr.value = ''
   try {
     const r = regionParam() as 'cn' | 'intl' | undefined
     const [c, rec] = await Promise.all([
@@ -1817,7 +1830,7 @@ async function loadQd() {
         },
       })),
       qoderApi.creditRecords(200, r).catch((e: any) => {
-        qdRecordErr.value = e?.response?.data?.error || e?.message || '逐笔明细读取失败'
+        if (seq === ptsSeq) qdRecordErr.value = e?.response?.data?.error || e?.message || '逐笔明细读取失败'
         return {
           data: { rows: [] as QoderCreditRecord[], window: { cost: 0, requests: 0, exact: 0 }, since: null, recorded: 0 },
         }
@@ -1839,6 +1852,7 @@ async function loadQd() {
     qdError.value = ''
     qdLoaded.value = true
   } catch (e: any) {
+    if (seq !== ptsSeq) return // 旧通道的慢响应失败，不能写新视图的错误态
     qdRows.value = []
     qdRecords.value = []
     qdRecordErr.value = e?.response?.data?.error || e?.message || '读取 Qoder 积分失败'

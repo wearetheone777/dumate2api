@@ -54,10 +54,10 @@
             <a-textarea v-model:value="qwImportForm.access" :rows="3" placeholder="eyJ..." />
           </a-form-item>
           <a-form-item label="Refresh Token（可选）">
-            <a-textarea v-model:value="qwImportForm.refresh" :rows="2" />
+            <a-textarea v-model:value="qwImportForm.refresh" aria-label="Refresh Token（可选）" :rows="2" />
           </a-form-item>
           <a-form-item label="UID（可选）">
-            <a-input v-model:value="qwImportForm.uid" placeholder="从客户端解出的 uid" />
+            <a-input v-model:value="qwImportForm.uid" aria-label="UID（可选）" placeholder="从客户端解出的 uid" />
           </a-form-item>
           <a-button type="primary" html-type="submit" :loading="qwImporting">导入</a-button>
         </a-form>

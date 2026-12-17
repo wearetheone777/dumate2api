@@ -22,7 +22,7 @@
       </template>
     </a-alert>
 
-    <a-alert v-if="err" type="warning" show-icon class="mb-3" :message="err" />
+    <a-alert v-if="err" type="warning" show-icon :message="err" />
 
     <!-- ========= 自动签到 ========= -->
     <a-card :bordered="false" title="自动签到（P0-1）">
@@ -107,6 +107,7 @@
           :data-source="autoRows"
           :columns="autoColumns"
           :scroll="{ x: 720 }"
+          :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'action'">
@@ -137,6 +138,7 @@
       <a-table :size="tableSize()" :pagination="false" row-key="id" :data-source="credentialRows"
         :loading="credentialsLoading"
         :scroll="{ x: 860 }"
+        :sticky="{ offsetHeader: 58 }"
         :columns="[
           { title: '账号', dataIndex: 'nickname', key: 'nickname' },
           { title: '区域', key: 'region', width: 90 },
@@ -578,23 +580,26 @@ function msText(ms: number) {
   return `${h} 小时${m ? ` ${m} 分` : ''}`
 }
 // 区域串行守卫：切区域会立刻再发一轮请求，旧区域的慢响应晚到时不能覆盖新视图。
-// 与 WorkBuddyAccounts 的 seq 模式同构——两处请求都用同一个计数器。
-let regionSeq = 0
+// 两个接口**各自独立**的计数器——它们总是同一 tick 成对调用（loadAll 的
+// Promise.all、watch(region)），共用一个计数器会让先发起的那个 seq 立刻被
+// 后发起者顶掉：锁池响应永远判废、locksLoading 首次置 true 后永不复位。
+let locksSeq = 0
+let credSeq = 0
 async function loadLocks() {
-  const seq = ++regionSeq
+  const seq = ++locksSeq
   locksLoading.value = true
   locksErr.value = ''
   try {
     const { data } = await qoderApi.modelLocks(regionParam() as 'cn' | 'intl' | undefined)
-    if (seq !== regionSeq) return
+    if (seq !== locksSeq) return
     modelLocks.value = data
     locksLoaded.value = true
   } catch (e: any) {
-    if (seq !== regionSeq) return
+    if (seq !== locksSeq) return
     locksErr.value = e?.response?.data?.error || '读取模型锁池失败'
     locksLoaded.value = false
     err.value = locksErr.value
-  } finally { if (seq === regionSeq) locksLoading.value = false }
+  } finally { if (seq === locksSeq) locksLoading.value = false }
 }
 
 function fmtQ(v: number | null | undefined) {
@@ -677,20 +682,20 @@ async function loadAuto() {
 }
 
 async function loadCredentials() {
-  const seq = ++regionSeq
+  const seq = ++credSeq
   credentialsLoading.value = true
   // 切区域时旧区域的行不能留到新响应回来——否则会被读成新区域的凭证
   credentialRows.value = []
   try {
     const { data } = await qoderApi.status(regionParam() as 'cn' | 'intl' | undefined)
-    if (seq !== regionSeq) return
+    if (seq !== credSeq) return
     credentialRows.value = data.rows || []
     if (!credentialRows.value.length) err.value = ''
   } catch (e: any) {
-    if (seq !== regionSeq) return
+    if (seq !== credSeq) return
     err.value = e?.response?.data?.error || '读取凭证健康状态失败'
   } finally {
-    if (seq === regionSeq) credentialsLoading.value = false
+    if (seq === credSeq) credentialsLoading.value = false
   }
 }
 

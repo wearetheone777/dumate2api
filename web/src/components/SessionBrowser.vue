@@ -269,7 +269,10 @@ const connectorColumns = [
 
 const fmtTime = fmtTimeShort
 
+// 手动刷新可重复点击，旧一轮的慢响应不能覆盖新一轮
+let loadSeq = 0
 async function loadAll() {
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   const [s, p, c, t] = await Promise.all([
@@ -278,6 +281,7 @@ async function loadAll() {
     dumateApi.connectors().catch((e) => errShape<DumateConnectorsResp>(e)),
     dumateApi.connectorTemplates().catch((e) => errShape<DumateTemplatesResp>(e)),
   ])
+  if (seq !== loadSeq) return
   data.value = s
   // 四个接口互相独立：部分失败要指名是哪几个，不能只留一条合并错误
   // （「没有项目」与「项目接口失败」是两件相反的事，更别说分辨不出来）

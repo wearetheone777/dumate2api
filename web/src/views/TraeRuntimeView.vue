@@ -42,7 +42,7 @@
         <!-- 窄屏单列：原先固定 1fr 180px，≤640px 时第二列只剩 180px，
              降级目标区域下拉被压扁。auto-fit 让它自己决定堆叠。 -->
         <div class="grid gap-2" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr))">
-          <a-input v-model:value="form.degrade.fallbackModel" :disabled="!isAdmin" addon-before="备用模型" placeholder="如 deepseek-v4.1-flash（裸名）" />
+          <a-input v-model:value="form.degrade.fallbackModel" aria-label="降级备用模型" :disabled="!isAdmin" addon-before="备用模型" placeholder="如 deepseek-v4.1-flash（裸名）" />
           <LabSelect label="降级目标区域" v-model:value="form.degrade.fallbackRegion" :disabled="!isAdmin" :options="regionOptions" />
         </div>
         <div class="flex flex-wrap gap-4">
@@ -152,7 +152,7 @@
       </div>
       <div v-if="reasoningRows.length" class="space-y-2 max-w-3xl">
         <div v-for="(row, i) in reasoningRows" :key="i" class="flex items-center gap-2 flex-wrap">
-          <a-input v-model:value="row.pattern" :disabled="!isAdmin" placeholder="模型名或模式，如 glm-5.2 / gemini*" />
+          <a-input v-model:value="row.pattern" aria-label="模型名或模式" :disabled="!isAdmin" placeholder="模型名或模式，如 glm-5.2 / gemini*" />
           <LabSelect label="思考档" v-model:value="row.tier" :disabled="!isAdmin" :options="tierOptions" style="width: 150px; max-width: 100%" />
           <a-button size="small" danger :disabled="!isAdmin" @click="removeReasoningRow(i)">删除</a-button>
         </div>

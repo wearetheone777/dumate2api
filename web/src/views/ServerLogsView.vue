@@ -150,7 +150,7 @@ async function load() {
     byChannel.value = data.byChannel || {}
     capacity.value = data.capacity
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '读取日志失败')
+    if (seq === logSeq) message.error(e?.response?.data?.error || '读取日志失败')
   } finally {
     // 序号守卫：旧筛选的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
     if (seq === logSeq) loading.value = false
@@ -200,7 +200,9 @@ function connect() {
   }
 }
 
-watch([channel, level, follow], () => { load(); connect() })
+// 频道/级别变化要重拉列表 + 重连；「跟随」只影响 SSE 连接，不必重拉整表
+watch([channel, level], () => { load(); connect() })
+watch(follow, () => { connect() })
 // 关键字防抖：它在 watch 原始写法里是逐键触发——每敲一键就断流重连 SSE
 // 并全量拉一次 500 行，打一个词表格闪好几次。channel/level 是下拉离散
 // 值不会连发，keyword 是连续输入，只给它加 400ms 防抖

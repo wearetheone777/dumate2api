@@ -75,7 +75,13 @@
           <span class="text-xs text-slate-400">已选 {{ selectedIds.length }} 个</span>
           <a-button v-if="!readonly" size="small" :loading="batchBusy" @click="runBatch('checkin')">批量签到</a-button>
           <a-button size="small" :loading="batchBusy" @click="runBatch('probe')">探活</a-button>
-          <a-button v-if="!readonly" size="small" :loading="batchBusy" @click="runBatch('pause')">暂停</a-button>
+          <a-popconfirm
+            v-if="!readonly"
+            :title="`暂停选中的 ${selectedIds.length} 个账号？暂停后停止签到 / 额度查询 / 请求调度，可再点「恢复」`"
+            ok-text="暂停" cancel-text="取消" @confirm="runBatch('pause')"
+          >
+            <a-button size="small" :loading="batchBusy">暂停</a-button>
+          </a-popconfirm>
           <a-button v-if="!readonly" size="small" :loading="batchBusy" @click="runBatch('resume')">恢复</a-button>
           <a-button size="small" :loading="batchBusy" @click="runBatch('export')">导出</a-button>
           <a-button size="small" type="link" @click="selectedIds = []">取消选择</a-button>
@@ -260,7 +266,7 @@
     <!-- 登录：两条路并存（2026-11-16 P0-2a）。
          主路是**回环自动回调**：发起时在 127.0.0.1 起临时监听，授权页自己跳回来
          就完成入库；退路是手动粘贴（浏览器与网关不同机 / 容器部署 / 端口被占用）。 -->
-    <a-modal v-model:open="loginOpen" title="添加 TRAE Work 账号" :footer="null" width="min(620px, calc(100vw - 32px))">
+    <a-modal v-model:open="loginOpen" title="添加 TRAE Work 账号" :footer="null" width="min(620px, calc(100vw - 32px))" @cancel="closeLogin">
       <a-steps :current="loginStep" size="small" class="mb-4">
         <a-step title="获取登录链接" />
         <a-step title="浏览器登录（自动回调）" />
@@ -501,6 +507,8 @@ let loginTimer: ReturnType<typeof setTimeout> | null = null
 // 连续失败计数：供轮询退避用（成功后清零）
 let loginPollFails = 0
 let loginTick: ReturnType<typeof setInterval> | null = null
+// 卸载后仍在 await 的那一次轮询不能再弹 toast / 写状态；stopLoginTimers 只清未来 tick
+let alive = true
 // 账号区域跟随顶栏切换器（当前区域视图）——两个独立视图各登各区的账号
 const loginRegion = computed<'cn' | 'intl'>(() => regionStore.current)
 const loginUrl = ref('')
@@ -768,6 +776,7 @@ function scheduleLoginPoll(delayMs = 1500) {
     if (!loginSessionId.value) return
     try {
       const { data } = await traeworkApi.loginStatus(sid)
+      if (!alive) return
       loginStatus.value = data.status
       if (data.trace_verified != null) loginTraceVerified.value = data.trace_verified
       if (data.status === 'success') {
@@ -890,6 +899,7 @@ async function submitCallback() {
 onMounted(() => { if (isTraework()) load() })
 // 用户停在登录弹窗直接切路由：不清理的话轮询链与倒计时在卸载后继续跑
 onBeforeUnmount(() => {
+  alive = false
   stopLoginTimers()
 })
 watch(() => channelStore.current, () => { selectedIds.value = []; if (isTraework()) load() })
