@@ -116,7 +116,10 @@ function dumateRows() {
     if (!availMod) return null;
     try {
       const e = availMod.statusOf(id);
-      return e ? { status: e.status, http: e.http, message: e.message || '', checked_at: e.checked_at } : null;
+      return e ? {
+        status: e.status, http: e.http, message: e.message || '', checked_at: e.checked_at,
+        ...(Array.isArray(e.denied_by) ? { denied_by: e.denied_by } : {}),
+      } : null;
     } catch (e2) { return null; }
   };
   // 实测倍率缓存（懒加载：读不到就按未实测处理，不影响行结构）。
@@ -755,8 +758,14 @@ async function rowsFor(channel, opts = {}) {
     // 写进 ANTHROPIC_DEFAULT_*_MODEL 可能直接 404（review #5）；
     // P1-3：探针明确判 dead/denied 的模型（availability 带结论）也不进自动档位。
     // exposed 行没有 verified 字段（显式配置的别名，语义上总是可见），保留。
-    const unavailable = (r) => r.availability
-      && (r.availability.status === 'dead' || r.availability.status === 'required_headers' || r.availability.status === 'denied');
+    // denied 是账号级结论（denied_by 覆盖全部启用账号才隐藏，见 dumate-availability.isHidden）；
+    // 用同一个 isHidden 判据，避免与 /v1/models 漂移。
+    const unavailable = (r) => {
+      if (!r.availability) return false;
+      if (r.availability.status === 'dead' || r.availability.status === 'required_headers') return true;
+      if (r.availability.status !== 'denied') return false;
+      try { return availMod ? availMod.isHidden(r.id) : true; } catch (e) { return true; }
+    };
     return {
       rows: opts.visibleOnly ? rows.filter((r) => r.verified !== false && !unavailable(r)) : rows,
       // 刷新时云端同步失败要显式报出来：此前恒 '' 导致「目录没变但界面无错」的

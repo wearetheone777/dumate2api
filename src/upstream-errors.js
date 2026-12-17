@@ -137,8 +137,10 @@ function envelopeStatus(raw) {
 
 /** 余额耗尽:中文「余额/积分 不足/耗尽/用完」或英文 insufficient credit/balance/quota */
 const HARD_TEXT = /(余额|积分)[^\n]{0,8}(不足|耗尽|用完)|insufficient[^\n]{0,20}(credit|balance|quota)/i;
-/** 模型不可用:403 的典型文案 "Model is not available for this user" 及变体 */
-const MODEL_TEXT = /model[^\n]{0,40}(not available|not found|not exist|unsupported)|模型[^\n]{0,12}(不可用|不存在|不支持)/i;
+/** 模型不可用:403 的典型文案 "Model is not available for this user" 及变体；
+ * 2026-12-17 真机：搭子对无权限模型回 403 `model_access_denied. 无权访问`——
+ * 同属「换模型即可用」，按模型级处置（不罚账号、不进熔断）。 */
+const MODEL_TEXT = /model[^\n]{0,40}(not available|not found|not exist|unsupported|access_denied)|模型[^\n]{0,12}(不可用|不存在|不支持|无权访问|无权限)/i;
 
 /**
  * 内容审核拒绝（确定性拒绝，重试/换号都无用）。

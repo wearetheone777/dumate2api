@@ -65,9 +65,22 @@ test('record/load/statusOf：落盘、合并、TTL 7 天过期、isHidden 只认
   assert.strictEqual(avail.statusOf('web-only-dead', { now, shape: 'official' }), null);
   assert.strictEqual(avail.isHidden('web-only-dead', { now, shape: 'official' }), false);
   avail.record({ 'denied-model': { status: 'denied', http: 403, message: 'model_access_denied', checked_at: t0 } }, { now: t0 });
-  assert.strictEqual(avail.isHidden('denied-model', { now }), true, 'denied（账号无权限）与 dead 同样默认不暴露；7 天 TTL 过期或换号重探可恢复');
+  assert.strictEqual(avail.isHidden('denied-model', { now }), true, '旧记录无 denied_by 仍按旧行为隐藏');
+  // 2026-12-17：denied 按账号累计 denied_by——池里每个启用账号都被拒才隐藏；
+  // 新增未探过的账号（如会员号）时不再隐藏（可用性未知胜过永久误隐藏）
+  avail.record({ 'denied-per-acc': { status: 'denied', http: 403, message: 'model_access_denied', checked_at: t0, probed_account: 'acc-1' } }, { now: t0, probedAccount: 'acc-1' });
+  assert.deepStrictEqual(avail.statusOf('denied-per-acc', { now }).denied_by, ['acc-1']);
+  assert.strictEqual(avail.isHidden('denied-per-acc', { now, accountIds: new Set(['acc-1']) }), true, '唯一账号被拒 → 隐藏');
+  avail.record({ 'denied-per-acc': { status: 'denied', http: 403, message: 'model_access_denied', checked_at: t0, probed_account: 'acc-2' } }, { now: t0, probedAccount: 'acc-2' });
+  assert.deepStrictEqual(avail.statusOf('denied-per-acc', { now }).denied_by.sort(), ['acc-1', 'acc-2'], '逐账号累计');
+  assert.strictEqual(avail.isHidden('denied-per-acc', { now, accountIds: new Set(['acc-1', 'acc-2']) }), true, '全部账号被拒 → 隐藏');
+  assert.strictEqual(avail.isHidden('denied-per-acc', { now, accountIds: new Set(['acc-1', 'acc-2', 'vip-new']) }), false, '新增未探过的账号 → 显示出来（未知）');
+  // 新账号探出 ok → 立即不隐藏
+  avail.record({ 'denied-per-acc': { status: 'ok', http: 200, real_model: 'x', checked_at: t0 } }, { now: t0, probedAccount: 'vip-new' });
+  assert.strictEqual(avail.isHidden('denied-per-acc', { now, accountIds: new Set(['acc-1', 'vip-new']) }), false);
+  assert.strictEqual(avail.statusOf('denied-per-acc', { now }).denied_by, undefined, '状态变 ok 后清空 denied_by');
   assert.deepStrictEqual(Object.keys(avail.load({ now, shape: 'official' }).models).sort(),
-    ['denied-model', 'flaky-model', 'gpt-6-1-sol', 'minimax-m4', 'qwen4-max']);
+    ['denied-model', 'denied-per-acc', 'flaky-model', 'gpt-6-1-sol', 'minimax-m4', 'qwen4-max']);
 
   // 追加记录合并旧条目
   avail.record({ 'glm-54': { status: 'dead', http: 404, message: 'not found', checked_at: t0 } }, { now: t0 });

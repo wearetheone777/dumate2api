@@ -16,6 +16,7 @@ if (!process.argv.includes('--yes')) {
 }
 
 const pool = require('../src/web-pool');
+const accounts = require('../src/accounts');
 const avail = require('../src/dumate-availability');
 
 const CONFLICT_MODELS = [
@@ -48,16 +49,31 @@ function modelList() {
 (async () => {
   const models = modelList();
   const results = {};
+  // 全部启用账号（denied 是按账号累计的结论：每个账号各探一次，记录 denied_by）
+  const cs = require('../src/client-shape');
+  const enabled = accounts.load().accounts.filter((a) => a.enabled !== false);
+  if (!enabled.length) { console.error('没有启用中的网页账号'); process.exit(1); }
   for (const model of models) {
-    const r = await pool.callWithFailover('/chat/completions', 'POST', {
-      model,
-      messages: [{ role: 'user', content: 'hi' }],
-      max_tokens: 1,
-      stream: false,
-    }, { probe: true, maxAttempts: 1, timeout: 60000 });
-    const out = avail.classifyProbe(r);
-    results[model] = out;
-    console.log(`${out.status.padEnd(17)} ${model.padEnd(30)} HTTP ${r.status} ${String(out.message || '').slice(0, 100)}`);
+    const deniedBy = [];
+    let out = null;
+    for (const acc of enabled) {
+      const r = await pool.callModel(acc, '/chat/completions', 'POST', {
+        model,
+        messages: [{ role: 'user', content: 'hi' }],
+        max_tokens: 1,
+        stream: false,
+      }, { timeout: 60000 });
+      const one = avail.classifyProbe(r);
+      const accId = cs.accountIdOf(acc);
+      if (one.status === 'denied' && accId) deniedBy.push(accId);
+      if (!out || (out.status !== 'ok' && one.status === 'ok')) out = one;
+      console.log(`${one.status.padEnd(17)} ${model.padEnd(30)} acc#${acc.id} HTTP ${r.status} ${String(one.message || '').slice(0, 100)}`);
+    }
+    if (out && out.status === 'denied') {
+      out.denied_by = [...new Set(deniedBy)];
+      out.probed_account = out.denied_by[0] || '';
+    }
+    results[model] = out || { status: 'error', http: 0, message: '未探测' };
   }
   avail.record(results);
   console.log(`\n已写入 ${avail.filePath()}（${Object.keys(results).length} 个模型，TTL ${avail.TTL_MS / 86400000} 天）`);

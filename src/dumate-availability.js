@@ -108,10 +108,39 @@ function statusOf(name, opts = {}) {
   return fresh(readRaw().models[String(name || '')], now, shape);
 }
 
-/** 探针明确判定不可用的模型（dead / required_headers / denied）默认不暴露 */
+function enabledAccountIds() {
+  try {
+    const accounts = require('./accounts');
+    return new Set(accounts.load().accounts.filter((a) => a.enabled !== false)
+      .map((a) => String(require('./client-shape').accountIdOf(a))).filter(Boolean));
+  } catch (e) { return null; }
+}
+
+/**
+ * 探针明确判定不可用的模型（dead / required_headers / denied）默认不暴露。
+ *
+ * 2026-12-17：`denied`（403 model_access_denied）是**账号级**权限结论——
+ * 只在「池里全部启用账号都被该模型拒绝」时才隐藏。为此记录按账号累计
+ * `denied_by`：新增一个会员/高套餐账号还没被探过时，该模型会重新出现在
+ * /v1/models（可用性未知胜过永久误隐藏）；重跑探针若新账号也被拒，
+ * `denied_by` 覆盖全部账号后再次隐藏。`dead`/`required_headers` 是模型级
+ * 结论，不受账号集影响。`opts.accountIds` 可注入（测试用）。
+ */
 function isHidden(name, opts = {}) {
   const e = statusOf(name, opts);
-  return !!e && (e.status === 'dead' || e.status === 'required_headers' || e.status === 'denied');
+  if (!e) return false;
+  if (e.status === 'dead' || e.status === 'required_headers') return true;
+  if (e.status !== 'denied') return false;
+  const cur = opts.accountIds || enabledAccountIds();
+  if (!cur || !cur.size) return true; // 读不到账号集按旧行为隐藏
+  const deniedBy = Array.isArray(e.denied_by) ? e.denied_by.map(String) : [];
+  if (!deniedBy.length) {
+    // 无账号归属的旧记录（或单账号探测）——按旧行为隐藏
+    return true;
+  }
+  // 池里每个启用账号都被拒过才隐藏；有未探过的新账号时不隐藏
+  for (const id of cur) if (!deniedBy.includes(id)) return false;
+  return true;
 }
 
 /** 写入一批探针结果（合并旧记录；原子写 + 文件锁） */
@@ -124,12 +153,24 @@ function record(results, opts = {}) {
     const raw = readRaw();
     for (const [name, out] of Object.entries(results || {})) {
       if (!name || !out) continue;
+      const prev = raw.models[name] && typeof raw.models[name] === 'object' ? raw.models[name] : null;
+      const probedBy = String(out.probed_account || opts.probedAccount || '');
+      let deniedBy = Array.isArray(out.denied_by) ? out.denied_by.map(String) : null;
+      if (!deniedBy) {
+        // 同一 shape 的旧 denied_by 累计；换了 shape 或状态不再是 denied 就清空
+        const sameCtx = prev && prev.shape === shape && prev.status === out.status;
+        deniedBy = (sameCtx && Array.isArray(prev.denied_by)) ? prev.denied_by.map(String) : [];
+        if (out.status === 'denied' && probedBy && !deniedBy.includes(probedBy)) deniedBy.push(probedBy);
+        if (out.status !== 'denied') deniedBy = [];
+      }
       raw.models[name] = {
         status: out.status,
         http: out.http != null ? out.http : null,
         message: String(out.message || '').slice(0, 300),
         real_model: String(out.real_model || ''),
         shape,
+        ...(probedBy && out.status === 'denied' ? { probed_account: probedBy } : {}),
+        ...(deniedBy.length ? { denied_by: deniedBy } : {}),
         checked_at: Number(out.checked_at) || now,
       };
     }

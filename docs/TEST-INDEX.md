@@ -44,6 +44,8 @@
 | `node --test test/unit/body-slim.test.js` / `model-info-availability.test.js` | P2-4 请求体无损去重（默认关）：相邻逐字节相同消息/连续 system 折叠、tool/function/带 tool_calls 的 assistant 豁免、稳定序列化区分 Infinity/-0/NaN；P1-3 接线：`dumateRows` 行带 `availability`（未探针 null），`rowsFor({visibleOnly:true})` 排除 dead/denied/required_headers（cc-switch/agent-setup 自动档位不选死模型），管理端全量仍列出 |
 
 | `node --test test/unit/rate-limit-check.test.js` | 只读限流诊断（P2-4）：`web.api.rateLimitCheck` 只发 GET `/api/dumate/user/rate_limit/check?clientType=desktop&enableTimer=true` 并解析 `modelThrottleInfo.throttled`（缺字段=false 不冒充 0）；`GET /:id/rate-limit` 合并本仓池软冷却并带语义说明、不写账号状态；上游失败 502 / 不存在 404 |
+
+| `node --test test/unit/upstream-errors-403-model.test.js` | 403 `model_access_denied`（含中文「无权访问/无权限」）归 `kind:model`（换模型即可用、不罚账号不进熔断）；裸 403 仍走 breaker |
 | `node --test test/unit/dumate-audio.test.js` | 搭子 ASR 协议模块（9 项，P1-4）：`validateWav` 合法/非 WAV/立体声/非 16k/非 PCM16/超 60s/空数据；`bceDate` 固定 UTC；`bceAuthorization` 固定向量独立复算（BCE V1 规范）；`presignedGetQuery`/`buildPresignedGetUrl`（/v1/<key> 非对称路径）；`pickBosSession`/`pickGatewayResult`（result 数组拼接）；`transcribe` 注入 http 端到端三步形状（sessionToken 桌面头 → BOS PUT 签名头 → topspeed Bearer+账号头）与错误面（415/401/502） |
 | `node test/verify-server-asr.js` | `/v1/audio/transcriptions` 双通道分派（6 项，P1-4，起子进程网关）：`dumate-asr` 非法 WAV→415 `wav_too_short`；合法 WAV 无网页账号→503 搭子选号失败；缺省 `whisper-1` 仍走 WorkBuddy（不回搭子选号错误）；未带 key→401；鉴权段 multipart 预读不破坏请求 |
 
