@@ -18,10 +18,11 @@
     <!-- 清理的部分成功：toast 会消失，删了哪些/哪些失败必须能回看 -->
     <a-alert v-if="cleanupNote" :type="cleanupNoteType" show-icon :message="cleanupNote" />
 
-    <a-alert type="info" show-icon>
+    <!-- 没有快照时（首次加载/扫描失败）不要画一条空的信息条 -->
+    <a-alert v-if="snap" type="info" show-icon>
       <template #message>这里是「回收空间」的入口，不是「删配置」的入口</template>
       <template #description>
-        <div v-for="(w, i) in snap?.warnings ?? []" :key="i">{{ w }}</div>
+        <div v-for="(w, i) in snap.warnings ?? []" :key="i">{{ w }}</div>
       </template>
     </a-alert>
 

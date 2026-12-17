@@ -209,6 +209,11 @@ const observeFailedOpen = ref(false)
 // 失败账号逐个如实报出，不让部分失败被「observed/total」总数掩盖
 async function observeNow() {
   observing.value = true
+  // 先清掉上一轮的结论：本次失败（!ok 或抛错）时若保留旧清单，页面会
+  // 把上一轮的部分失败继续标成「最近一轮观测」，像是本次的结果。
+  observeFailed.value = []
+  observeSucceeded.value = 0
+  observeFailedOpen.value = false
   try {
     const { data } = await balanceApi.observe()
     if (!data.ok) { message.error(data.error || '观测失败'); return }

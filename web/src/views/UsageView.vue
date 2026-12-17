@@ -428,7 +428,6 @@
             :data-source="data.by_key"
             :columns="keyColumns"
             row-key="name"
-            :sticky="{ offsetHeader: 58 }"
           >
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'name'">
@@ -1022,20 +1021,22 @@ const numSorter = (key: string) => (a: any, b: any) => (a[key] || 0) - (b[key] |
 const modelColumns = [
   { title: '模型', key: 'name' },
   { title: '请求', key: 'requests', width: '16%', sorter: numSorter('requests') },
-  { title: 'Token', key: 'tokens', width: '16%', sorter: numSorter('tokens') },
+  // 行字段是 total_tokens（后端 bucket 的口径）；写 'tokens' 会让比较恒为
+  // 0-0，列上明明有排序箭头却永远不动
+  { title: 'Token', key: 'tokens', width: '16%', sorter: numSorter('total_tokens') },
   { title: '首字 p50/p90', key: 'ttfb', width: '22%', sorter: numSorter('ttfb_p90') },
   { title: '图片', key: 'images', width: '14%', sorter: numSorter('image_requests') },
 ]
 const keyColumns = [
   { title: '密钥', key: 'name' },
   { title: '请求', key: 'requests', width: '26%', sorter: numSorter('requests') },
-  { title: 'Token', key: 'tokens', width: '26%', sorter: numSorter('tokens') },
+  { title: 'Token', key: 'tokens', width: '26%', sorter: numSorter('total_tokens') },
 ]
 // 按账号（请求日志口径）：哪个号跑了多少、首字快不快、图片压在哪个号上
 const reqAccountColumns = [
   { title: '账号', key: 'name' },
   { title: '请求', key: 'requests', width: '16%', sorter: numSorter('requests') },
-  { title: 'Token', key: 'tokens', width: '16%', sorter: numSorter('tokens') },
+  { title: 'Token', key: 'tokens', width: '16%', sorter: numSorter('total_tokens') },
   { title: '首字 p50/p90', key: 'ttfb', width: '22%', sorter: numSorter('ttfb_p90') },
   { title: '图片', key: 'images', width: '14%', sorter: numSorter('image_requests') },
 ]

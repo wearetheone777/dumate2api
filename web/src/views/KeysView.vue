@@ -581,6 +581,9 @@ function openEdit(k: ApiKey) {
   form.models = [...k.model_allowlist]
   form.accounts = [...(k.account_allowlist || [])]
   form.channel = (k.channel || '') as '' | 'dumate' | 'qwenwork' | 'traework' | 'qoder' | 'workbuddy'
+  // 区域绑定必须回填：form 是新建/编辑共用的同一份 reactive，漏了它会让
+  // 「编辑」显示默认「不限区域」，保存时把 key 的区域限制静默清空。
+  form.region = (k.region || '') as '' | 'cn' | 'intl'
   form.expiresAt = k.expires_at ? dayjs(k.expires_at) : null
   form.note = k.note || ''
   form.quotaRequests = k.daily_limit?.requests || 0
@@ -592,16 +595,17 @@ function openEdit(k: ApiKey) {
 
 async function save() {
   if (saving.value) return
+  // saving 必须在 validate 之前置位：validate 是异步往返，期间确定按钮
+  // 仍可点、save 可重入——新建路径会发出两次 POST /keys，签发两把 key。
+  saving.value = true
   ipError.value = ''
   // 表单就地校验：名称为空不该先发请求再回一句通用错误
   try {
     await keyFormRef.value?.validate()
   } catch {
+    saving.value = false
     return
   }
-  // saving 从校验往返前就置位：IP 白名单校验也是一次请求，
-  // 期间确认按钮仍可点会重复发校验 + 重复保存
-  saving.value = true
   try {
     const items = ipList.value
     if (items.length) {

@@ -273,6 +273,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch, onUnmounted } from 'vue'
+import { isEmptyPoolError } from '@/utils/accountErr'
 import { App } from '@/components/antd'
 import PageHeader from '@/components/PageHeader.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
@@ -363,7 +364,8 @@ async function load() {
     // 空列表是正常态，不是错误——只有后端明确给了 error 才算读取失败。
     // 原实现把 count=0 写成 err='没有千问账号'，顶部横幅与空态都把它说成
     // 「读取千问办公账号失败」，第一次进来的人会以为系统坏了。
-    err.value = data.error || ''
+    // 「尚未添加账号」不是读取失败（见 utils/accountErr）
+    err.value = isEmptyPoolError(data.error) ? '' : (data.error || '')
   } catch (e: any) {
     if (seq !== loadSeq) return
     rows.value = []
@@ -464,6 +466,12 @@ async function genLoginUrl() {
   loginError.value = ''
   try {
     const { data } = await qwenworkApi.loginStart()
+    // 后端把 startFlow 的异常收成 200 + {ok:false,error}：不判就会带着
+    // undefined 的 url/nonce 进入等待，每轮 poll 都 400，空转满 5 分钟才超时
+    if (data && data.ok === false) {
+      loginError.value = data.error || '生成登录链接失败'
+      return
+    }
     loginUrl.value = data.url
     loginNonce.value = data.nonce
     loginStep.value = 1

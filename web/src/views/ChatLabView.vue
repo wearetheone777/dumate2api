@@ -328,8 +328,12 @@ async function loadWbModels() {
   try {
     const { data } = await client.get(`/chatlab/workbuddy-models?region=${regionStore.current}`)
     if (labChannel.value !== chAtStart || regionStore.current !== rgAtStart) return
-    if (labChannel.value === 'workbuddy') modelsError.value = ''
     wbModels.value = data.models || []
+    // 后端「没有该区域账号 / 上游目录拉取失败」是 200 + {error}，不是 HTTP 错误。
+    // 只清横幅会把一次真实失败留成空下拉——用户读成「该通道没模型」。
+    if (labChannel.value === 'workbuddy') {
+      modelsError.value = data.error ? withActionHint(data.error) : ''
+    }
   } catch (e: any) {
     // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
     // 写错前判通道：旧通道的慢失败不能把新通道的横幅挂错
@@ -370,8 +374,11 @@ async function loadQdModels() {
   try {
     const { data } = await qoderApi.chatlabModels(regionParam() as 'cn' | 'global' | undefined)
     if (labChannel.value !== chAtStart || regionStore.current !== rgAtStart) return
-    if (labChannel.value === 'qoder') modelsError.value = ''
     qdModels.value = data.models || []
+    // 200 + {error}（无该区域账号 / 上游目录失败）必须显式露出，别清成空下拉
+    if (labChannel.value === 'qoder') {
+      modelsError.value = (data as any).error ? withActionHint((data as any).error) : ''
+    }
   } catch (e: any) {
     // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
     // 写错前判通道：旧通道的慢失败不能把新通道的横幅挂错
@@ -410,8 +417,11 @@ async function loadTwModels() {
       }
     }
     if (labChannel.value !== chAtStart || regionStore.current !== rgAtStart) return
-    if (labChannel.value === 'traework') modelsError.value = ''
     twModels.value = list
+    // 200 + {error}（无该区域账号 / 上游表拉取失败）不能当成功清掉横幅
+    if (labChannel.value === 'traework') {
+      modelsError.value = data.error ? withActionHint(data.error) : ''
+    }
   } catch (e: any) {
     // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
     // 写错前判通道：旧通道的慢失败不能把新通道的横幅挂错
@@ -434,8 +444,11 @@ async function loadQwModels() {
     // 时 ACP 仍可用——同一 accessToken 两条链路可以一封一通。这里把它加进
     // 列表，测试台才能直接试 ACP；上游按账号/套餐定档，id 只是调用方标签。
     const acpEntry = { id: 'acp/auto', name: 'ACP 会话（agent 链路）', prefixed: 'qwen-acp/auto' }
-    if (labChannel.value === 'qwenwork') modelsError.value = ''
     qwModels.value = list.some((m) => m.prefixed === 'qwen-acp/auto') ? list : [...list, acpEntry]
+    // 200 + {error}（未添加账号 / 聊天桥不可用）也要露出原因
+    if (labChannel.value === 'qwenwork') {
+      modelsError.value = (data as any).error ? withActionHint((data as any).error) : ''
+    }
   } catch (e: any) {
     // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
     // 写错前判通道：旧通道的慢失败不能把新通道的横幅挂错
@@ -451,15 +464,18 @@ async function applyChannel(id: string, force = false) {
   model.value = ''
   if (id === 'qwenwork') {
     if (!qwModels.value.length || force) await loadQwModels()
+    if (labChannel.value !== id) return // 快速切通道：旧加载器晚到，别再覆盖当前模型
     model.value = qwModels.value[0]?.prefixed || ''
   } else if (id === 'traework') {
     if (!twModels.value.length || force) await loadTwModels()
+    if (labChannel.value !== id) return
     // 默认 TRAE 宝自动档：deepseek-flash 档位最便宜，试调不该默认烧贵的
     // （豁免 2026-11-04 已失效，但仍是最省的默认）；活动异常时退第一个
     model.value = twModels.value.find((m) => m.prefixed === 'traebao/auto')?.prefixed
       || twModels.value[0]?.prefixed || ''
   } else if (id === 'qoder') {
     if (!qdModels.value.length || force) await loadQdModels()
+    if (labChannel.value !== id) return
     // 默认挑**倍率最低**的：档位差 14 倍，试调不该默认烧最贵的那个。
     // rate>0 才参与（price_factor=0 是错峰免费档，窗口外按原价计费，
     // 拿它当「默认便宜」会误导）；倍率全缺失退列表第一个
@@ -469,6 +485,7 @@ async function applyChannel(id: string, force = false) {
     model.value = cheapest?.prefixed || qdModels.value[0]?.prefixed || ''
   } else if (id === 'workbuddy') {
     if (!wbModels.value.length || force) await loadWbModels()
+    if (labChannel.value !== id) return
     // 默认挑**免费档**（credits x0.00 的模型），没有免费再挑倍率最低的
     const free = wbModels.value.find((m) => (m.rate ?? 1) === 0)
     const cheapest = wbModels.value
@@ -477,6 +494,7 @@ async function applyChannel(id: string, force = false) {
     model.value = free?.prefixed || cheapest?.prefixed || wbModels.value[0]?.prefixed || ''
   } else {
     if (!models.value) await loadModels()
+    if (labChannel.value !== id) return
     model.value = models.value?.exposed?.[0]?.id || ''
   }
 }
@@ -608,6 +626,11 @@ async function scrollToBottom() {
   if (scrollEl.value) scrollEl.value.scrollTop = scrollEl.value.scrollHeight
 }
 
+// 每次发送领号：切通道会 abort 并清空 streamCtl，若 finally 仍用
+// 「streamCtl === ctl」判断，那个比较必然为 false，sending 就永远卡在 true
+// （输入框与发送按钮再也点不了，只能清空对话或刷新）。用发送序号判身份。
+let sendSeq = 0
+
 async function send() {
   const text = input.value.trim()
   if (!text || sending.value) return
@@ -623,6 +646,7 @@ async function send() {
     await scrollToBottom()
     return
   }
+  const my = ++sendSeq
   input.value = ''
   messages.value.push({ role: 'user', content: text })
   messages.value.push({
@@ -642,7 +666,10 @@ async function send() {
       const { data } = await client.post('/chatlab/chat', {
         model: model.value, messages: history, stream: false,
         region: regionParam(), linkOverride: linkOverride.value,
-      })
+      // 非流式一次生成可能几分钟（后端对搭子给 300s，直连通道更久）。
+      // 用 axios 默认 30s 会在真出结果前判超时：界面报错、真实回答被丢掉，
+      // 而上游已经生成并扣了积分。
+      }, { timeout: 600000 })
       target.content = data.content || '(空回答)'
       target.reasoning = data.reasoning || ''
       target.account = data.account
@@ -717,8 +744,9 @@ async function send() {
       target.streaming = false
     }
   } finally {
-    // 旧流被切通道中断后，finally 不能关掉新流刚置起的 sending
-    if (streamCtl === ctl) {
+    // 只由**最近一次** send 收尾；被切通道 abort 的那次仍要把 sending 复位，
+    // 否则 composer 永久禁用。新 send 已领到更大序号时不能替它清状态。
+    if (my === sendSeq) {
       sending.value = false
       streamCtl = null
     }

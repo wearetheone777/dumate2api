@@ -308,7 +308,6 @@
           row-key="id"
           class="mt-3"
           :scroll="{ x: 760 }"
-          :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'enabled'">
@@ -980,6 +979,7 @@
         </a-space>
       </div>
 
+      <a-alert v-if="dmMapErr" type="error" show-icon class="mb-3" :message="dmMapErr" />
       <a-alert
         type="info"
         show-icon
@@ -1223,6 +1223,9 @@ interface Row {
 }
 
 const map = ref<ModelMapData | null>(null)
+// 搭子映射表读取失败原因（空 = 正常）。不能只靠全局 toast——那会让
+// 「刷新后别名表没变」看起来像成功。
+const dmMapErr = ref('')
 // 路由组（P1-7）：只读观测面
 const rgGroups = ref<Array<any>>([])
 const rgDropped = ref<Array<{ name: string; why: string }>>([])
@@ -1294,6 +1297,7 @@ const wbColumns = [
 let modelsSeq = 0
 async function loadWb(force = false) {
   const seq = ++modelsSeq
+  loading.value = true
   const r = regionParam() as 'cn' | 'intl' | undefined
   try {
     const [m, c, s] = await Promise.all([
@@ -1315,7 +1319,10 @@ async function loadWb(force = false) {
   } catch (e: any) {
     wbModels.value = []
     wbError.value = e?.message || '读取 WorkBuddy 模型失败'
+    wbCreditsError.value = e?.response?.data?.error || e?.message || '读取 WorkBuddy 额度失败'
     wbCreditsLoaded.value = false
+  } finally {
+    if (seq === modelsSeq) loading.value = false
   }
 }
 
@@ -1377,11 +1384,16 @@ function fmtK(n: number | null | undefined) {
   return v >= 1024 ? `${Math.round(v / 1024)}K` : String(v)
 }
 
+// 探测结论也是「按区域的一份」，与 loadQd 同款竞态：两次快速切区时，
+// 旧区域的慢响应晚到会覆盖新区结论。独立领号（与模型表的 modelsSeq 无关）。
+let probeSeq = 0
 async function loadProbes() {
+  const seq = ++probeSeq
   try {
     // 探测结论按区域隔离（cn 的结论不套到 global）；区域参数用 intl 口径
     const reg = qdRegion.value === 'global' ? 'intl' : 'cn'
     const r = await qoderApi.outputProbes(reg as 'cn' | 'intl')
+    if (seq !== probeSeq) return // 旧区域的慢响应，作废
     qdProbeRows.value = (r.data.rows || []) as any
   } catch (e) { /* 探测结果读不到不挡页面 */ }
 }
@@ -1481,12 +1493,17 @@ const qdTotals = computed(() => {
 
 async function loadQd(force = false) {
   const seq = ++modelsSeq
+  loading.value = true
   try {
     // 三份并行：/qoder/models（倍率 + 上下文，顶部计数用）、
     // /models/info?channel=qoder（统一形状，表格与倍率排序用）、额度。
-    // 三份都带区域——顶栏切区域时整页重拉当前区域的数据
+    // 三份都带区域——顶栏切区域时整页重拉当前区域的数据。
+    // **模型表必须自己 catch**：它在 Promise.all 里没有兜底时，任一失败会
+    // 连坐丢掉已成功的额度/信息，且 catch 分支不置 qdCreditsError，额度卡
+    // 就永远停在转圈（模板是 !loaded && !error 才画 spin）。
     const [m, info, c] = await Promise.all([
-      qoderApi.models({ refresh: force, region: qdRegion.value }),
+      qoderApi.models({ refresh: force, region: qdRegion.value })
+        .catch((e: any) => ({ data: { models: [], error: e?.response?.data?.error || e?.message || '取模型列表失败' } })),
       modelInfoApi.list({ channel: 'qoder', refresh: force, region: qdRegion.value })
         .catch(() => ({ data: { rows: [] as ModelInfoRow[], error: '' } })),
       qoderApi.credits(regionStore.current).catch((e: any) => ({ data: { rows: [] as QoderCreditRow[], error: e?.response?.data?.error || e?.message || '查询失败' } })),
@@ -1507,7 +1524,11 @@ async function loadQd(force = false) {
     qdModels.value = []
     qdInfoRows.value = []
     qdCreditsLoaded.value = false
-    qdError.value = e?.response?.data?.error || e?.message || '读取 Qoder 模型失败'
+    // 兜底失败也要留下原因，否则额度卡会一直转圈而不是显示「读取失败」
+    qdCreditsError.value = e?.response?.data?.error || e?.message || '读取 Qoder 模型失败'
+    qdError.value = qdCreditsError.value
+  } finally {
+    if (seq === modelsSeq) loading.value = false
   }
 }
 
@@ -1959,10 +1980,13 @@ const twMaxModels = computed(() => twModels.value.filter((m: any) => m.maxMode))
 
 async function loadTwModels(force = false) {
   const seq = ++modelsSeq
+  loading.value = true
+  try {
   const [m, credits, usage, info, links] = await Promise.all([
     traeworkApi.models({ refresh: force, region: twRegion.value })
       .catch((e: any) => ({ data: { models: [], total: 0, error: e?.message || '取模型列表失败', fetchedAt: 0, rateNote: '' } })),
-    traeworkApi.credits().catch((e: any) => ({ data: { count: 0, rows: [], error: e?.response?.data?.error || e?.message || '查询失败' } })),
+    // 额度也要带区域：不带时后端返回全量账号，cn/intl 的剩余额度会加在一起
+    traeworkApi.credits(twRegion.value).catch((e: any) => ({ data: { count: 0, rows: [], error: e?.response?.data?.error || e?.message || '查询失败' } })),
     client.get('/reqlogs?days=7&status=all&channel=traework&limit=200&offset=0')
       .catch(() => ({ data: { rows: [] } })),
     modelInfoApi.list({ channel: 'traework', refresh: force, all: twShowAll.value, region: twRegion.value })
@@ -1990,6 +2014,9 @@ async function loadTwModels(force = false) {
   twLinks.value = links.data || null
   // 元信息（账号数 / token 到期）来自通道状态，进页面时顶栏可能还没拉过
   await channelStore.load()
+  } finally {
+    if (seq === modelsSeq) loading.value = false
+  }
 }
 
 /** 搭子模型目录来源的人话（后端 source = server / desktop / snapshot / default / none） */
@@ -2001,27 +2028,18 @@ const catalogSourceText = (s?: string): string =>
           : s === 'none' ? '无来源' : (s || '—')
 
 async function load(force = false) {
+  // 直连通道的加载器各自领号（loadTwModels / loadQd / loadWb 内部 ++modelsSeq）。
+  // 若这里先领号再委托，嵌套调用会让本次 seq 立刻过期，finally 里的
+  // loading 永远不复位——刷新按钮一直转圈且点不动（切到 TRAE/Qoder/
+  // WorkBuddy 必现）。所以直连分支交给各自的加载器管 loading。
+  if (isTw.value) { await loadTwModels(false); return }
+  if (isQd.value) { await loadQd(false); await channelStore.load(); return }
+  if (isWb.value) { await loadWb(false); return }
   // 与 loadTw/loadQd/loadWb 共用序号：快速切通道时，旧通道的搭子/千问
   // 响应不能再写进新通道的表里（原来这两个分支漏了判废）
   const seq = ++modelsSeq
   loading.value = true
   try {
-    // TRAE 通道：模型表、额度、近 7 天使用——与千问同构但接口不同
-    if (isTw.value) {
-      await loadTwModels(false)
-      return
-    }
-    // Qoder：模型表（带倍率）+ 额度，同样只取自己的
-    if (isQd.value) {
-      await loadQd(false)
-      await channelStore.load()
-      return
-    }
-    // WorkBuddy：模型表（双区域目录）+ 额度
-    if (isWb.value) {
-      await loadWb(false)
-      return
-    }
     // 千问通道只取它自己的模型表，不拉搭子的映射——两者数据结构与
     // 可编辑性都不同，混在一起加载只会白打一次接口
     if (isQw.value) {
@@ -2050,7 +2068,10 @@ async function load(force = false) {
     // 后三样是为了与 TRAE 的模型页对齐——那条通道的模型页把「这个模型花什么」
     // 和「还剩多少」放在一起，搭子这边缺的正是这个视角。
     const [mapRes, info, sys, pts, usg] = await Promise.all([
-      client.get('/models/map'),
+      // 映射表是这张卡的主体，失败必须自己兜住：不带 catch 时它会把
+      // Promise.all 里已经成功的模型信息/积分/用量一起丢掉，页面只剩
+      // 全局 toast，别名表停在旧数据上。
+      client.get('/models/map').catch((e: any) => ({ data: null, error: e })),
       modelInfoApi.list({ channel: 'dumate', refresh: force }).catch(() => ({ data: { rows: [] } })),
       client.get('/system/status').catch(() => ({ data: null })),
       client.get('/points/points').catch(() => ({ data: null })),
@@ -2058,6 +2079,13 @@ async function load(force = false) {
     ])
     if (seq !== modelsSeq) return
     const data = mapRes.data
+    if (!data) {
+      // 映射表读不到：如实留痕，其余（模型信息 / 积分 / 用量）照常落库
+      const e = (mapRes as any).error
+      dmMapErr.value = e?.response?.data?.error || e?.message || '读取模型映射失败——点「刷新」重试'
+      return
+    }
+    dmMapErr.value = ''
     dumateInfoRows.value = info.data.rows || []
     // 刷新时云端目录同步失败的显式提示：否则目录不变、菜单也无错，
     // 用户会以为刷新成功了（后端 error 字段已带同步失败原因）。

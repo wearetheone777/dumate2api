@@ -310,17 +310,27 @@ const sizeOptions = [
 // 原来只有 videoElapsed='…' 且不随时间变，失败后也停在「…」，像假死。
 const imageWaited = ref('')
 const videoWaited = ref('')
-let waitTimer: ReturnType<typeof setInterval> | null = null
+// 两张卡各自独立计时：生图与视频可以同时在跑，共用一个定时器句柄时
+// 后启动的会把前一个的秒表停掉，先结束的那个又会停掉另一个的——两张卡
+// 都定格在一个不动的「已等待 Ns」上，正是秒表想消除的「像假死」。
+const waitTimers = new Map<object, ReturnType<typeof setInterval>>()
 function startWatch(target: { value: string }) {
-  stopWatch()
+  stopWatch(target)
   const t0 = Date.now()
   target.value = '已等待 0s'
-  waitTimer = setInterval(() => {
+  waitTimers.set(target, setInterval(() => {
     target.value = `已等待 ${Math.round((Date.now() - t0) / 1000)}s`
-  }, 1000)
+  }, 1000))
 }
-function stopWatch() {
-  if (waitTimer) { clearInterval(waitTimer); waitTimer = null }
+/** 传 target 只停这一张卡的秒表；不传 = 停全部（卸载） */
+function stopWatch(target?: { value: string }) {
+  if (target) {
+    const t = waitTimers.get(target)
+    if (t) { clearInterval(t); waitTimers.delete(target) }
+    return
+  }
+  for (const t of waitTimers.values()) clearInterval(t)
+  waitTimers.clear()
 }
 
 // 计时器：开始时记 t0，结束调 stop() 拿耗时——显示统一走 fmtMs
@@ -335,6 +345,8 @@ async function loadMeta() {
   try {
     const m = await mediaApi.meta()
     meta.value = m
+    // 成功必须清掉上一次的失败横幅：否则重试成功后仍挂着「读取失败，下拉是空的」
+    metaError.value = ''
     if (!imageForm.model && m.defaultImageModel) imageForm.model = m.defaultImageModel
     if (!videoForm.model && m.defaultVideoModel) videoForm.model = m.defaultVideoModel
     if (!ttsForm.voice && m.voices?.length) {
@@ -377,7 +389,7 @@ async function runImage() {
     // 失败时上次任务的 taskId 不能留在界面冒充本次结果
     imageTaskId.value = ''
   } finally {
-    stopWatch()
+    stopWatch(imageWaited)
     imageWaited.value = ''
     imageBusy.value = false
     taskCtls.delete(ctl)
@@ -436,7 +448,7 @@ async function runVideo() {
     videoTaskId.value = '' // 失败后不留下次任务的 taskId 冒充本次结果
     videoElapsed.value = ''
   } finally {
-    stopWatch()
+    stopWatch(videoWaited)
     videoWaited.value = ''
     videoBusy.value = false
     taskCtls.delete(ctl)

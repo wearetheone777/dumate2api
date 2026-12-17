@@ -311,6 +311,9 @@ function loginDetail() {
     account: null,
     token: { accessExpiresAt: null, refreshExpiresAt: null, accessExpired: false, refreshExpired: false },
     ready: false,
+    // 账号列表供「换指纹（首个账号）」使用。原先只回 account（主账号），
+    // 前端读 qw.accounts 恒 undefined，按钮永久禁用。
+    accounts: [],
     wasm: null,
   };
   try {
@@ -366,7 +369,16 @@ function loginDetail() {
     refreshExpiringSoon: rExp !== null && rExp > Date.now() && rExp - Date.now() < 24 * 3600 * 1000,
   };
   out.machineId = a.machineId || '';
+  try {
+    out.accounts = authStore.list().map((x) => ({
+      id: x.id,
+      name: x.nickname || x.username || String(x.id),
+    }));
+  } catch (e) { /* 列表读不到不影响主账号信息 */ }
   out.ok = true;
+  // ready 原先是硬编码 false：即使账号读到了，登录态卡也永远显示「通道未就绪」。
+  // 这里只表示「凭证已加载」，token 是否过期由上面的 token 字段单列。
+  out.ready = true;
   return out;
 }
 

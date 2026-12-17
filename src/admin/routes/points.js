@@ -301,12 +301,17 @@ const routes = [
     path: '/balance-timeline',
     handler: ({ res, req }) => {
       const q = (k) => decodeURIComponent((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
+      // limit<=0 在 balance-hist 里的语义是「不限」，但 `parseInt('0') || 200`
+      // 会把它改成 200：余额趋势页请求整窗（limit=0）时只拿到最新 200 行，
+      // 图与窗口消耗都少算。只有参数**缺省**才用 200，显式 0 原样透传。
+      const limitRaw = q('limit');
+      const limit = limitRaw === '' ? 200 : (Number.isFinite(parseInt(limitRaw, 10)) ? parseInt(limitRaw, 10) : 200);
       const r = balanceHist.timeline({
         account: q('account') || null,
         source: q('source') || null,
         from: Number(q('from')) || 0,
         to: Number(q('to')) || 0,
-        limit: parseInt(q('limit'), 10) || 200,
+        limit,
       });
       require('../auth').audit('admin', 'balance_timeline_read', q('account') || 'all', `${r.rows.length} 行`);
       return sendJSON(res, 200, { ok: true, ...r });

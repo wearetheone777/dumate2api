@@ -195,6 +195,8 @@ export interface QwLogin {
   }
   ready: boolean
   wasm: string | null
+  /** 账号池列表（换指纹按钮取首个账号的 id 用） */
+  accounts?: Array<{ id: string | number; name: string }>
 }
 
 /** 积分逐笔记录（来自归因历史） */
@@ -284,6 +286,8 @@ export interface QwLoginSession {
   nonce: string
   machineId: string
   hint: string
+  /** startFlow 失败时后端回 200 + {ok:false,error}（url/nonce 为空） */
+  error?: string
 }
 
 /** 轮询取票的返回 */

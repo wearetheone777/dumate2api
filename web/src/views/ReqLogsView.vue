@@ -82,7 +82,7 @@
         :data-source="data?.rows ?? []"
         :locale="{ emptyText: reqlogsEmpty }"
         :columns="columns"
-        row-key="ts"
+        row-key="rowKey"
         :scroll="{ x: 1180 }"
         :sticky="{ offsetHeader: 58 }"
         :pagination="pagination"
@@ -979,7 +979,12 @@ async function load() {
     if (filterSession.value) params.set('session', filterSession.value)
     const { data: d } = await client.get('/reqlogs?' + params.toString())
     if (seq !== reqlogSeq) return // 旧条件的慢响应，作废
-    data.value = d
+    // ts 只到毫秒，并发请求（尤其同一批工具调用）会撞行键。加序号拼一个
+    // 列表内唯一的 key——详情抽屉仍按 ts 取记录，只影响表格渲染身份。
+    data.value = {
+      ...d,
+      rows: (d.rows || []).map((r: ReqLogRow, i: number) => ({ ...r, rowKey: `${r.ts}-${i}` })),
+    }
     clearQuietError('reqlogs')
     loadError.value = ''
   } catch (e: any) {
@@ -1044,9 +1049,19 @@ async function loadSessions() {
 }
 
 function onTabChange(key: string | number) {
-  // 切到某个页签时才请求：三个接口打的是不同数据源，没必要一起加载
-  if (key === 'points' && !points.value) loadPoints()
-  if (key === 'sessions') loadSessions()
+  // 切页签时必须**重拉目标页签**，不只是「没数据才拉」：天数/通道/区域是
+  // 三个页签共享的筛选，在别的页签改过之后切回来，旧数据会和页头筛选
+  // 对不上（例如显示 7 天的行、页头写着 30 天）。三个接口各打各的数据源，
+  // 一次只拉当前页签，不会多打。
+  if (key === 'points') {
+    pointsPage.value = 1
+    loadPoints()
+  } else if (key === 'sessions') {
+    loadSessions()
+  } else {
+    page.value = 1
+    load()
+  }
 }
 
 function onPointsTableChange(p: { current: number }) {
@@ -1101,7 +1116,16 @@ watch(() => channelStore.current, () => {
 // 区域变更同样会改总条数，一并回第一页
 watch(() => regionStore.current, () => {
   page.value = 1
-  load()
+  // 只重拉当前页签：停在会话分组/积分明细时，原来这里仍去打网关日志，
+  // 目标页签反而是旧区域的数据
+  if (tab.value === 'points') {
+    pointsPage.value = 1
+    loadPoints()
+  } else if (tab.value === 'sessions') {
+    loadSessions()
+  } else {
+    load()
+  }
 })
 
 

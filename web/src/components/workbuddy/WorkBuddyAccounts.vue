@@ -64,7 +64,7 @@
     </a-alert>
 
     <a-alert
-      v-if="status && !status.ready"
+      v-if="status && !status.ready && !isEmptyPoolError(status.error)"
       type="warning"
       show-icon
       :message="status.error || '通道不可用'"
@@ -105,14 +105,15 @@
         <span v-if="creditsAt" class="text-xs" :class="creditsStale ? 'text-orange-700' : 'text-slate-400'">
           额度更新于 {{ relTime(creditsAt, nowTick) }}<template v-if="creditsStale">（已过期，点刷新重取）</template>
         </span>
-        <span v-else class="text-xs text-slate-400">额度尚未读取</span>
+        <span v-else-if="!creditsErr" class="text-xs text-slate-400">额度尚未读取</span>
+        <span v-if="creditsErr" class="text-xs text-red-600">额度读取失败：{{ creditsErr }}</span>
       </div>
 
       <!-- 三态：加载中（skeleton）/ 通道不可用（status.error 见上方横幅）/
            筛选太窄（分组）/ 真没账号。分组筛选下无结果与「没账号」是
            两件事——前者放宽分组就有，后者得去登录 -->
       <a-empty v-if="!filteredRows.length && !loading"
-        :description="status && !status.ready
+        :description="status && !status.ready && !isEmptyPoolError(status.error)
           ? `通道不可用，账号列表读不到：${status.error || '未知原因'}`
           : groupFilter
             ? `分组「${groupFilter}」下没有账号——换个分组或清掉分组筛选再看`
@@ -765,6 +766,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { isEmptyPoolError } from '@/utils/accountErr'
 import { App } from '@/components/antd'
 import { EditOutlined, GlobalOutlined, TagsOutlined } from '@ant-design/icons-vue'
 import LabSelect from '@/components/LabSelect.vue'
@@ -882,7 +884,8 @@ const sweepDetail = ref<string[]>([])
 const subText = computed(() => {
   const r = isIntl.value ? '国际版' : '国内版'
   if (!status.value) return `WorkBuddy ${r}账号（多账号，可增删）`
-  if (!status.value.ready) return `WorkBuddy ${r}账号 · 通道不可用`
+  // 空池（还没加账号）是正常态，不该在页头断言「通道不可用」
+  if (!status.value.ready && !isEmptyPoolError(status.value.error)) return `WorkBuddy ${r}账号 · 通道不可用`
   return `WorkBuddy ${r}账号 · 可用 ${status.value.accounts} 个`
 })
 
@@ -1304,6 +1307,8 @@ const lastCreditsSnap = ref<unknown>(undefined)
 // 额度数据的取得时刻（**只在真的取了额度时**推进）。轮询不取额度，
 // 所以它不动——界面据此如实标「额度更新于 N 分钟前」。
 const creditsAt = ref<number | null>(null)
+// 额度查询失败原因：失败不能只表现成「额度未查询」，那看起来像没点刷新
+const creditsErr = ref('')
 // 超过这个时长就把「额度更新于…」标橙：分钟级的数据放到 5 分钟已经该重取
 const CREDITS_STALE_MS = 5 * 60 * 1000
 // 每 15 秒的轮询会推进 status，但 creditsAt 不会变；用同一个 tick 驱动的
@@ -1338,7 +1343,8 @@ async function load(opts: { silent?: boolean; credits?: boolean } = {}) {
     // 一起等，上游一慢整页挂骨架条 + 「共 0 个」+「额度尚未读取」，看起来像
     // 没有账号（实测截图就是这副样子）。额度什么时候到什么时候填。
     const creditsReq = withCredits
-      ? workbuddyApi.credits(r).catch(() => ({ data: { count: 0, rows: [] } }))
+      // __err 只是给下面的「新鲜度」判断用：失败的空结果不能冒充「刚查过」
+      ? workbuddyApi.credits(r).catch((e: any) => ({ data: { count: 0, rows: [] }, __err: e }))
       : null
     const s = await workbuddyApi.status(r).catch((e: any) => ({
       data: { ready: false, error: e?.message || '读取失败', accounts: 0, mode: 'multi' as const, modeNote: '', rows: [] },
@@ -1353,14 +1359,22 @@ async function load(opts: { silent?: boolean; credits?: boolean } = {}) {
     loading.value = false
     const c = await creditsReq
     if (seq !== loadSeq) return
-    if (c && !sameSig(c.data, lastCreditsSnap.value)) {
-      lastCreditsSnap.value = c.data
-      credits.value = c.data
-      // 只有真的取了额度才推进时刻。签名相同也算「刚确认过」——上游给的
-      // 就是同一个值，说它「更新于刚刚」是诚实的。
-      creditsAt.value = Date.now()
+    if (c && (c as any).__err) {
+      // 查询失败：不推进 creditsAt（否则页头会说「额度更新于 刚刚」），
+      // 把原因显式留在页面上
+      const e = (c as any).__err
+      creditsErr.value = e?.response?.data?.error || e?.message || '额度查询失败'
     } else if (c) {
-      creditsAt.value = Date.now()
+      creditsErr.value = ''
+      if (!sameSig(c.data, lastCreditsSnap.value)) {
+        lastCreditsSnap.value = c.data
+        credits.value = c.data
+        // 只有真的取了额度才推进时刻。签名相同也算「刚确认过」——上游给的
+        // 就是同一个值，说它「更新于刚刚」是诚实的。
+        creditsAt.value = Date.now()
+      } else {
+        creditsAt.value = Date.now()
+      }
     }
   } finally {
     if (seq === loadSeq) {
@@ -1606,6 +1620,9 @@ async function startOauthLogin() {
   const region = regionStore.current
   try {
     const { data } = await workbuddyApi.loginUrl(region)
+    // 请求回来前页面可能已卸载：此时不能再开定时器（onBeforeUnmount 已经跑过，
+    // 新 interval 没人清，会一直轮询并在卸载后弹 toast）
+    if (!alive) return
     if (!data.ok || !data.authUrl || !data.state) {
       message.error(data.error || '生成授权链接失败')
       return
@@ -1625,9 +1642,11 @@ async function startOauthLogin() {
     message.info('已打开浏览器授权页；完成登录后会自动导入账号')
     const deadline = Date.now() + 10 * 60 * 1000
     oauthTimer = setInterval(async () => {
+      if (!alive) { stopOauth(); return }
       if (Date.now() > deadline) { stopOauth('登录窗口已超时，请重新发起'); return }
       try {
         const { data: r } = await workbuddyApi.loginPoll(oauthRegion, oauthState)
+        if (!alive) { stopOauth(); return } // 卸载后的慢响应：不 toast、不写列表
         if (r.status === 'ok') {
           stopOauth()
           message.success(`已导入账号：${r.account?.nickname || r.account?.uid || ''}`)
@@ -1638,7 +1657,7 @@ async function startOauthLogin() {
       } catch (e) { /* 网络抖动忽略，下一轮继续 */ }
     }, 2000)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '生成授权链接失败')
+    if (alive) message.error(e?.response?.data?.error || '生成授权链接失败')
   } finally {
     oauthLoading.value = false
   }

@@ -243,6 +243,8 @@ export interface QoderLoginSession {
   nonce: string
   region: 'cn' | 'global'
   hint: string
+  /** startFlow 失败时后端回 200 + {ok:false,error}（url/nonce 为空） */
+  error?: string
 }
 
 export interface QoderLoginPoll {

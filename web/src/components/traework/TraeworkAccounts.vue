@@ -52,7 +52,7 @@
     </a-alert>
 
     <a-alert
-      v-if="status && !status.ready"
+      v-if="status && !status.ready && !isEmptyPoolError(status.error)"
       type="warning"
       show-icon
       :message="status.error || '通道不可用'"
@@ -91,7 +91,7 @@
       <!-- 三态：加载中（skeleton）/ 通道不可用（status.error 见上方横幅）/
            真没账号。通道挂了时说「还没有 TRAE 账号」会把故障说成配置问题 -->
       <a-empty v-if="!rows.length && !loading"
-        :description="status && !status.ready
+        :description="status && !status.ready && !isEmptyPoolError(status.error)
           ? `通道不可用，账号列表读不到：${status.error || '未知原因'}`
           : `还没有${isIntlRegion() ? '国际' : '国内'}版 TRAE 账号`">
         <a-button type="primary" @click="openLogin">添加第一个账号</a-button>
@@ -366,6 +366,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { isEmptyPoolError } from '@/utils/accountErr'
 import { App } from '@/components/antd'
 import PageHeader from '@/components/PageHeader.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
@@ -530,7 +531,8 @@ const batchNoteType = ref<'success' | 'warning' | 'error'>('success')
 const subText = computed(() => {
   const r = isIntlRegion() ? '国际版' : '国内版'
   if (!status.value) return `TRAE Work ${r}账号（多账号，可增删）`
-  if (!status.value.ready) return `TRAE Work ${r}账号 · 通道不可用`
+  // 空池（还没加账号）是正常态，不该在页头断言「通道不可用」
+  if (!status.value.ready && !isEmptyPoolError(status.value.error)) return `TRAE Work ${r}账号 · 通道不可用`
   return `TRAE Work ${r}账号 · 可用 ${status.value.accounts} 个`
 })
 
@@ -795,6 +797,9 @@ function scheduleLoginPoll(delayMs = 1500) {
       loginPollFails = 0
       scheduleLoginPoll()
     } catch (e: any) {
+      // 卸载后不要再排下一轮：否则 onBeforeUnmount 跑过之后仍会新建定时器，
+      // 每轮失败又自我续命，整条轮询链在页面之外一直活着
+      if (!alive) return
       // 网络抖动不该打死整个流程：继续轮询（终态由后端给）。
       // 但恒定 1.5s 重打在后端重启期间是持续风暴——连续失败指数退避，封顶 15s
       loginPollFails += 1

@@ -318,6 +318,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch, onUnmounted } from 'vue'
+import { isEmptyPoolError } from '@/utils/accountErr'
 import { App } from '@/components/antd'
 import PageHeader from '@/components/PageHeader.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
@@ -496,6 +497,12 @@ async function genLoginUrl() {
   loginError.value = ''
   try {
     const { data } = await qoderApi.loginStart(loginRegion.value)
+    // 200 + {ok:false,error}（startFlow 抛错）必须就地停下：否则会带着空
+    // nonce 进入等待，poll 每轮 400，界面空转 5 分钟
+    if (data && data.ok === false) {
+      loginError.value = data.error || '生成登录链接失败'
+      return
+    }
     loginUrl.value = data.url
     loginNonce.value = data.nonce
     loginStep.value = 1
@@ -587,7 +594,8 @@ async function load() {
     proEligibility.value = next
     // 资格查询失败时领取按钮完全不显示——不说清楚会被读成「没有这个福利」
     proQueryErr.value = (p.data as any)?.queryFailed ? 'Pro 资格查询失败，暂不显示领取入口' : ''
-    err.value = s.data.error || ''
+    // 「没有国内/国际账号」是正常空池，不是读取失败（见 utils/accountErr）
+    err.value = isEmptyPoolError(s.data.error) ? '' : (s.data.error || '')
   } catch (e: any) {
     if (seq !== loadSeq) return
     rows.value = []
