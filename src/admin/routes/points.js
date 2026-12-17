@@ -246,7 +246,9 @@ const routes = [
       if (!force && cache.data && Date.now() - cache.at < CACHE_TTL_MS) {
         return sendJSON(res, 200, { ...cache.data, cached: true });
       }
-      const out = await fetchPoints();
+      // force 必须透传给 fetchPoints：否则 refresh=1 只跳过本层早退，fetchPoints
+      // 仍会命中同一个缓存，然后 cache.at 被刷新成现在——点刷新拿到旧数还延长了 TTL
+      const out = await fetchPoints({ force });
       if (!out.ok) return sendJSON(res, 502, { error: out.error });
       cache = { at: Date.now(), data: out.data };
       return sendJSON(res, 200, { ...out.data, cached: false });

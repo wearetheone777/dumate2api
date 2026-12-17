@@ -497,11 +497,15 @@ const dateText = fmtTime
 function stateText(k: ApiKey) {
   if (!k.enabled) return '已停用'
   if (k.expires_at && Date.now() > k.expires_at) return '已过期'
+  // 父 Key 被吊销时网关一律拒绝，子 Key 自身的 enabled 仍是 true——
+  // 只显示「启用中」会让用户以为请求失败是别的原因
+  if (k.parent_revoked) return '父 Key 已吊销'
   return '启用中'
 }
 function stateColor(k: ApiKey) {
   if (!k.enabled) return 'default'
   if (k.expires_at && Date.now() > k.expires_at) return 'red'
+  if (k.parent_revoked) return 'red'
   return 'green'
 }
 

@@ -310,6 +310,7 @@
           </div>
           <div class="mt-2">
             <a-popconfirm
+              v-if="isAdmin"
               title="确认解除本区域 WorkBuddy 暂停？"
               description="只清本地暂停标记，不改变上游风控判定；解除后账号会立即重新参与选号。"
               ok-text="确认解除"
@@ -374,16 +375,20 @@
           <a-card :bordered="false" class="h-full">
             <a-statistic
               title="7 天内到期积分"
-              :value="wbExpiring.amount"
-              :precision="smartPrecision(wbExpiring.amount)"
+              :value="!isIntlRegion() && wbCreditsTotals.unknown && wbCreditsTotals.remain == null ? '—' : wbExpiring.amount"
+              :precision="!isIntlRegion() && wbCreditsTotals.unknown && wbCreditsTotals.remain == null ? undefined : smartPrecision(wbExpiring.amount)"
               :value-style="wbExpiring.amount > 0 ? 'color:var(--lab-warn)' : ''"
             />
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="wbExpiring.count">
                 {{ wbExpiring.count }} 个套餐包临期 · 到期即作废
                 · 最近{{ remainText(wbExpiring.nearest) }}
+                <span v-if="!isIntlRegion() && wbCreditsTotals.unknown" class="text-orange-700"> · {{ wbCreditsTotals.unknown }} 个账号未读取</span>
               </template>
               <template v-else-if="isIntlRegion()">订阅制无套餐包</template>
+              <template v-else-if="wbCreditsTotals.unknown">
+                暂无已知临期 · <span class="text-orange-700">{{ wbCreditsTotals.unknown }} 个账号套餐未读取（未计入）</span>
+              </template>
               <template v-else>暂无临期套餐包</template>
             </div>
           </a-card>
@@ -593,13 +598,19 @@
               :value="qdTotals?.addOn ?? '—'"
               :precision="smartPrecision(qdTotals?.addOn)"
             />
-            <div class="text-xs text-slate-500 mt-2">签到/赠送，免费用户实际可用</div>
+            <div class="text-xs text-slate-500 mt-2">
+              签到/赠送，免费用户实际可用
+              <span v-if="qdTotals?.unknown" class="text-orange-700"> · {{ qdTotals.unknown }} 个账号额度未知（未计入）</span>
+            </div>
           </a-card>
         </a-col>
         <a-col :xs="12" :sm="12" :lg="8" :xl="4">
           <a-card :bordered="false" class="h-full">
             <a-statistic title="套餐内额度合计" :value="qdTotals?.user ?? '—'" :precision="smartPrecision(qdTotals?.user)" />
-            <div class="text-xs text-slate-500 mt-2">订阅套餐内（Free 恒为 0）</div>
+            <div class="text-xs text-slate-500 mt-2">
+              订阅套餐内（Free 恒为 0）
+              <span v-if="qdTotals?.unknown" class="text-orange-700"> · {{ qdTotals.unknown }} 个账号未知</span>
+            </div>
           </a-card>
         </a-col>
         <a-col :xs="12" :sm="12" :lg="8" :xl="4">
@@ -1658,17 +1669,19 @@ const wbCreditsLoaded = ref(false)
 // 永不返回 null（未加载时 remain=null → 模板显示 —），
 // 避免模板里到处写可能空值的 ?. 链——语义与「—」空态一致
 const wbCreditsTotals = computed(() => {
-  if (!wbCreditsLoaded.value) return { remain: null, checked: 0, counted: 0 }
+  if (!wbCreditsLoaded.value) return { remain: null, checked: 0, counted: 0, unknown: 0 }
   let remain: number | null = null
   let checked = 0
   let counted = 0
+  let unknown = 0
   for (const r of wbCreditRows.value) {
     if (r.total != null) remain = (remain ?? 0) + (r.totalPrecise != null ? r.totalPrecise : r.total)
+    else if (r.region !== 'global') unknown++ // 国内账号套餐没读到（国际版订阅制无套餐，不算未知）
     // 只数明确 true 的——查不出的（null）不计入，否则「已签 2/2」会把查不出的也算已签
     if (r.checkedIn === true) checked++
     if (r.region !== 'global') counted++
   }
-  return { remain, checked, counted }
+  return { remain, checked, counted, unknown }
 })
 // 7 天内到期（按包的 expireAt 聚合；已用完的包不计入——到期不构成损失）
 const wbExpiring = computed(() => {
@@ -1823,10 +1836,13 @@ const qdTotals = computed(() => {
     if (r.addOnQuota) { addOn += r.addOnQuota.remaining || 0; known++ }
     if (r.userQuota) { user += r.userQuota.remaining || 0; known++ }
   }
+  // 两池全空的账号 = 额度未知（上游失败时后端给 null，不补 0）：合计只覆盖
+  // 已知账号，必须把未知个数标出来，否则部分和会被当成全量
+  const unknown = qdCreditRows.value.filter((r) => !r.addOnQuota && !r.userQuota).length
   // 有账号行但两池全都取不到（上游失败时后端给 null，不补 0）：
   // 合计显示 —，不拿 0 充数（0 会被读成「一分签到积分都没有」）。
   if (qdCreditRows.value.length && !known) return null
-  return { addOn, user }
+  return { addOn, user, unknown }
 })
 const qdValid = computed(() => qdSummary.value
   ? qdSummary.value.total - qdSummary.value.refreshExpired : null)
@@ -2543,8 +2559,14 @@ async function saveSched() {
 async function onRunKeepalive() {
   kaRunning.value = true
   try {
-    await runKeepaliveOnce()
-    message.info('保活轮已启动：续票 → 签到 → 查余额 → 解冻，跑完刷新本页查看结果')
+    const r = await runKeepaliveOnce()
+    if ((r as any)?.skipped) {
+      message.info('已有一轮保活在跑，本次触发被跳过')
+    } else if (r?.started === false) {
+      message.warning('未启动保活轮（后端拒绝了本次触发）')
+    } else {
+      message.info('保活轮已启动：续票 → 签到 → 查余额 → 解冻，跑完刷新本页查看结果')
+    }
   } catch (e: any) {
     message.error(e?.response?.data?.error || e?.message || '触发失败')
   } finally {

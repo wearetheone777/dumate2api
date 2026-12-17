@@ -87,6 +87,7 @@ import TokenExpiryTag from '@/components/TokenExpiryTag.vue'
 import LastErrorCell from '@/components/LastErrorCell.vue'
 import { channelStore, isQoder } from '@/stores/channel'
 import { regionParam, regionStore } from '@/stores/region'
+import { nowTick } from '@/utils/clock'
 import { qoderApi } from '@/api/qoder'
 import type { QoderStatus } from '@/api/qoder'
 
@@ -109,11 +110,12 @@ const soonestAt = computed(() => {
   if (!list.length) return null
   return Math.min(...list.map((a) => a.expiresAt as number))
 })
+// 读 nowTick 让「还有 1 分钟到期」在页面停留期间自动翻成临期/已过期
 const soonestSoon = computed(
-  () => !!soonestAt.value && soonestAt.value - Date.now() < 24 * 3600 * 1000,
+  () => !!soonestAt.value && soonestAt.value - nowTick.value < 24 * 3600 * 1000,
 )
 const anyRefreshExpired = computed(
-  () => rows.value.some((a) => a.enabled && !!a.refreshExpiresAt && Date.now() >= a.refreshExpiresAt),
+  () => rows.value.some((a) => a.enabled && !!a.refreshExpiresAt && nowTick.value >= a.refreshExpiresAt),
 )
 
 const columns = [

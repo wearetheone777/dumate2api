@@ -52,7 +52,7 @@
         :description="err
           ? `读取 Qoder 账号失败：${err}`
           : `还没有${regionStore.current === 'intl' ? '国际版（qoder.sh）' : '国内版（qoder.com.cn）'} Qoder 账号`">
-        <a-button type="primary" @click="openLogin">添加第一个账号</a-button>
+        <a-button v-if="!readonly" type="primary" @click="openLogin">添加第一个账号</a-button>
       </a-empty>
 
       <a-skeleton v-if="loading && !rows.length" active :paragraph="{ rows: 4 }" />

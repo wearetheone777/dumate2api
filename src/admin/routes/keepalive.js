@@ -114,6 +114,10 @@ const routes = [
     method: 'POST',
     path: '/run',
     handler: async ({ res }) => {
+      // 已有一轮在跑：再触发只会被 runOnce 静默跳过，不能回 started:true
+      if (keepalive.state && keepalive.state.running) {
+        return sendJSON(res, 200, { ok: false, started: false, skipped: 'already_running' });
+      }
       keepalive.runOnce('manual').then((r) => {
         if (r && r.skipped) console.log('[keepalive] 手动触发被跳过：', r.skipped);
       }).catch(() => { /* 轮内失败已落 last_result */ });

@@ -22,6 +22,8 @@ export interface ApiKey {
   /** 父 Key id（2026-11-08 子 Key）：null = 独立 Key。
    *  父被停用/删除/过期时子 Key 一并失效；父的每日配额是全家共享上限 */
   parent_id?: number | null
+  /** 父 Key 被删除/停用/过期（网关会以 parent_revoked 拒绝本 Key） */
+  parent_revoked?: boolean
   /** 当日配额用量（网关内存计数器经落盘回读，约 5 秒延迟） */
   quota_today: { requests: number; tokens: number }
   note: string

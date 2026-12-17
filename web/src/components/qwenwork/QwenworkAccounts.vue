@@ -67,7 +67,7 @@
       <!-- 三态：加载中（skeleton）/ 读取失败（err 见上方横幅）/ 真没账号 -->
       <a-empty v-if="!rows.length && !loading"
         :description="err ? `读取千问账号失败：${err}` : '还没有千问办公账号'">
-        <a-button type="primary" @click="openLogin">添加第一个账号</a-button>
+        <a-button v-if="!readonly" type="primary" @click="openLogin">添加第一个账号</a-button>
       </a-empty>
 
       <a-skeleton v-if="loading && !rows.length" active :paragraph="{ rows: 4 }" />

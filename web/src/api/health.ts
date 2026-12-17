@@ -86,7 +86,7 @@ export function saveKeepaliveConfig(patch: Partial<KeepaliveConfig>): Promise<vo
 }
 
 /** 立即跑一轮保活闭环。后端触发式：返回即已点火，结果靠 fetchKeepaliveHealth 轮询 */
-export function runKeepaliveOnce(): Promise<{ ok: boolean; started: boolean }> {
+export function runKeepaliveOnce(): Promise<{ ok: boolean; started: boolean; skipped?: string }> {
   return client.post('/keepalive/run').then((r) => r.data)
 }
 

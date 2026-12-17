@@ -391,6 +391,7 @@
               />
               <div class="text-xs text-slate-500 mt-2">
                 签到 {{ fmtQw(qdTotals.addOn) }} · 订阅 {{ fmtQw(qdTotals.user) }}
+                <span v-if="qdUnknown" class="text-orange-700"> · {{ qdUnknown }} 个账号未知（未计入）</span>
               </div>
             </a-card>
           </a-col>
@@ -992,11 +993,16 @@
             </StatCard>
           </a-col>
           <a-col :xs="12" :lg="6">
-            <StatCard title="7 天内到期积分" :value="wbExpiring.amount"
-              :precision="smartPrecision(wbExpiring.amount)"
+            <StatCard title="7 天内到期积分"
+              :value="wbTotals.unknown && wbTotals.remain == null ? '—' : wbExpiring.amount"
+              :precision="wbTotals.unknown && wbTotals.remain == null ? undefined : smartPrecision(wbExpiring.amount)"
               :value-style="wbExpiring.amount > 0 ? 'color:var(--lab-warn)' : ''">
               <template v-if="wbExpiring.count">
                 {{ wbExpiring.count }} 个套餐包临期 · 到期即作废
+                <span v-if="wbTotals.unknown" class="text-orange-700"> · {{ wbTotals.unknown }} 个账号未读取（未计入）</span>
+              </template>
+              <template v-else-if="wbTotals.unknown">
+                暂无已知临期 · <span class="text-orange-700">{{ wbTotals.unknown }} 个账号套餐未读取（未计入）</span>
               </template>
               <template v-else>暂无临期套餐包</template>
             </StatCard>
@@ -1713,6 +1719,10 @@ const qdUsed = computed(() => {
   }
   return { addOn, user }
 })
+// 两池都为 null 的账号 = 额度未知（上游查询失败），合计只覆盖已知账号，
+// 卡片与说明里必须标出未知个数，避免把部分和当成全量
+const qdUnknown = computed(() =>
+  qdRows.value.filter((r) => !r.addOnQuota && !r.userQuota).length)
 
 /** 7 天内到期的批次（推算剩余口径，先领先扣；estimated=false = 领取额降级） */
 const qdExpiring = ref<{ count: number; amount: number; estimated?: boolean }>({ count: 0, amount: 0 })

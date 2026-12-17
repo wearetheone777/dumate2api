@@ -121,7 +121,9 @@
     <!-- 移动端导航遮罩：侧栏在 ≤768px 被移出视口，没有这个遮罩时
          菜单打开后既不能点击别处关闭、也说不清当前是浮层还是页面。 -->
     <div v-if="mobileNavOpen" class="lab-nav-mask" @click="closeMobileNav" />
-    <a-layout>
+    <!-- 移动端浮层打开时把背景置 inert：Tab 不会跳到遮罩后的顶栏/页面控件，
+         读屏也不会继续朗读背景；关闭后恢复 -->
+    <a-layout :inert="mobileNavOpen || undefined">
       <a-layout-header :ref="setHeaderEl" class="lab-header" :class="{ 'has-region': regionVisible }">
         <!-- 顶栏放面包屑而不是重复页名：页内已有大标题（PageHeader），
              两处都写会并排出现两个同名标题；写成「控制台 / 页面」则读作
@@ -374,10 +376,11 @@ const badgeStyle = {
 }
 async function loadAccountAlerts() {
   if (channelStore.current !== 'traework') { accountAlerts.value = 0; return }
+  const reg = regionStore.current
   try {
-    const { data } = await client.get('/traework/status')
-    // 请求在途期间切走了通道：晚到的 TRAE 计数不能挂到别的通道上
-    if (channelStore.current !== 'traework') return
+    const { data } = await client.get(`/traework/status?region=${reg}`)
+    // 请求在途期间切走了通道/区域：晚到的计数不能挂到别的视图上
+    if (channelStore.current !== 'traework' || regionStore.current !== reg) return
     const a = data.alerts || {}
     accountAlerts.value = (a.needRelogin || 0) + (a.exhausted || 0) + (a.disabled || 0)
   } catch { accountAlerts.value = 0 }
@@ -409,12 +412,16 @@ function showMenu(key: string): boolean {
   return (channelStore.menuKeys() as readonly string[]).includes(key)
 }
 
-// 切通道时若当前页在新通道里不存在，回仪表盘——否则会停在一个
-// 已被隐藏的页面（菜单里没有入口，用户退不出去）。
+// 与通道无关的页面：通道切换不该把它们踢回仪表盘（菜单白名单只列
+// 通道相关的项，ops/media/users/data/channel-policy 不在其中）
+const CHANNEL_INDEPENDENT = new Set(['ops', 'media', 'users', 'data', 'channel-policy'])
+
+// 切通道时若当前页是**通道专属**页且新通道里不存在，回仪表盘——
+// 否则会停在一个已被隐藏的页面（菜单里没有入口，用户退不出去）。
 function onChannel(id: string) {
   channelStore.set(id)
   const key = String(route.meta.key || 'dashboard')
-  if (!showMenu(key)) router.push('/')
+  if (!CHANNEL_INDEPENDENT.has(key) && !showMenu(key)) router.push('/')
 }
 const chSwitchRef = ref<HTMLElement | null>(null)
 /** 窄屏下通道切换器自身横滚（见 ≤768px 样式）。切到屏外的通道后把它滚回
@@ -469,8 +476,13 @@ function onMenu({ key }: { key: string }) {
 }
 
 async function onLogout() {
-  await auth.logout()
-  router.push('/login')
+  try {
+    await auth.logout()
+  } catch (e) {
+    // 注销请求失败（网络/会话已失效）也要回登录页；本地 user 已由 store 清空
+  } finally {
+    router.push('/login')
+  }
 }
 
 // ---------- 主题切换 ----------
@@ -537,8 +549,12 @@ onBeforeUnmount(() => {
 watch(() => channelStore.current, () => nextTick(revealActiveChannel))
 // 切通道时角标跟着换（TRAE 之外恒 0），切区域时 TRAE 账号集合也会变
 watch(() => channelStore.current, () => { loadAccountAlerts() })
-// 路由一旦变化，移动端浮层必须收起（含浏览器后退/前进与程序内跳转）
-watch(() => route.path, () => { if (mobileNavOpen.value) mobileNavOpen.value = false })
+// 路由一旦变化，移动端浮层必须收起（含浏览器后退/前进与程序内跳转），
+// 同时刷新运维告警角标——原来只在 onMounted 拉一次，SPA 里一整场都不变
+watch(() => route.path, () => {
+  if (mobileNavOpen.value) mobileNavOpen.value = false
+  loadAlertCount()
+})
 // 区域切换（顶栏国内版/国际版）：通道状态卡按区域重报（accounts 数与当前
 // 账号都按区域过滤），不重拉会显示上一个区域的数字
 watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts() })
@@ -907,7 +923,12 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
 .reading-mode :deep(.ant-table-tbody > tr > td) {
   padding-block: 10px;
 }
-.reading-mode :deep(.stat-value),
+/* StatCard 的数字是 AntD 的 .ant-statistic-content-value（全站没有任何
+   .stat-value 节点）——原来这条选择器是空转的，阅读模式并没有放大数字 */
+.reading-mode :deep(.ant-statistic-content-value) {
+  font-size: 1.12em;
+  letter-spacing: 0.2px;
+}
 .reading-mode :deep(.block-label) {
   font-size: 13px;
 }

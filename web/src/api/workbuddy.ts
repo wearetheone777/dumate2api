@@ -492,7 +492,11 @@ export const workbuddyApi = {
       '/auto-checkin/balance-refresh',
       payload,
     ),
-  runBalanceRefresh: () => client.post<Record<string, unknown>>('/auto-checkin/balance-refresh/run-now'),
+  // 后端同步跑完一整轮（每账号限速 + 上游查询），几十秒到几分钟；默认 30s
+  // 会提前判超时，界面报「巡检失败」而后端仍在跑
+  runBalanceRefresh: () => client.post<Record<string, unknown>>(
+    '/auto-checkin/balance-refresh/run-now', {}, { timeout: 300000 },
+  ),
   dashboard: (region?: 'cn' | 'intl') =>
     client.get<{
       accounts: WorkBuddyDashAccount[]

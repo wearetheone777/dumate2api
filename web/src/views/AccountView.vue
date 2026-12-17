@@ -39,7 +39,7 @@
         </template>
       </a-alert>
 
-      <div class="flex gap-2">
+      <div v-if="isAdmin" class="flex gap-2">
         <a-button type="primary" size="small" @click="qwImportOpen = true">导入登录态</a-button>
         <a-popconfirm title="对第一个账号换指纹？不换号、不换 token。" @confirm="rotateQwFingerprint(qwAccounts[0]?.id)">
           <a-button size="small" :loading="qwRotating" :disabled="!qwAccounts.length || qwRotating">换指纹（首个账号）</a-button>
@@ -394,6 +394,7 @@ import StatCard from '@/components/StatCard.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import client from '@/api/client'
 import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy } from '@/stores/channel'
+import { isAdmin } from '@/stores/auth'
 import TraeworkLoginState from '@/components/traework/TraeworkLoginState.vue'
 import QoderLoginState from '@/components/qoder/QoderLoginState.vue'
 import WorkBuddyLoginState from '@/components/workbuddy/WorkBuddyLoginState.vue'

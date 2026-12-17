@@ -284,9 +284,11 @@ async function onFile(file: File) {
       modal.confirm({
         title: importMode.value === 'overwrite' ? '确认覆盖导入账号？' : '确认导入账号？',
         content: `通道：${fileChannels.join('、')} · 区域：${opts.region || '不限'} · 记录数：${countText}`
+          // 按业务键（搭子 BDUSS 尾号 / 直连 uid+区域）匹配，不是按本地 id——
+      // 导入会重新分配 id，说「同 id」会让人以为覆盖范围和实际不一致
           + (importMode.value === 'overwrite'
-            ? '。覆盖模式会用文件里的凭据字段改写同 id 的现有账号，操作不可撤销。'
-            : '。同 id 的现有账号会被跳过。'),
+            ? '。覆盖模式会用文件里的凭据字段改写同一业务键（BDUSS 尾号 / uid+区域）的现有账号，操作不可撤销。'
+            : '。同一业务键（BDUSS 尾号 / uid+区域）的现有账号会被跳过。'),
         okText: importMode.value === 'overwrite' ? '确认覆盖' : '确认导入',
         okType: importMode.value === 'overwrite' ? 'danger' : 'primary',
         cancelText: '取消',

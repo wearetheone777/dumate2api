@@ -28,10 +28,10 @@
         <!-- 成长任务补领（/tasks/sweep）：accept 幂等报名 + claim 完成未领 +
              连登兑换。后端 /tasks/* 一直在、界面此前没有入口（2026-11-29 补）。
              按结果提示要带「企业号跳过」——那是后端闸门，不是失败。 -->
-        <a-popconfirm v-if="!isIntl" :title="`一次性对 ${enabledCount} 个可用账号报名并领取全部可领奖励（不可撤回）？`" @confirm="sweepTasks">
+        <a-popconfirm v-if="!isIntl && !readonly" :title="`一次性对 ${enabledCount} 个可用账号报名并领取全部可领奖励（不可撤回）？`" @confirm="sweepTasks">
           <a-button size="small" class="ghost-btn" :loading="tasksSweepLoading" :disabled="!enabledCount">成长任务补领</a-button>
         </a-popconfirm>
-        <TrashButton channel="workbuddy" @restored="load" />
+        <TrashButton v-if="!readonly" channel="workbuddy" @restored="load" />
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
         <AccountTransferCard v-if="!readonly" @imported="load" />
         <a-button v-if="!readonly" type="primary" size="small" :loading="oauthLoading" :disabled="oauthPolling" @click="startOauthLogin">
@@ -118,8 +118,10 @@
           : groupFilter
             ? `分组「${groupFilter}」下没有账号——换个分组或清掉分组筛选再看`
             : `还没有${isIntl ? '国际' : '国内'}版账号`">
-        <a-button type="primary" :loading="oauthLoading" @click="startOauthLogin">浏览器登录添加账号</a-button>
-        <a-button class="ml-2" @click="importOpen = true">其他方式导入</a-button>
+        <template v-if="!readonly">
+          <a-button type="primary" :loading="oauthLoading" @click="startOauthLogin">浏览器登录添加账号</a-button>
+          <a-button class="ml-2" @click="importOpen = true">其他方式导入</a-button>
+        </template>
       </a-empty>
 
       <a-skeleton v-if="loading && !filteredRows.length" active :paragraph="{ rows: 4 }" />
@@ -1272,8 +1274,14 @@ async function runBref() {
     const { data } = await workbuddyApi.runBalanceRefresh()
     // 后端 run-now 是**同步**跑完才返回（一轮串行限速，账号多时要几十秒），
     // 所以这里直接用返回值刷新展示，不再轮询
-    if (data && (data as any).skipped === 'already_running') {
+    const d = (data || {}) as any
+    if (d.skipped === 'already_running') {
       message.info('上一轮还在跑，等它结束')
+    } else if (d.accounts > 0 && !d.ok_count) {
+      // 全部账号查询失败不是「巡检完成」：快照没有更新
+      message.warning(`巡检完成，但 ${d.accounts} 个账号全部查询失败（快照未更新，见排程状态）`)
+    } else if (d.fail_count) {
+      message.warning(`巡检完成：成功 ${d.ok_count ?? 0}，失败 ${d.fail_count}`)
     } else {
       message.success('巡检完成')
     }

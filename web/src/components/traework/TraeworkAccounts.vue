@@ -97,7 +97,7 @@
         :description="status && !status.ready && !isEmptyPoolError(status.error)
           ? `通道不可用，账号列表读不到：${status.error || '未知原因'}`
           : `还没有${isIntlRegion() ? '国际' : '国内'}版 TRAE 账号`">
-        <a-button type="primary" @click="openLogin">添加第一个账号</a-button>
+        <a-button v-if="!readonly" type="primary" @click="openLogin">添加第一个账号</a-button>
       </a-empty>
 
       <a-skeleton v-if="loading && !rows.length" active :paragraph="{ rows: 4 }" />

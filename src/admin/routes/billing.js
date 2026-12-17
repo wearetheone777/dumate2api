@@ -100,7 +100,11 @@ const routes = [
     path: '/reconcile',
     handler: async ({ res, req }) => {
       const url = new URL(req.url, 'http://localhost');
-      const days = Math.max(0, Math.min(365, parseInt(url.searchParams.get('days') || '7', 10) || 7));
+      // days=0 是「全部」：`parseInt('0') || 7` 会把它悄悄变成 7 天，而响应里的
+      // days 前端又不校验，界面显示「全部」实际只有一周。只有**缺省**才回 7。
+      const rawDays = url.searchParams.get('days');
+      const parsedDays = rawDays == null || rawDays === '' ? 7 : parseInt(rawDays, 10);
+      const days = Number.isFinite(parsedDays) ? Math.max(0, Math.min(365, parsedDays)) : 7;
       const since = sinceOf(days);
       const channels = [];
       const errs = {};

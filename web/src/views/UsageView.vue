@@ -1138,7 +1138,9 @@ function renderTopChart() {
       type: 'category',
       data: rows.map((r) => r.model),
       ...axisStyle({ showGrid: false }),
-      axisLabel: { width: labelWidth, overflow: 'truncate' },
+      // axisLabel 是整体替换：只给 width/overflow 会丢掉 axisStyle 里的
+      // 主题色与字号，深色下模型名变成 ECharts 默认灰、看不清
+      axisLabel: { color: INK.muted, fontSize: 11, width: labelWidth, overflow: 'truncate' },
     },
     series: [barSeries({ data: rows.map((r) => r.total_tokens), color: SERIES[1] })],
   }, { notMerge: true })

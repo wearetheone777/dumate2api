@@ -5,12 +5,15 @@ import './style.css'
 import App from './App.vue'
 import router from './router'
 import { initTheme } from './stores/theme'
+import { startClock } from './utils/clock'
 import { installTableScope } from './utils/tableScope'
 import { registerAntd } from './components/antd'
 
 // 必须在 mount 之前定主题：否则首帧会按浅色渲染一次再翻成深色（白闪）。
 // index.html 里另有一小段同步脚本做同一件事，用来覆盖「JS 包还没下载完」的窗口。
 initTheme()
+// 共享「现在」时钟：到期/新鲜度 computed 用，跨过阈值时自动失效
+startClock()
 
 const app = createApp(App)
 

@@ -28,6 +28,7 @@
           共 {{ entries.length }} 条
         </span>
         <a-popconfirm
+          v-if="isAdmin"
           :title="`清空回收站？共 ${entries.length} 条将连同凭据立即销毁，不可恢复。`"
           ok-text="清空"
           cancel-text="取消"
@@ -72,6 +73,7 @@
           <template v-else-if="column.key === 'action'">
             <a-space>
               <a-popconfirm
+                v-if="isAdmin"
                 title="恢复这个账号？live 已有同 id 时会被拒绝。"
                 ok-text="恢复"
                 cancel-text="取消"
@@ -79,7 +81,7 @@
               >
                 <a-button size="small" :loading="acting" :disabled="acting">恢复</a-button>
               </a-popconfirm>
-              <a-button size="small" danger :loading="acting" :disabled="acting" @click="confirmPurge(record)">永久删除</a-button>
+              <a-button v-if="isAdmin" size="small" danger :loading="acting" :disabled="acting" @click="confirmPurge(record)">永久删除</a-button>
             </a-space>
           </template>
         </template>
@@ -94,6 +96,7 @@ import { computed, ref, watch } from 'vue'
 import { App } from '@/components/antd'
 import { trashApi, type TrashEntry, type TrashList, type TrashChannel } from '@/api/trash'
 import { CHANNELS } from '@/stores/channel'
+import { isAdmin } from '@/stores/auth'
 import { fmtTime } from '@/utils/format'
 
 // message 走 App.useApp() 的上下文（App.vue 已包 <a-app>），静态方法拿不到主题上下文

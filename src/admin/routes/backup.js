@@ -422,11 +422,13 @@ async function runMerge(res, body, { write }) {
     const redacted = !!(incoming && incoming.redacted);
     let data = incoming && incoming.data;
     if (spec.kind === 'accounts' && !Array.isArray(data)) {
-      results[spec.id] = { ok: false, error: '分区数据不是记录数组，跳过', counts: { added: 0, overwritten: 0, skipped: 0, conflicts: 0 } };
+      // 失败行与成功行同形状（counts 平铺）：前端表头直接读 added/overwritten/skipped，
+      // 嵌在 counts 里会渲染成空白而不是 0
+      results[spec.id] = { ok: false, error: '分区数据不是记录数组，跳过', added: 0, overwritten: 0, skipped: 0, conflicts: 0 };
       continue;
     }
     if (spec.kind === 'object' && (data === null || data === undefined)) {
-      results[spec.id] = { ok: false, error: '源备份里没有该分区数据（导出时文件缺失），跳过', counts: { added: 0, overwritten: 0, skipped: 0, conflicts: 0 } };
+      results[spec.id] = { ok: false, error: '源备份里没有该分区数据（导出时文件缺失），跳过', added: 0, overwritten: 0, skipped: 0, conflicts: 0 };
       continue;
     }
     const local = readSection(spec);

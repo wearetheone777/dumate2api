@@ -126,14 +126,19 @@ const routes = [
         // 明确告诉前端这条通道的结构：可增删，与千问的 single 模式不同
         mode: 'multi',
         modeNote: 'TRAE Work 的凭证由本项目自行 OAuth 换取并保存，可多账号并存、可增删。国内（trae.cn）与国际（trae.ai）账号不通用。',
-        // 侧栏角标（调研 P1-10）：跨页汇总，不用逐页点开才知道有几个号要处理
-        alerts: {
-          needRelogin: all.filter((a) => a.refreshExpiresAt && Date.now() >= a.refreshExpiresAt).length,
-          exhausted: all.filter((a) => a.credits != null && a.credits <= 0).length,
-          modelPaused: all.filter((a) => a.modelEnabled === false).length,
-          disabled: all.filter((a) => a.enabled === false).length,
-          creditsUnknown: all.filter((a) => a.credits == null).length,
-        },
+        // 侧栏角标（调研 P1-10）：跨页汇总，不用逐页点开才知道有几个号要处理。
+        // 区域视图下必须按 rows 算——否则国内/国际切换后角标完全相同，
+        // 看起来「切了区域但问题号没变」
+        alerts: (() => {
+          const scope = region ? rows : all;
+          return {
+            needRelogin: scope.filter((a) => a.refreshExpiresAt && Date.now() >= a.refreshExpiresAt).length,
+            exhausted: scope.filter((a) => a.credits != null && a.credits <= 0).length,
+            modelPaused: scope.filter((a) => a.modelEnabled === false).length,
+            disabled: scope.filter((a) => a.enabled === false).length,
+            creditsUnknown: scope.filter((a) => a.credits == null).length,
+          };
+        })(),
         rows,
       });
     },

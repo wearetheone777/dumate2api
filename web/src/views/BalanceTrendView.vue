@@ -309,6 +309,14 @@ const chartKeys = computed(() => {
   return ks
 })
 
+// 颜色槽位按**全量账号集**分配，而不是按当前过滤后的下标——否则筛掉一个
+// 账号会让其余账号整体换色，读者刚建立的「颜色=账号」对应关系就废了
+const colorSlotOf = computed(() => {
+  const m = new Map<string, number>()
+  accountKeys.value.forEach((k, i) => m.set(k, i))
+  return m
+})
+
 const labelOf = (key: string) => webNames.value.get(key) || keyOf(key)
 
 /** 余额流水键：web 裸 id，其余 channel:id。显示名 = 通道名 · #序号
@@ -516,7 +524,8 @@ function renderChart() {
   const series: any[] = []
   const legendNames: string[] = []
   keys.forEach((k, idx) => {
-    const color = SERIES[idx % SERIES.length]
+    const slot = colorSlotOf.value.get(k) ?? idx
+    const color = SERIES[slot % SERIES.length]
     const g = grids.get(k) || []
     const obs: ([number, number, number] | null)[] = g.map((p) => (p && !p.est ? [p.ts, p.v, p.since] : null))
     const est: ([number, number, number] | null)[] = g.map((p) => (p && p.est ? [p.ts, p.v, p.since] : null))

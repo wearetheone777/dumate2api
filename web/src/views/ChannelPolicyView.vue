@@ -72,6 +72,7 @@
           <template v-else-if="column.key === 'ops'">
             <a-space>
               <a-popconfirm
+                v-if="isAdmin"
                 title="复位本通道所有冷却/熔断账号？"
                 description="会清空该通道的冷却与熔断状态，账号会立即重新进入选号池——若上游确实在限流，可能立刻再撞一次。"
                 ok-text="确认复位"
@@ -145,7 +146,7 @@
         <div class="text-xs text-slate-500">
           缓存：{{ imageBudget.cache.entries }} 条 / {{ imageBytesFmt(imageBudget.cache.bytes) }}
           （上限 {{ imageBytesFmt(imageBudget.cache.cap) }}）· 命中 {{ imageBudget.cache.hits }} / 未命中 {{ imageBudget.cache.misses }}
-          <a-button size="small" class="ghost-btn" style="margin-left: 8px" :loading="clearingCache" @click="clearImageCache">
+          <a-button v-if="isAdmin" size="small" class="ghost-btn" style="margin-left: 8px" :loading="clearingCache" @click="clearImageCache">
             清缓存
           </a-button>
         </div>

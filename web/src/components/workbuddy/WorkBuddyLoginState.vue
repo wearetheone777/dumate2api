@@ -88,6 +88,7 @@ import TokenExpiryTag from '@/components/TokenExpiryTag.vue'
 import LastErrorCell from '@/components/LastErrorCell.vue'
 import { channelStore, isWorkBuddy } from '@/stores/channel'
 import { regionStore } from '@/stores/region'
+import { nowTick } from '@/utils/clock'
 import { workbuddyApi } from '@/api/workbuddy'
 import type { WorkBuddyStatus } from '@/api/workbuddy'
 
@@ -120,10 +121,10 @@ const soonestAt = computed(() => {
   return Math.min(...list.map((a) => a.expiresAt as number))
 })
 const soonestSoon = computed(
-  () => !!soonestAt.value && soonestAt.value - Date.now() < 24 * 3600 * 1000,
+  () => !!soonestAt.value && soonestAt.value - nowTick.value < 24 * 3600 * 1000,
 )
 const anyRefreshExpired = computed(
-  () => rows.value.some((a) => a.enabled && !!a.refreshExpiresAt && Date.now() >= a.refreshExpiresAt),
+  () => rows.value.some((a) => a.enabled && !!a.refreshExpiresAt && nowTick.value >= a.refreshExpiresAt),
 )
 
 const columns = [

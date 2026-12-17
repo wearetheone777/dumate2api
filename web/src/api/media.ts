@@ -71,7 +71,8 @@ export const mediaApi = {
       .post<{ ok: boolean; items?: MediaSearchItem[]; requestId?: string; error?: string }>(
         '/media/search',
         payload,
-        { signal },
+        // 后端单次搜索允许 60s；默认 30s 会提前 abort，界面报超时而后端仍在跑
+        { timeout: 90_000, signal },
       )
       .then((r) => r.data),
 
