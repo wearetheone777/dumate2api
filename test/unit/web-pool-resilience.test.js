@@ -54,7 +54,6 @@ https.request = function hijack(opts, cb) {
       if (state.destroyed) return;
       fn();
     }, ms);
-    if (t.unref) t.unref();
     state.timers.push(t);
   };
   const req = new EventEmitter();
