@@ -19,6 +19,8 @@
 // cookie-proxy 转发，我们这里直接带 cookie 请求云端。
 const https = require('https');
 const cookieUtil = require('./cookie');
+const clientShape = require('./client-shape');
+const audio = require('./dumate-audio');
 
 const BASE = process.env.DUMATE_WEB_BASE || 'https://www.dumate.cn';
 const TIMEOUT = parseInt(process.env.DUMATE_WEB_TIMEOUT || '20000', 10);
@@ -161,6 +163,40 @@ function pageOpen(pageRes) {
   const gp = d.growth_plan_enable !== undefined ? d.growth_plan_enable : d.growthPlanEnable;
   if (d.enabled === false || gp === false) return false;
   return true;
+}
+
+/**
+ * 活动/签到写端点的桌面形状头（issue #30，2026-12-22 真机 A/B 定案）。
+ *
+ * 真机实测（两个账号、dumate.baidu.com）：
+ *   · web 头 POST /api/dumate/points/loginBonus → HTTP 200 + code 410105
+ *     「您当前版本无法参加此活动，请更新成最新版本」；
+ *   · 同一请求换整套 desktop 头（本函数返回的 6 个）→ 签到成功（+500 分）；
+ *   · **单变量隔离**逐个只加 version / UA / type / X-Requested-With /
+ *     device / csrftoken 任一 → 全部仍 410105，必须成套。
+ * 只加在**签到**上（真机实证的就这一个端点）；其他活动写动作（draw /
+ * claimPrize / completeTask）未做对照、保持 web 头不动，别顺手扩过去——
+ * 只读端点在 web 头下实测 200，同样不改。完整探针见
+ * test/probe-dumate-checkin-30.js。
+ * 值与 dumate-audio.js 的桌面 console 头同一份来源，不另抄常量。
+ * 调用方经 eopts.account 传原始账号记录以便带上持久化的 X-Dumate-Device-Id
+ * （缺账号时省略该头，其余照发——离线测试走这条）。
+ */
+function desktopActivityHeaders(cookie, opts = {}) {
+  const h = {
+    'X-Dumate-Client-Type': 'desktop',
+    'dumate-version': audio.DUMATE_VERSION,
+    'User-Agent': audio.DESKTOP_UA,
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  const csrf = cookieUtil.extractCsrfToken(cookie);
+  if (csrf) h.csrftoken = csrf;
+  const account = opts && opts.account;
+  if (account) {
+    const deviceId = clientShape.ensureDeviceId(account);
+    if (deviceId) h['X-Dumate-Device-Id'] = deviceId;
+  }
+  return h;
 }
 
 function requestOnce(cookie, method, urlPath, body, opts, base) {
@@ -377,7 +413,9 @@ const api = {
   },
 
   async claimLoginBonus(cookie, eopts = {}) {
-    const res = await request(cookie, 'POST', '/api/dumate/points/loginBonus', undefined, eopts);
+    // 签到是活动写动作，必须带桌面形状头（issue #30，见 desktopActivityHeaders）
+    const headers = { ...desktopActivityHeaders(cookie, eopts), ...((eopts && eopts.headers) || {}) };
+    const res = await request(cookie, 'POST', '/api/dumate/points/loginBonus', undefined, { ...eopts, headers });
     if (!res.ok) return { ok: false, error: errOf(res), expired: res.expired };
     return { ok: true, result: pick(res) };
   },

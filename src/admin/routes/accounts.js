@@ -321,7 +321,9 @@ async function doCheckinOnce(account) {
     return ret;
   }
 
-  const res = await web.api.claimLoginBonus(account.cookie, { agent });
+  // 传 account 以便 claimLoginBonus 带该账号的 X-Dumate-Device-Id
+  // （issue #30：签到必须用桌面形状头，缺 device 头也仍是旧 web 形状）
+  const res = await web.api.claimLoginBonus(account.cookie, { agent, account });
   // 签到前先取一次积分快照，签完再取一次，差值就是这次签到发了多少。
   // 上游不返回金额，只能用余额差值——这是实测真值，不是估算。
   const afterPoints = res.ok ? await records.pointsSnapshot(account.cookie, account) : null;
