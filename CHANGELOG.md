@@ -8,6 +8,54 @@
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-21
+
+> 自 2.3.0 起 15 个提交：搭子签到 issue #30 桌面头修复、搭子 ASR 语音转写、
+> 2026-12-17 生态调研落地（限流/看门狗/请求体修形/图片内联/签到严格回读/
+> 账号健壮性/任务加固）、只读限流诊断、前端系统性巡检第 1~6 批、
+> 工程护栏（PR/push CI 双时区回归）与 Node 22 测试兼容修复。
+
+### Added
+
+- **搭子 ASR 语音转写**（P1-4）：新增 `src/dumate-audio.js` 离线协议模块，
+  `POST /v1/audio/transcriptions` 双通道分派（桌面 console 头取 sessionToken →
+  BOS 上传 → 预签名 GET → topspeed 识别）；管理端媒体页接入；真机探针修正
+  sessionToken 平铺形状与预签名只签 host。
+- **搭子 2026-12-17 生态调研落地**（`docs/LANDING-2026-12-17.md`）：
+  - P0-1 限流：`src/retry-after.js`（`guard-retry-after-ms` 毫秒优先）、
+    全账号 429 汇总 + 最小 `retryAfterMs`、全池软冷却短路；
+  - P0-2 流式正文看门狗：`src/sse-activity.js` 跨分片行状态机、前导 keepalive
+    扣住可换号、已提交流错误收尾（504 `sse_idle_timeout`）；
+  - P0-3 请求体修形：`src/dumate-body-fix.js`（tools schema/参数/图片内联）；
+  - P0-4 远程图片内联：`src/image-inline.js`（SSRF 私网拒绝、失败保原 URL）；
+  - P0-5 签到严格回读 + 集中单飞：`doCheckin` in-flight 去重，claim 后回读
+    `hasIssued=true` 且积分正差额才算 claimed；
+  - P1-2 账号/登录态健壮性：`src/cookie.js` 引号感知解析、302+Set-Cookie 轮换、
+    多 profile 导入、uid 身份冲突拒绝；P1-6 任务/抽奖加固：`src/task-caps.js`
+    每日上限、`bizOutcome` 严格判定、`X-Bce-Request-Id` 幂等键。
+- **只读限流诊断**（`rate_limit/check`）与探针死模型不进自动选档。
+- **搭子 denied 按账号累计**（会员号加入后重新露出）+ 403 `model_access_denied` 归模型级。
+- **前端系统性巡检 6 批**（68 文件、+4200/-503）：Qoder 锁池/登录弹窗轮询/假空态/
+  竞态/可访问性、配置安全/区域过滤/契约、会话/角色/时间口径与假成功、锁死/竞态/
+  假空态、dev:mock 假数据补齐、错误面/空态/竞态/写操作防重入 + viewer 权限。
+- **工程护栏**：`.github/workflows/ci.yml`（UTC + Asia/Shanghai 双时区回归）、
+  `run-all` 纳入顶层测试、9084 对齐。
+
+### Fixed
+
+- **搭子签到 410105「您当前版本无法参加此活动」**（#30）：web 头 POST
+  `/api/dumate/points/loginBonus` 被版本资格闸门拦；改带整套桌面形状头
+  （Client-Type + `dumate-version` + 桌面 UA + X-Requested-With + csrftoken +
+  Device-Id，单变量任一头不够）后签到成功（+500 分）。只读端点保持 web 头；
+  新增 `test/probe-dumate-checkin-30.js` 与 4 项离线单测。
+- **Node 22 CI 测试兼容**：`web-pool-resilience.test.js` 测试 helper 的 timer
+  不再 `unref`，修 Node 22 test runner 下 5 个流式用例 `cancelledByParent`。
+
+### Changed
+
+- 默认形态等细节见 `docs/LANDING-2026-12-17.md`。
+
+
 ## [2.3.0] - 2026-12-16
 
 > 自 2.2.0 起 24 个提交：搭子模型目录接入云端同步、用量页 TTFB/图片观测按模型与
@@ -192,7 +240,8 @@
 五通道（搭子 / 千问办公 / TRAE Work / Qoder / WorkBuddy）+ 三协议网关，逐批落地记录见
 [docs/LANDING-ARCHIVE-2026-11.md](docs/LANDING-ARCHIVE-2026-11.md)。
 
-[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.4.0
 [2.2.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.2.0
 [2.1.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.1.0
 [2.0.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.0.0
