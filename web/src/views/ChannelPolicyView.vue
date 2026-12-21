@@ -3,7 +3,7 @@
     <PageHeader title="通道风控" sub="并发帽 / 账号间隔 / 短故障重试 / 限流冷却上限 — 保存即热生效">
       <template #actions>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
-        <a-button v-if="isAdmin" type="primary" size="small" :loading="saving" @click="save">保存</a-button>
+        <a-button v-if="isAdmin" type="primary" size="small" :loading="saving" :disabled="!loaded" @click="save">保存</a-button>
         <TableDensitySwitch />
 </template>
     </PageHeader>
@@ -72,6 +72,7 @@
           <template v-else-if="column.key === 'ops'">
             <a-space>
               <a-popconfirm
+                v-if="isAdmin"
                 title="复位本通道所有冷却/熔断账号？"
                 description="会清空该通道的冷却与熔断状态，账号会立即重新进入选号池——若上游确实在限流，可能立刻再撞一次。"
                 ok-text="确认复位"
@@ -145,7 +146,7 @@
         <div class="text-xs text-slate-500">
           缓存：{{ imageBudget.cache.entries }} 条 / {{ imageBytesFmt(imageBudget.cache.bytes) }}
           （上限 {{ imageBytesFmt(imageBudget.cache.cap) }}）· 命中 {{ imageBudget.cache.hits }} / 未命中 {{ imageBudget.cache.misses }}
-          <a-button size="small" class="ghost-btn" style="margin-left: 8px" :loading="clearingCache" @click="clearImageCache">
+          <a-button v-if="isAdmin" size="small" class="ghost-btn" style="margin-left: 8px" :loading="clearingCache" @click="clearImageCache">
             清缓存
           </a-button>
         </div>
@@ -204,6 +205,9 @@ const { message } = App.useApp()
 const loadErr = ref('')
 const loading = ref(false)
 const saving = ref(false)
+// 至少成功读过一次才允许保存：首读失败时 channels=[]、面板是内置默认值，
+// 保存会把 throttleMaxMs/imageBudget 整体覆写成 0（等于清空已配置的上限）
+const loaded = ref(false)
 const reviving = ref('')
 const file = ref('')
 const channels = ref<ThrottleChannel[]>([])
@@ -318,11 +322,17 @@ function resetChannel(channel: string) {
   message.info(`${channel} 已标记为重置，点「保存」后生效`)
 }
 
+// 竞态守卫：手动「刷新」与保存后的自动重读会并发在途，慢的旧响应（尤其保存
+// 前的快照）晚到会把刚保存的表单值（maxEdge 等）回填回去——回填值与刚落盘的
+// 生效值不一致时，下一次保存还会被当作「没变化」而漏清压缩缓存
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   loadErr.value = ''
   try {
     const { data } = await throttleApi.get() as { data: ThrottleSnapshot }
+    if (seq !== loadSeq) return // 已有更新的请求发出，这次结果作废
     file.value = data.file || ''
     channels.value = data.channels || []
     throttleMaxMs.effective = data.throttleMaxMs?.value ?? 600000
@@ -352,10 +362,12 @@ async function load() {
         panel[ch.channel][k] = ch.knobs[k].panel
       }
     }
+    loaded.value = true
   } catch (e: any) {
+    if (seq !== loadSeq) return // 旧请求的慢失败不能盖到新结果上
     loadErr.value = e?.response?.data?.error || '读取风控参数失败'
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -365,6 +377,11 @@ function maxEdgeLooksWrong(v: number | null): boolean {
 }
 
 async function save() {
+  if (saving.value) return
+  if (!loaded.value) {
+    message.warning('风控参数尚未读取成功，不能保存内置默认值——先点右上角「刷新」重试')
+    return
+  }
   if (maxEdgeLooksWrong(imageForm.maxEdge)) {
     message.error('长边上限太小（1–63px 会把图缩成几像素）——填 0 表示不缩，或给一个 ≥ 64 的值')
     return

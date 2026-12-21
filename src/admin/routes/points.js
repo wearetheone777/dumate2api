@@ -53,8 +53,8 @@ function listAccounts() {
   const webAccounts = require('../../accounts');
   const webByAccountId = new Map();
   for (const w of webAccounts.load().accounts) {
-    const c = webAccounts.parseCookie(w.cookie);
-    const id = c['bce-login-accountid'] || w.uid || '';
+    const sum = webAccounts.cookieSummary(w.cookie);
+    const id = sum.account_id || w.uid || '';
     if (id) webByAccountId.set(id, w);
   }
 
@@ -246,7 +246,9 @@ const routes = [
       if (!force && cache.data && Date.now() - cache.at < CACHE_TTL_MS) {
         return sendJSON(res, 200, { ...cache.data, cached: true });
       }
-      const out = await fetchPoints();
+      // force 必须透传给 fetchPoints：否则 refresh=1 只跳过本层早退，fetchPoints
+      // 仍会命中同一个缓存，然后 cache.at 被刷新成现在——点刷新拿到旧数还延长了 TTL
+      const out = await fetchPoints({ force });
       if (!out.ok) return sendJSON(res, 502, { error: out.error });
       cache = { at: Date.now(), data: out.data };
       return sendJSON(res, 200, { ...out.data, cached: false });
@@ -301,12 +303,17 @@ const routes = [
     path: '/balance-timeline',
     handler: ({ res, req }) => {
       const q = (k) => decodeURIComponent((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
+      // limit<=0 在 balance-hist 里的语义是「不限」，但 `parseInt('0') || 200`
+      // 会把它改成 200：余额趋势页请求整窗（limit=0）时只拿到最新 200 行，
+      // 图与窗口消耗都少算。只有参数**缺省**才用 200，显式 0 原样透传。
+      const limitRaw = q('limit');
+      const limit = limitRaw === '' ? 200 : (Number.isFinite(parseInt(limitRaw, 10)) ? parseInt(limitRaw, 10) : 200);
       const r = balanceHist.timeline({
         account: q('account') || null,
         source: q('source') || null,
         from: Number(q('from')) || 0,
         to: Number(q('to')) || 0,
-        limit: parseInt(q('limit'), 10) || 200,
+        limit,
       });
       require('../auth').audit('admin', 'balance_timeline_read', q('account') || 'all', `${r.rows.length} 行`);
       return sendJSON(res, 200, { ok: true, ...r });

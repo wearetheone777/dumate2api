@@ -969,5 +969,13 @@ function createPool(opts = {}) {
 // 默认单例:web-pool（网关进程）与管理端共用同一份 pool-state.json。
 // flusher 周期 5s,进程退出由调用方调 close()（unref 过,不阻塞退出）。
 // hotSoftCooldown:软冷却基数热读 livecfg（仅生产单例,测试池保持对机器配置不敏感）。
-const pool = createPool({ file: STATE_FILE, hotSoftCooldown: true });
+// DUMATE_DUMATE_RATE_MAX_MS：显式限流头（guard-retry-after-ms）的软冷却封顶
+// 可配（2026-12-17 P0-1，上游实测可给 1h~14h；默认仍 2h，createPool 时定死、
+// 改它需重启网关）。
+const RATE_MAX_ENV = Number(process.env.DUMATE_DUMATE_RATE_MAX_MS);
+const pool = createPool({
+  file: STATE_FILE,
+  hotSoftCooldown: true,
+  ...(Number.isFinite(RATE_MAX_ENV) && RATE_MAX_ENV > 0 ? { softMaxMs: RATE_MAX_ENV } : {}),
+});
 module.exports = { createPool, pool, DEFAULTS, STATE_FILE, msUntilNext4AM };

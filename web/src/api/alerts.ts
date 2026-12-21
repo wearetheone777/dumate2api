@@ -137,5 +137,11 @@ export const ALERT_TUNING: Array<{ key: AlertConfigField; label: string; desc: s
 /** Prometheus 抓取地址（可选 token；脱敏展示用） */
 export const metricsPaths = {
   root: '/metrics',
+  /** 浏览器地址（展示/直接抓取用） */
   admin: '/api/admin/metrics',
+  /**
+   * 走共享 axios 实例时的相对路径。client 的 baseURL 已经是 `/api/admin`，
+   * 再传 `/api/admin/metrics` 会拼成 `/api/admin/api/admin/metrics`（404）。
+   */
+  adminRelative: '/metrics',
 }

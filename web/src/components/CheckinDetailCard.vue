@@ -177,8 +177,13 @@ const mkError = ref('')
 const mkNote = ref('')
 const mkNoteType = ref<'success' | 'warning' | 'error'>('success')
 
+// 「检查缺口」与「执行补签」可能并发：旧的 dryRun 结果晚到会把刚执行完的
+// 结果覆盖回「待补 N」，看起来像补签没生效。两者共用领号。
+let mkSeq = 0
+
 /** 只问「今天还差谁」，不动手（默认 dryRun） */
 async function previewMakeup() {
+  const seq = ++mkSeq
   mkLoading.value = true
   mkError.value = ''
   mkNote.value = ''
@@ -187,7 +192,8 @@ async function previewMakeup() {
   // 会被读成「已经查完了」
   mk.value = null
   try {
-    const { data } = await traeworkApi.checkinMakeup({ dryRun: true })
+    const { data } = await traeworkApi.checkinMakeup({ dryRun: true, region: regionStore.current })
+    if (seq !== mkSeq) return
     mk.value = data
     if (!data.ok && data.error) mkError.value = data.error
     else if (data.counts) {
@@ -198,19 +204,22 @@ async function previewMakeup() {
       mkNoteType.value = due ? 'warning' : 'success'
     }
   } catch (e: any) {
+    if (seq !== mkSeq) return
     mkError.value = e?.response?.data?.error || '检查失败'
   } finally {
-    mkLoading.value = false
+    if (seq === mkSeq) mkLoading.value = false
   }
 }
 
 /** 真的去补（只补缺口账号；账号之间由后端留间隔） */
 async function runMakeup() {
+  const seq = ++mkSeq
   mkRunning.value = true
   mkError.value = ''
   mkNote.value = ''
   try {
-    const { data } = await traeworkApi.checkinMakeup({ dryRun: false })
+    const { data } = await traeworkApi.checkinMakeup({ dryRun: false, region: regionStore.current })
+    if (seq !== mkSeq) return
     mk.value = data
     mkRan.value = data.ran || []
     const s = data.summary
@@ -237,9 +246,10 @@ async function runMakeup() {
     // 补完刷新日历，让「今日已签」立刻反映出来
     await load()
   } catch (e: any) {
+    if (seq !== mkSeq) return
     mkError.value = e?.response?.data?.error || '补签失败'
   } finally {
-    mkRunning.value = false
+    if (seq === mkSeq) mkRunning.value = false
   }
 }
 

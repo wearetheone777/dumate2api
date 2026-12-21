@@ -665,7 +665,13 @@ const routes = [
     path: '/checkin',
     handler: async ({ res, body }) => {
       const id = body && body.id;
-      const list = id ? [authStore.get(id)].filter(Boolean) : authStore.findUsable();
+      // 批量签到按区域：国内/国际两套账号不通用，原实现会从国际视图签国内号
+      const regionRaw = String((body && body.region) || '').toLowerCase();
+      const region = regionRaw === 'cn' || regionRaw === 'intl' ? regionRaw : '';
+      const { regionOfAccount } = require('../../account-region');
+      const list = id
+        ? [authStore.get(id)].filter(Boolean)
+        : authStore.findUsable().filter((a) => !region || regionOfAccount('qoder', a) === region);
       if (!list.length) return sendJSON(res, 200, { ok: false, error: '没有可用账号' });
       const results = [];
       for (const a of list) {

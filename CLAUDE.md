@@ -13,7 +13,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | DuMate 后端 | 8980 | `upstream-launcher.js` 拉起 | 真实模型链路 |
 | **网关** | 9080 | **`src/server.js`** | 对外服务，给 cc-switch / Codex / Claude Code 长期用 |
 | 管理端 | 9081 | `src/admin/server.js` | 管理 API（`/api/admin/*`）+ 托管 `web/dist`，读 9080 |
-| 多账号网关 | 9084 | `src/web-gateway.js` | 网页凭证跑模型（主网关 `DUMATE_DUMATE_SOURCE=web` 默认承接同链路后按需保留；`src/mcp-server.js` 头注释称该 9084 进程「已废弃」，其入口 web-gateway.js 仍可跑） |
+| 多账号网关（遗留） | 9084 | `src/web-gateway.js` | 网页凭证跑模型的遗留独立入口（按需启动；主网关 `DUMATE_DUMATE_SOURCE=web` 默认已承接同链路。对外 OpenAI / Anthropic / Google，不含 Responses；Anthropic 工具调用 2026-12-17 起请求侧也走 native） |
 | MCP / CLI | stdio（无端口） | `src/mcp-server.js` | MCP 宿主 / 终端管道直用搭子：进程内调 web-pool（多账号轮询 + 故障转移全套复用），**不经 keys.js 鉴权**——stdio 边界即信任边界 |
 
 > **端口只有一套默认值：网关 9080 / 管理端 9081。** 2026-11 起取消了「稳定版 9080 / 开发版 9082」双轨：
@@ -63,6 +63,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | 凭证、账号显示名、桌面→网页回落 | `docs/CREDENTIALS-ACCOUNTS.md` |
 | 模型清单 / 思考档位 / 积分分池（2026-11-15 融合） | `docs/FUSION-LANDING-2026-11-15.md`（调研：`docs/GITHUB-DUMATE-RESEARCH-2026-11-15.md`） |
 | **TRAE 调研（2026-11-16）的落地总览 + 发布评估** | `docs/LANDING-2026-11-16.md`（调研：`docs/GITHUB-TRAE-RESEARCH-2026-11-16.md`）。**问「这一轮做了什么/能不能发版」先看它** |
+| **搭子生态调研（2026-12-17）的落地总览** | `docs/LANDING-2026-12-17.md`（P0 限流/看门狗/修形/图内联/签到回读 + P1-1 官方头默认 + P1-2 账号/Cookie/302 轮换 + P1-3 可用性探针 + P1-6 任务抽奖加固；真机探针已执行） |
 | 完整使用说明（面向使用者，非开发向） | `docs/USER_MANUAL.md` |
 | **2026-11 各落地批次全文**（实测依据、验证命令、踩坑细节；2026-11-23 从 CLAUDE.md 逐字归档） | `docs/LANDING-ARCHIVE-2026-11.md`。**查某项行为「为什么是这样」先看它** |
 | **离线验证脚本索引**（改完哪块该单点跑哪个脚本、它锁哪条不变量、两个共同坑） | `docs/TEST-INDEX.md`。全部 `test/verify-*.js` 由 `npm run verify` 自动发现，**不用照它手抄整套回归** |
@@ -115,7 +116,7 @@ npm start                  # 启动网关（默认 9080，会自动拉起 DuMate
 npm run admin              # 启动管理端（默认 9081）
 npm test                   # 全量单测（test/*.test.js + test/unit/*.test.js）——**离线**，不需要任何运行中的服务
 npm run test:smoke         # 旧 smoke 断言套件（node test/smoke.js），直接打 9080，需先起网关
-npm run verify             # 全量回归聚合器（node test/run-all.js）：单测 + 全部离线 verify 脚本，全绿才算过
+npm run verify             # 全量回归聚合器（node test/run-all.js）：unit + 顶层 test/*.test.js + 全部离线 verify 脚本，全绿才算过
 node test/run-all.js --live        # verify 追加需要运行中服务的用例（verify-ccswitch 打 9080）
 node test/run-all.js --only qoder  # 只跑名字含 qoder 的 verify 脚本
 npm run mcp                # MCP stdio 模式（挂进 Claude Desktop 等 MCP 宿主）
@@ -124,14 +125,14 @@ npm run mock               # 启动假上游（端口 52890），离线自测用
 node test/probe-oai.js         # 只打 OpenAI 格式的流式探测，直接看原始 SSE
 node test/probe-anth.js        # 只打 Anthropic 格式的流式探测（含 x-api-key / anthropic-version 头）
 node src/admin/server.js --reset-admin --password=xxxxxx   # 重设管理员口令
-node src/web-gateway.js    # 启动多账号网关（默认 9084，按需）
+node src/web-gateway.js    # 启动遗留多账号网关（默认 9084，按需）
 node test/traework-login.js login|checkin|chat   # TRAE 命令行自测（交互式，见下）
 node test/qoder-cli.js login [cn|global]|status|models|quota|checkin|chat|remove   # Qoder 命令行自测（同定位；先 login）
 cd web && npm run dev      # 前端开发（Vite 5173，/api 代理到 9081）
 cd web && npm run build    # 前端构建（vue-tsc 类型检查 + vite build → web/dist）
 ```
 
-**单测与 verify 全部离线**：每个用例自带 `DUMATE_POOL_STATE` 临时文件隔离（读 livecfg 的模块在测试里必须钉住 `DUMATE_ADMIN_DATA`，否则本机面板配置会让断言机器相关）。**两者覆盖面不同，发布前都要绿**：`npm run verify` 的单测步只扫 `test/unit/`；顶层 `test/*.test.js`（pool / cors / keepalive / integration 等约 17 个）只在 `npm test` 里跑。全量跑偶有因并发负载/环境串扰失败的，**单跑复核——单跑绿就不是回归**（多次验证过的模式）。
+**单测与 verify 全部离线**：每个用例自带 `DUMATE_POOL_STATE` 临时文件隔离（读 livecfg 的模块在测试里必须钉住 `DUMATE_ADMIN_DATA`，否则本机面板配置会让断言机器相关）。**覆盖面**：`npm test` = 顶层 `test/*.test.js` + `test/unit/*.test.js`；`npm run verify`（`node test/run-all.js`）现包含同一批单测 + 顶层测试 + 全部 `verify-*.js`（2026-12-17 前漏了顶层约 17 个，只有 `npm test` 跑它们；PR/push CI `.github/workflows/ci.yml` 与 release 共用这条命令，并在 UTC / Asia/Shanghai 双时区各跑一遍）。全量跑偶有因并发负载/环境串扰失败的，**单跑复核——单跑绿就不是回归**（多次验证过的模式）。
 
 **`test/traework-login.js` 是不开管理端也能验证 TRAE 通道的入口**：`login` 生成授权链接（粘回调落盘）→ `checkin` 签到并查额度 → `chat "你好"` 发一条对话。凭证由它自己走 OAuth 换取，不依赖 TRAE 客户端。排查「TRAE 到底通不通」时比在界面里点更快。
 
@@ -194,7 +195,7 @@ DUMATE2API_PORT=9080 node src/server.js
 它锁的是哪条不变量、以及两个共同坑（repair 系列**用例之间要 `pool.revive()`**，
 `verify-qoder-error-surface.js` **必须自带临时池文件**否则后续用例选不到账号）。
 **不需要照它手动执行**：全部 `test/verify-*.js` 由 `npm run verify` 自动发现并跑，
-`test/unit/*.test.js` 与顶层 `test/*.test.js` 由 `npm test` 跑。每项行为的实测依据与
+`test/unit/*.test.js` 与顶层 `test/*.test.js` 由 `npm test` 跑（两者 2026-12-17 起也已纳入 `npm run verify`）。每项行为的实测依据与
 口径推导在对应通道文档（Qoder 2026-11-08 融合批、P2-19/P2-20、P2-24 协议杂项批、
 P1-10 订阅周期、P2-17 用量分析、P2-21 安全加固——全在 `docs/CHANNEL-QODER.md` 同名节）。
 两个**行为回归锚**值得单记：`verify-qoder-read-idle.js` 锚住「运行期配置改成现读」，
@@ -272,9 +273,12 @@ Claude Code ── Anthropic ───────┼──→ 网关 :9080 ─�
 工具调用转成结构化 `tool_use` 块交给 Claude Code。旧实现把搭子当「上游不支持
 function calling」而降级成 `[Tool Use: 名字]` 文本，那是历史能力误判，不是上游边界。
 
-**唯一保留文本降级的入口是 9084 多账号网关**（`src/web-gateway.js`）：它的流式
-翻译器只发 text/thinking 块、没有 `tool_use`，开 native 会让工具调用在流式路径上
-被丢掉。补完那个翻译器之前不要改它。
+**9084 多账号网关的 Anthropic 工具调用也已补齐**（`src/web-gateway.js`）：
+2026-11-04 补了响应侧 `translateStreamToAnthropic` 的 `tool_use` 块，但请求侧
+`anthropicToOpenAI(anthropicReq)` 仍漏传 `{ nativeTools: true }`——tools 继续被
+缺省降级成文本（2026-12-17 修正）。`src/anthropic.js` 的文本降级模式现网已无
+调用方，仅留作兼容/测试（`test/verify-anth-tools.js` 覆盖两模式；9084 整条非流式
+链路由 `test/unit/web-gateway-anthropic-tools.test.js` 锁住；真机冒烟仍待补）。
 
 **图像同样全入口保真**：2026-10-31 真机实证上游认 OpenAI 标准 `image_url` part
 （data URI，网页凭证与桌面链路一致、能正确识别图像内容），四个翻译入口全部保真
@@ -323,7 +327,7 @@ OpenAI 的 `prompt_tokens` **含**缓存，Anthropic 的 `input_tokens` **不含
 part（data URI），网页凭证与桌面链路一致且能正确识别内容。翻译层全入口保真
 （含 anthropic 搭子分支），压回逻辑已删。测试图别用 8x8 退化尺寸（撞千帆
 internal_error）。**原生工具调用也已支持**（2026-10-31 实测，推翻旧结论）：
-Anthropic 入口一律 `nativeTools: true`，细节与 9084 的例外见上文「协议翻译层」节。
+Anthropic 入口一律 `nativeTools: true`（9084 请求侧 2026-12-17 已补齐），细节见上文「协议翻译层」节。
 
 **第二条端点：千帆原生透传 `/gateway/v2/chat/completions`**（2026-10-31 实测）。
 与应用链路 `/gateway/apis/v1/chat/completions` 的能力边界不同：
@@ -664,6 +668,7 @@ per-key 限流（低价值场景）。
 | `*-trash.json` | 五个账号回收站（批次十六，`web-accounts-trash.json` / `qwenwork-` / `traework-` / `qoder-` / `workbuddy-accounts-trash.json`）：软删除的记录整体搬到这里（**凭据原样保留**，30 天可恢复），live 账号文件根本不含回收站成员——pool/keepalive/FEFO 等消费方零改动。不在备份分区表里（trash 是暂存区不是配置）；解析失败时全部写路径拒绝（宁可不写） |
 | `activity.jsonl` | 统一操作记录（签到/任务/抽奖），按时间排序 |
 | `task-runs.jsonl` / `task-scheduler.json` | 任务执行历史 / 轮询配置 |
+| `task-caps.json` | 任务/抽奖每账号每日上限计数（北京日界；complete 10 / query 3 / draw 3，过日自动归零，`src/task-caps.js`） |
 | `auto-checkin.json` | 自动签到配置 |
 | `qwenwork-credits.jsonl` | 千问积分归因（每请求一条，带 `req_id` 与请求日志配对） |
 | `qwenwork-daypeak.json` | 千问每日额度观测峰值的**历史遗留文件**（用于推断「每日上限」）。2026-11-02 起不再读写——上游已停发每日额度，峰值法的前提不成立。文件可安全删除 |
@@ -707,8 +712,8 @@ per-key 限流（低价值场景）。
 |---|---|
 | `dumate-web.js` | 网页端 API 封装（签到 / 任务 / 抽奖 / 积分）。**网关闭包内**——回落链路靠它调网页接口 |
 | `accounts.js` | 网页账号存储，cookie **明文存**（必须原样重放）。**网关闭包内**（`web-pool.js` 依赖）。显示名解析 `displayName()` / 对外序列化 `toPublic()` 都在这里，见 `docs/CREDENTIALS-ACCOUNTS.md` |
-| `web-pool.js` | 网页凭证账号池，轮询 + 故障转移。**被两个入口共用**：9084 独立网关 + 9080 的回落链路 |
-| `web-gateway.js` | 9084 独立网关，用网页凭证跑模型（独立进程，不进网关加载闭包） |
+| `web-pool.js` | 网页凭证账号池，轮询 + 故障转移。**被两个入口共用**：9084 遗留独立网关 + 9080 的回落链路 |
+| `web-gateway.js` | 9084 遗留独立网关（按需启动），用网页凭证跑模型（独立进程，不进网关加载闭包） |
 | `task-runner.js` / `task-scheduler.js` | 任务自动跑 + 后台轮询（纯管理端） |
 | `records.js` | 统一操作记录（签到/任务/抽奖）。**纯管理端**——网关不加载它 |
 | `points-agg.js` | 额度包聚合（按来源 / 按发放日 / 临期 / 已过期未用完）。**纯管理端**。本地后端与网页账号拿到的是同一份额度包结构但字段来源不同，两份都要得出同样的派生视图——收敛在这里，否则「一边按到期日、一边按发放日判断还在不在发」这种口径漂移必然发生 |

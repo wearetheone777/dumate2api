@@ -86,6 +86,8 @@ import StatusTag from '@/components/StatusTag.vue'
 import TokenExpiryTag from '@/components/TokenExpiryTag.vue'
 import LastErrorCell from '@/components/LastErrorCell.vue'
 import { channelStore, isQoder } from '@/stores/channel'
+import { regionParam, regionStore } from '@/stores/region'
+import { nowTick } from '@/utils/clock'
 import { qoderApi } from '@/api/qoder'
 import type { QoderStatus } from '@/api/qoder'
 
@@ -108,11 +110,12 @@ const soonestAt = computed(() => {
   if (!list.length) return null
   return Math.min(...list.map((a) => a.expiresAt as number))
 })
+// 读 nowTick 让「还有 1 分钟到期」在页面停留期间自动翻成临期/已过期
 const soonestSoon = computed(
-  () => !!soonestAt.value && soonestAt.value - Date.now() < 24 * 3600 * 1000,
+  () => !!soonestAt.value && soonestAt.value - nowTick.value < 24 * 3600 * 1000,
 )
 const anyRefreshExpired = computed(
-  () => rows.value.some((a) => a.enabled && !!a.refreshExpiresAt && Date.now() >= a.refreshExpiresAt),
+  () => rows.value.some((a) => a.enabled && !!a.refreshExpiresAt && nowTick.value >= a.refreshExpiresAt),
 )
 
 const columns = [
@@ -130,23 +133,30 @@ function goAccounts() {
   router.push('/web-accounts')
 }
 
+// 登录态也按区域取：不带 region 后端回全量账号，国际视图会混进国内号。
+// 切区域时旧区的慢响应不能覆盖新视图（领号判废）。
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   try {
-    const { data } = await qoderApi.status()
+    const { data } = await qoderApi.status(regionParam() as 'cn' | 'intl' | undefined)
+    if (seq !== loadSeq) return
     status.value = data
     loadErr.value = ''
   } catch (e: any) {
+    if (seq !== loadSeq) return
     loadErr.value = e?.response?.data?.error || e?.message || '读取失败'
     status.value = {
       ready: false, error: e?.response?.data?.error || e?.message || '读取失败',
       accounts: 0, needsClient: false, mode: 'multi', modeNote: '', rows: [],
     }
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
 onMounted(load)
 watch(() => channelStore.current, (v) => { if (isQoder(v)) load() })
+watch(() => regionStore.current, () => { if (isQoder()) load() })
 </script>

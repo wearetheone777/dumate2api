@@ -22,16 +22,16 @@
           style="width: 128px; max-width: 100%"
           :options="sortOptions"
         />
-        <a-button size="small" class="ghost-btn" :loading="loading" :disabled="readonly || !enabledCount" @click="checkinAll">
+        <a-button v-if="!isIntl" size="small" class="ghost-btn" :loading="loading" :disabled="readonly || !enabledCount" @click="checkinAll">
           {{ groupFilter ? `签到「${groupFilter}」组` : '一键签到' }}
         </a-button>
         <!-- 成长任务补领（/tasks/sweep）：accept 幂等报名 + claim 完成未领 +
              连登兑换。后端 /tasks/* 一直在、界面此前没有入口（2026-11-29 补）。
              按结果提示要带「企业号跳过」——那是后端闸门，不是失败。 -->
-        <a-popconfirm v-if="!isIntl" :title="`一次性对 ${enabledCount} 个可用账号报名并领取全部可领奖励（不可撤回）？`" @confirm="sweepTasks">
+        <a-popconfirm v-if="!isIntl && !readonly" :title="`一次性对 ${enabledCount} 个可用账号报名并领取全部可领奖励（不可撤回）？`" @confirm="sweepTasks">
           <a-button size="small" class="ghost-btn" :loading="tasksSweepLoading" :disabled="!enabledCount">成长任务补领</a-button>
         </a-popconfirm>
-        <TrashButton channel="workbuddy" @restored="load" />
+        <TrashButton v-if="!readonly" channel="workbuddy" @restored="load" />
         <a-button size="small" class="ghost-btn" :loading="loading" @click="load">刷新</a-button>
         <AccountTransferCard v-if="!readonly" @imported="load" />
         <a-button v-if="!readonly" type="primary" size="small" :loading="oauthLoading" :disabled="oauthPolling" @click="startOauthLogin">
@@ -64,7 +64,7 @@
     </a-alert>
 
     <a-alert
-      v-if="status && !status.ready"
+      v-if="status && !status.ready && !isEmptyPoolError(status.error)"
       type="warning"
       show-icon
       :message="status.error || '通道不可用'"
@@ -105,20 +105,23 @@
         <span v-if="creditsAt" class="text-xs" :class="creditsStale ? 'text-orange-700' : 'text-slate-400'">
           额度更新于 {{ relTime(creditsAt, nowTick) }}<template v-if="creditsStale">（已过期，点刷新重取）</template>
         </span>
-        <span v-else class="text-xs text-slate-400">额度尚未读取</span>
+        <span v-else-if="!creditsErr" class="text-xs text-slate-400">额度尚未读取</span>
+        <span v-if="creditsErr" class="text-xs text-red-600">额度读取失败：{{ creditsErr }}</span>
       </div>
 
       <!-- 三态：加载中（skeleton）/ 通道不可用（status.error 见上方横幅）/
            筛选太窄（分组）/ 真没账号。分组筛选下无结果与「没账号」是
            两件事——前者放宽分组就有，后者得去登录 -->
       <a-empty v-if="!filteredRows.length && !loading"
-        :description="status && !status.ready
+        :description="status && !status.ready && !isEmptyPoolError(status.error)
           ? `通道不可用，账号列表读不到：${status.error || '未知原因'}`
           : groupFilter
             ? `分组「${groupFilter}」下没有账号——换个分组或清掉分组筛选再看`
             : `还没有${isIntl ? '国际' : '国内'}版账号`">
-        <a-button type="primary" :loading="oauthLoading" @click="startOauthLogin">浏览器登录添加账号</a-button>
-        <a-button class="ml-2" @click="importOpen = true">其他方式导入</a-button>
+        <template v-if="!readonly">
+          <a-button type="primary" :loading="oauthLoading" @click="startOauthLogin">浏览器登录添加账号</a-button>
+          <a-button class="ml-2" @click="importOpen = true">其他方式导入</a-button>
+        </template>
       </a-empty>
 
       <a-skeleton v-if="loading && !filteredRows.length" active :paragraph="{ rows: 4 }" />
@@ -202,7 +205,7 @@
               <a-button v-if="!readonly && !isIntl" size="small" :loading="busy[a.id]" @click="checkin(a)">签到</a-button>
               <a-button size="small" @click="openDetail(a)">详情</a-button>
               <a-popconfirm v-if="!readonly" title="删除并移入回收站（30 天内可恢复）？" @confirm="remove(a)">
-                <a-button size="small" danger>删除</a-button>
+                <a-button size="small" danger :disabled="busy[a.id]">删除</a-button>
               </a-popconfirm>
             </div>
 
@@ -273,17 +276,17 @@
       <a-divider plain class="text-xs text-slate-400">或手动粘贴 token</a-divider>
       <a-form layout="vertical">
         <a-form-item label="accessToken">
-          <a-textarea v-model:value="tokenForm.accessToken" :rows="2" placeholder="粘贴 access token" />
+          <a-textarea v-model:value="tokenForm.accessToken" aria-label="accessToken" :rows="2" placeholder="粘贴 access token" />
         </a-form-item>
         <a-form-item label="refreshToken">
-          <a-textarea v-model:value="tokenForm.refreshToken" :rows="2" placeholder="粘贴 refresh token" />
+          <a-textarea v-model:value="tokenForm.refreshToken" aria-label="refreshToken" :rows="2" placeholder="粘贴 refresh token" />
         </a-form-item>
         <div class="grid grid-cols-2 gap-2">
           <a-form-item label="uid（可选，缺失用 token 尾做占位）">
-            <a-input v-model:value="tokenForm.uid" placeholder="uid" />
+            <a-input v-model:value="tokenForm.uid" aria-label="uid（可选）" placeholder="uid" />
           </a-form-item>
           <a-form-item label="昵称（可选）">
-            <a-input v-model:value="tokenForm.nickname" placeholder="nickname" />
+            <a-input v-model:value="tokenForm.nickname" aria-label="昵称（可选）" placeholder="nickname" />
           </a-form-item>
         </div>
         <div class="text-xs text-slate-400 mb-2">accessToken 与 refreshToken 都必填；uid / 昵称可选（不填 uid 会用 token 尾做占位）。</div>
@@ -340,7 +343,7 @@
 
     <!-- 改名：PATCH /accounts/:id 的 nickname 字段此前没有入口 -->
     <a-modal v-model:open="renameOpen" title="修改昵称" @ok="doRename" :confirm-loading="renameLoading" ok-text="保存" cancel-text="取消">
-      <a-input v-model:value="renameValue" placeholder="昵称（留空恢复为 UID 显示）" @press-enter="doRename" />
+      <a-input v-model:value="renameValue" aria-label="昵称" placeholder="昵称（留空恢复为 UID 显示）" @press-enter="doRename" />
     </a-modal>
 
     <!-- 出站代理：http://[user:pass@]host[:port]。保存时后端 normalize 校验，
@@ -365,6 +368,7 @@
       </a-alert>
       <a-input
         v-model:value="proxyValue"
+        aria-label="出站代理地址"
         placeholder="http://user:pass@host:port（留空保存 = 清除）"
         @press-enter="doSaveProxy"
       />
@@ -384,6 +388,7 @@
     >
       <a-auto-complete
         v-model:value="groupValue"
+        aria-label="分组名"
         :options="groupOptions"
         placeholder="组名（留空保存 = 移出分组）"
         @press-enter="doSaveGroup"
@@ -763,6 +768,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { isEmptyPoolError } from '@/utils/accountErr'
 import { App } from '@/components/antd'
 import { EditOutlined, GlobalOutlined, TagsOutlined } from '@ant-design/icons-vue'
 import LabSelect from '@/components/LabSelect.vue'
@@ -880,7 +886,8 @@ const sweepDetail = ref<string[]>([])
 const subText = computed(() => {
   const r = isIntl.value ? '国际版' : '国内版'
   if (!status.value) return `WorkBuddy ${r}账号（多账号，可增删）`
-  if (!status.value.ready) return `WorkBuddy ${r}账号 · 通道不可用`
+  // 空池（还没加账号）是正常态，不该在页头断言「通道不可用」
+  if (!status.value.ready && !isEmptyPoolError(status.value.error)) return `WorkBuddy ${r}账号 · 通道不可用`
   return `WorkBuddy ${r}账号 · 可用 ${status.value.accounts} 个`
 })
 
@@ -957,6 +964,7 @@ function openRename(a: WorkBuddyAccount) {
   renameOpen.value = true
 }
 async function doRename() {
+  if (renameLoading.value) return
   if (renameId == null) return
   renameLoading.value = true
   try {
@@ -982,6 +990,7 @@ function openProxy(a: WorkBuddyAccount) {
   proxyOpen.value = true
 }
 async function doSaveProxy() {
+  if (proxyLoading.value) return
   if (proxyRow.value == null) return
   proxyLoading.value = true
   try {
@@ -1007,6 +1016,7 @@ function openGroup(a: WorkBuddyAccount) {
   groupOpen.value = true
 }
 async function doSaveGroup() {
+  if (groupLoading.value) return
   if (groupRow.value == null) return
   groupLoading.value = true
   try {
@@ -1085,13 +1095,18 @@ function busyColor(level: string) {
 // 成长中心（只读）：一次打 5 个只读上游端点，**只按需触发**，不进轮询
 const growth = ref<WorkBuddyGrowth | null>(null)
 const growthLoading = ref(false)
+// 成长中心是区域专属读数（国内有接口、国际版 404）：切区域/慢响应都要判废
+let growthSeq = 0
 async function loadGrowth() {
+  const seq = ++growthSeq
+  const r = regionParam() as 'cn' | 'intl' | undefined
   growthLoading.value = true
   try {
-    const r = regionParam() as 'cn' | 'intl' | undefined
     const { data } = await workbuddyApi.growth({ region: r })
+    if (seq !== growthSeq) return // 区域已切换，旧区读数不落库
     growth.value = data
   } catch (e: any) {
+    if (seq !== growthSeq) return
     growth.value = {
       ok: false, region: 'cn', streak: null, heatmap: null, tasks: null,
       energy: null, buddyQuota: null, errors: {},
@@ -1099,17 +1114,22 @@ async function loadGrowth() {
       note: '', at: Date.now(),
     }
   } finally {
-    growthLoading.value = false
+    if (seq === growthSeq) growthLoading.value = false
   }
 }
+let busySeq = 0
 async function loadBusy(explicit = false) {
   if (!explicit && busyInfo.value) return
+  const seq = ++busySeq
   busyLoading.value = true
   try {
     const r = regionParam() as 'cn' | 'intl' | undefined
     const { data } = await workbuddyApi.busy({ region: r })
+    // 国内在途时切到国际：旧区（或国际 404 的失败态）的慢响应不能盖到新区
+    if (seq !== busySeq) return
     busyInfo.value = data
   } catch (e: any) {
+    if (seq !== busySeq) return
     // 失败也留一条可解释的状态：静默不动会让人以为「没拥挤」
     busyInfo.value = {
       ok: false, region: 'cn', models: [], levels: {}, crowded: [],
@@ -1117,7 +1137,7 @@ async function loadBusy(explicit = false) {
       error: e?.response?.data?.error || e?.message || '探测失败', note: '', at: Date.now(),
     }
   } finally {
-    busyLoading.value = false
+    if (seq === busySeq) busyLoading.value = false
   }
 }
 
@@ -1169,6 +1189,7 @@ async function loadAutomation() {
 }
 
 async function saveAutock(patch: { enabled?: boolean; hour?: number; minute?: number; jitter_minutes?: number }) {
+  if (autockSaving.value) return
   autockSaving.value = true
   try {
     const { data } = await workbuddyApi.saveAutocheckin(patch)
@@ -1206,6 +1227,7 @@ async function runAutock() {
 }
 
 async function saveGuard(patch: { enabled?: boolean; threshold?: number; creditFloor?: number }) {
+  if (guardSaving.value) return
   guardSaving.value = true
   try {
     const { data } = await workbuddyApi.saveGuard(patch)
@@ -1224,6 +1246,7 @@ async function saveGuard(patch: { enabled?: boolean; threshold?: number; creditF
 }
 
 async function saveRestr(patch: Partial<WorkBuddyRestrictionConfig>) {
+  if (restrSaving.value) return
   restrSaving.value = true
   try {
     const { data } = await workbuddyApi.saveRestrictionConfig(patch)
@@ -1242,6 +1265,7 @@ async function saveRestr(patch: Partial<WorkBuddyRestrictionConfig>) {
 // 接口在 /auto-checkin 前缀下（与搭子网页池共用），前端放在这里只是因为它
 // 从 WorkBuddy 账号页操作。**开关/间隔/跑一轮**三件事，与后端 snapshot() 一一对应。
 async function saveBref(patch: { enabled?: boolean; minutes?: number }) {
+  if (brefSaving.value) return
   brefSaving.value = true
   try {
     const { data } = await workbuddyApi.saveBalanceRefresh(patch)
@@ -1262,8 +1286,14 @@ async function runBref() {
     const { data } = await workbuddyApi.runBalanceRefresh()
     // 后端 run-now 是**同步**跑完才返回（一轮串行限速，账号多时要几十秒），
     // 所以这里直接用返回值刷新展示，不再轮询
-    if (data && (data as any).skipped === 'already_running') {
+    const d = (data || {}) as any
+    if (d.skipped === 'already_running') {
       message.info('上一轮还在跑，等它结束')
+    } else if (d.accounts > 0 && !d.ok_count) {
+      // 全部账号查询失败不是「巡检完成」：快照没有更新
+      message.warning(`巡检完成，但 ${d.accounts} 个账号全部查询失败（快照未更新，见排程状态）`)
+    } else if (d.fail_count) {
+      message.warning(`巡检完成：成功 ${d.ok_count ?? 0}，失败 ${d.fail_count}`)
     } else {
       message.success('巡检完成')
     }
@@ -1302,6 +1332,8 @@ const lastCreditsSnap = ref<unknown>(undefined)
 // 额度数据的取得时刻（**只在真的取了额度时**推进）。轮询不取额度，
 // 所以它不动——界面据此如实标「额度更新于 N 分钟前」。
 const creditsAt = ref<number | null>(null)
+// 额度查询失败原因：失败不能只表现成「额度未查询」，那看起来像没点刷新
+const creditsErr = ref('')
 // 超过这个时长就把「额度更新于…」标橙：分钟级的数据放到 5 分钟已经该重取
 const CREDITS_STALE_MS = 5 * 60 * 1000
 // 每 15 秒的轮询会推进 status，但 creditsAt 不会变；用同一个 tick 驱动的
@@ -1336,7 +1368,8 @@ async function load(opts: { silent?: boolean; credits?: boolean } = {}) {
     // 一起等，上游一慢整页挂骨架条 + 「共 0 个」+「额度尚未读取」，看起来像
     // 没有账号（实测截图就是这副样子）。额度什么时候到什么时候填。
     const creditsReq = withCredits
-      ? workbuddyApi.credits(r).catch(() => ({ data: { count: 0, rows: [] } }))
+      // __err 只是给下面的「新鲜度」判断用：失败的空结果不能冒充「刚查过」
+      ? workbuddyApi.credits(r).catch((e: any) => ({ data: { count: 0, rows: [] }, __err: e }))
       : null
     const s = await workbuddyApi.status(r).catch((e: any) => ({
       data: { ready: false, error: e?.message || '读取失败', accounts: 0, mode: 'multi' as const, modeNote: '', rows: [] },
@@ -1351,14 +1384,22 @@ async function load(opts: { silent?: boolean; credits?: boolean } = {}) {
     loading.value = false
     const c = await creditsReq
     if (seq !== loadSeq) return
-    if (c && !sameSig(c.data, lastCreditsSnap.value)) {
-      lastCreditsSnap.value = c.data
-      credits.value = c.data
-      // 只有真的取了额度才推进时刻。签名相同也算「刚确认过」——上游给的
-      // 就是同一个值，说它「更新于刚刚」是诚实的。
-      creditsAt.value = Date.now()
+    if (c && (c as any).__err) {
+      // 查询失败：不推进 creditsAt（否则页头会说「额度更新于 刚刚」），
+      // 把原因显式留在页面上
+      const e = (c as any).__err
+      creditsErr.value = e?.response?.data?.error || e?.message || '额度查询失败'
     } else if (c) {
-      creditsAt.value = Date.now()
+      creditsErr.value = ''
+      if (!sameSig(c.data, lastCreditsSnap.value)) {
+        lastCreditsSnap.value = c.data
+        credits.value = c.data
+        // 只有真的取了额度才推进时刻。签名相同也算「刚确认过」——上游给的
+        // 就是同一个值，说它「更新于刚刚」是诚实的。
+        creditsAt.value = Date.now()
+      } else {
+        creditsAt.value = Date.now()
+      }
     }
   } finally {
     if (seq === loadSeq) {
@@ -1385,16 +1426,22 @@ async function toggle(a: WorkBuddyAccount, v: boolean) {
 }
 
 async function remove(a: WorkBuddyAccount) {
+  // 在途防重：连点删除会发两次请求，第二次对已删除的账号只会报一个假错误
+  if (busy[a.id]) return
+  busy[a.id] = true
   try {
     await workbuddyApi.removeAccount(a.id)
     message.success('已移入回收站（30 天内可恢复）')
     await load()
   } catch (e: any) {
     message.error(e?.response?.data?.error || e?.message || '删除失败')
+  } finally {
+    busy[a.id] = false
   }
 }
 
 async function checkin(a: WorkBuddyAccount) {
+  if (busy[a.id]) return
   busy[a.id] = true
   try {
     const { data } = await workbuddyApi.checkin(a.id)
@@ -1418,10 +1465,14 @@ async function checkin(a: WorkBuddyAccount) {
 }
 
 async function checkinAll() {
+  if (loading.value) return
   loading.value = true
+  // 重跑前清旧横幅：一次失败后旧「全部完成」仍挂着，会被读成本轮也成功
+  checkinMsg.value = ''
+  checkinDetail.value = []
   try {
     // 选中分组时只签该组（M2.4）；不选中 = 全部可用账号
-    const { data } = await workbuddyApi.checkin(undefined, groupFilter.value || undefined)
+    const { data } = await workbuddyApi.checkin(undefined, groupFilter.value || undefined, regionStore.current)
     if (data && data.ok === false) {
       checkinDetail.value = [data.error || '签到失败']
       checkinMsgType.value = 'error'
@@ -1460,8 +1511,18 @@ function reportCheckin(list: any[]) {
     return `${name}：签到成功`
   })
   const failed = list.filter((r: any) => !r.ok && !r.unsupported).length
-  checkinMsgType.value = failed ? (failed === list.length ? 'error' : 'warning') : 'success'
-  checkinMsg.value = failed ? `${failed} 个失败` : '全部完成'
+  const unsupported = list.filter((r: any) => r.unsupported).length
+  if (unsupported === list.length) {
+    // 全部 unsupported（如误在国际视图触发）：不能报成绿色的「全部完成」
+    checkinMsgType.value = 'warning'
+    checkinMsg.value = '全部账号不支持自动签到（国际版没有签到接口）'
+    return
+  }
+  checkinMsgType.value = failed ? (failed === list.length - unsupported ? 'error' : 'warning')
+    : unsupported ? 'warning' : 'success'
+  checkinMsg.value = failed
+    ? `${failed} 个失败${unsupported ? ` · ${unsupported} 个不支持` : ''}`
+    : unsupported ? `${unsupported} 个账号不支持自动签到，其余完成` : '全部完成'
 }
 
 // 成长任务补领（/tasks/sweep）：对全部（或分组内）可用账号跑
@@ -1525,6 +1586,7 @@ async function sweepTasks() {
 }
 
 async function doImportClient() {
+  if (importLoading.value) return
   importLoading.value = true
   importError.value = ''
   try {
@@ -1544,6 +1606,7 @@ async function doImportClient() {
 }
 
 async function doImportToken() {
+  if (tokenLoading.value) return
   if (!tokenForm.accessToken.trim() || !tokenForm.refreshToken.trim()) {
     importError.value = '请粘贴完整的 accessToken 与 refreshToken'
     return
@@ -1604,6 +1667,9 @@ async function startOauthLogin() {
   const region = regionStore.current
   try {
     const { data } = await workbuddyApi.loginUrl(region)
+    // 请求回来前页面可能已卸载：此时不能再开定时器（onBeforeUnmount 已经跑过，
+    // 新 interval 没人清，会一直轮询并在卸载后弹 toast）
+    if (!alive) return
     if (!data.ok || !data.authUrl || !data.state) {
       message.error(data.error || '生成授权链接失败')
       return
@@ -1623,9 +1689,11 @@ async function startOauthLogin() {
     message.info('已打开浏览器授权页；完成登录后会自动导入账号')
     const deadline = Date.now() + 10 * 60 * 1000
     oauthTimer = setInterval(async () => {
+      if (!alive) { stopOauth(); return }
       if (Date.now() > deadline) { stopOauth('登录窗口已超时，请重新发起'); return }
       try {
         const { data: r } = await workbuddyApi.loginPoll(oauthRegion, oauthState)
+        if (!alive) { stopOauth(); return } // 卸载后的慢响应：不 toast、不写列表
         if (r.status === 'ok') {
           stopOauth()
           message.success(`已导入账号：${r.account?.nickname || r.account?.uid || ''}`)
@@ -1636,7 +1704,7 @@ async function startOauthLogin() {
       } catch (e) { /* 网络抖动忽略，下一轮继续 */ }
     }, 2000)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '生成授权链接失败')
+    if (alive) message.error(e?.response?.data?.error || '生成授权链接失败')
   } finally {
     oauthLoading.value = false
   }
@@ -1694,6 +1762,8 @@ watch(() => channelStore.current, () => {
 })
 // 切区域要重探：国内有该接口、国际版 404，读数是区域专属的事实
 watch(() => regionStore.current, () => {
+  // 成长中心读数属于上一区域：清掉，别让它挂在新区视图里冒充当前数据
+  growth.value = null
   if (isWorkBuddy()) { load(); loadAutomation(); loadBusy(true) }
 })
 onBeforeUnmount(() => {

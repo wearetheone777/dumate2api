@@ -163,7 +163,11 @@ async function currentBalance() {
   for (const a of list) {
     // 出站代理（E 包收口补点）：配置非法走 catch 按「查不到余额」计
     const bal = await web.api.quotaOverview(a.cookie, { agent: web.agentFor(a) }).catch(() => ({ ok: false }));
-    if (bal.ok) { sum += bal.left; ok = true; }
+    // left 缺失（上游字段没给）与「余额 0」是两回事：不能累加出假 0
+    if (bal.ok && bal.left != null && Number.isFinite(Number(bal.left))) {
+      sum += Number(bal.left);
+      ok = true;
+    }
   }
   return ok ? sum : null;
 }
@@ -172,7 +176,7 @@ async function currentBalance() {
 // 比全池合计更准（并发时别的账号的消耗不会混进来）。
 async function balanceOf(account) {
   const r = await web.api.quotaOverview(account.cookie, { agent: web.agentFor(account) }).catch(() => ({ ok: false }));
-  return r.ok ? r.left : null;
+  return r.ok && r.left != null && Number.isFinite(Number(r.left)) ? Number(r.left) : null;
 }
 
 // 拍一张「账号 id → 余额」的快照。请求前后各拍一次，差值即实测消耗。
@@ -432,8 +436,11 @@ const routes = [
     path: '/session-cost/reset',
     handler: async ({ res, req }) => {
       const bal = await currentBalance();
-      sessionStart.set(ssKey(req), bal === null ? 0 : bal);
-      return sendJSON(res, 200, { ok: true, since: sessionStart.get(ssKey(req)) });
+      // 余额拿不到时不能把基准写成 0：下一轮会把 `0 - 余额` 算成一个巨大的
+      // 负数「本次消耗」。删掉基准，等下次能查到余额时自然重建。
+      if (bal === null) sessionStart.delete(ssKey(req));
+      else sessionStart.set(ssKey(req), bal);
+      return sendJSON(res, 200, { ok: true, since: bal });
     },
   },
   {
@@ -662,6 +669,9 @@ const routes = [
 
         upstreamStatus = r.status || upstreamStatus || 0;
         if (r.ok && accepted) {
+          // 换号成功必须清掉上一次尝试的错误：否则一条完整回答会同时
+          // 被标成 HTTP 429、成本记成 null、请求日志记成失败
+          upstreamErr = '';
           usage = reqlog.usageFromSSE(text);
           break;
         }

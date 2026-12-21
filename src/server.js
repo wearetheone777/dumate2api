@@ -20,6 +20,8 @@ const webFallback = require('./fallback-web');
 const dumatePoints = require('./dumate-points');
 // 进程身份（2026-11-07 融合项 P1-6）：/health 的 role 字段 + X-Service 响应头
 const serviceIdentity = require('./service-identity');
+// 上游限流等待头（2026-12-17 P0-1）：guard-retry-after-ms / retry-after 单一解析
+const { retryHeadersFromResponse } = require('./retry-after');
 
 // 按通道选用预算策略。收敛在这里而不是在四个调用点各写一遍 if——
 // 分开写必然漂移（曾经就漏了千问，导致小预算直接截断正文）。
@@ -794,6 +796,11 @@ function forwardWithFallback(portOrTarget, path, method, headers, body, clientRe
       // 云端网关回传的真实后端模型（响应头 X-Dumate-Gw-Realmodel），
       // 响应头一到就回填，赶在埋点落笔之前
       onRealModel: (m) => { if (m && clientReq) clientReq._realModel = String(m); },
+      // P1-1 会话归并：本仓跨协议稳定的 session_key（只读 hash 短键）送上游；
+      // 仅 official 形状使用（web 形状忽略）。进站自带 x-dumate-session-id 优先。
+      ...(clientReq && clientReq._sessionKey ? { sessionKey: clientReq._sessionKey } : {}),
+      ...(clientReq && clientReq.headers && clientReq.headers['x-dumate-session-id']
+        ? { clientSessionId: String(clientReq.headers['x-dumate-session-id']) } : {}),
     });
     // 标记这次走了回落——埋点与界面据此区分「用的是哪套凭证」
     if (clientReq) clientReq._credentialSource = 'web';
@@ -1192,6 +1199,25 @@ function noteRouteGroup(req, res, route) {
  *
  * @returns {boolean} true = 已回 413，调用方必须 return
  */
+/**
+ * 搭子出站请求的纯正向修形（P0-3 / P0-4）：
+ *   · 严格网关需要的 tools schema / arguments / 消息 name 128 上限；
+ *   · 远程 http(s) 图片内联为 data URI（失败保留原 URL）。
+ * 只对 needsModelMap（搭子）路径调用；任何一步失败都保留原请求，不影响转发。
+ */
+async function fixDumateOutbound(req, payload, route) {
+  if (!route || !route.target || !route.target.needsModelMap) return;
+  try { require('./dumate-body-fix').apply(payload); } catch (e) { /* 修形失败保留原 body */ }
+  try {
+    const slim = require('./body-slim');
+    if (slim.enabled()) {
+      const r = slim.apply(payload);
+      if (r.changed && req) req._bodySlimRemoved = r.removed;
+    }
+  } catch (e) { /* 去重失败保留原 body */ }
+  try { await require('./image-inline').inlinePayloadImages(payload, {}); } catch (e) { /* 下载失败保留原 URL */ }
+}
+
 function enforceImageBudget(req, res, payload, ctx) {
   let verdict = null;
   // 压缩（默认关，P1-6 第二批）：超长边的内联 PNG 就地缩小重编码。
@@ -1375,6 +1401,13 @@ async function handleOpenAIModels(req, res) {
       },
     });
   }
+
+  // 模型可用性探针（2026-12-17 P1-3）：探针明确判定 dead / required_headers
+  // 的搭子模型默认不暴露；没探测过/结果过期（7 天）一律照旧显示（不猜）。
+  try {
+    const avail = require('./dumate-availability');
+    data = data.filter((m) => !avail.isHidden(m.id));
+  } catch (e) { /* 读不到探针结果不影响列表 */ }
 
   // dumate-points 伪模型（2026-11-07 融合项 P0-1）：余额读数入口——列表里
   // 可发现才有人用。owned_by 用 dumate-proxy：它不是上游真名，也没有 chat
@@ -1727,26 +1760,62 @@ async function handleWorkbuddySpeech(req, res, body, startedAt, regionOverride) 
   }
 }
 
+/**
+ * /v1/audio/transcriptions 双通道分派（P1-4）：multipart 的 model 字段决定走哪家。
+ * `dumate-asr` / `dumate/asr` / `dumate:asr` → 搭子 ASR；其余（缺省、whisper-1、
+ * wb 前缀）仍走 WorkBuddy——保持既有调用方零改动。鉴权段同样按这个判据归通道
+ * （见 reqChannel 分支：multipart 的 model 在鉴权段不可得，统一在读体后判定）。
+ */
+async function handleTranscriptionsDispatch(req, res) {
+  const startedAt = Date.now();
+  let part = req._multipart || null;
+  if (!part) {
+    const raw = await readBodyBuffer(req, Math.max(
+      require('./workbuddy/audio').MAX_AUDIO_BYTES + require('./workbuddy/audio').ASR_BODY_SLACK,
+      require('./dumate-audio').MAX_WAV_BYTES + 64 * 1024,
+    ));
+    if (raw == null) {
+      return sendJSON(res, 413, {
+        error: { message: '音频超过上限', type: 'invalid_request_error', code: 'audio_too_large' },
+      }, { Connection: 'close' });
+    }
+    try {
+      part = require('./workbuddy/audio').parseMultipartAudio(raw, req.headers['content-type']);
+    } catch (e) {
+      return sendJSON(res, e.statusCode || 400, { error: { message: e.message, type: 'invalid_request_error' } });
+    }
+    req._multipart = part;
+  }
+  const model = String((part.fields && part.fields.model) || '').trim();
+  if (isDumateAsrModel(model)) {
+    return handleDumateTranscriptions(req, res, startedAt, part);
+  }
+  // WorkBuddy：把已读出的 part 直接传下去（不二次读流）
+  return handleWorkbuddyTranscriptions(req, res, startedAt, part);
+}
+
 // 语音转文本（OpenAI /v1/audio/transcriptions 形状）。本项目此前完全没有 ASR
 // 能力——这条是第一条。multipart 解析与上游转发都在 workbuddy/audio.js。
-async function handleWorkbuddyTranscriptions(req, res) {
-  const startedAt = Date.now();
+async function handleWorkbuddyTranscriptions(req, res, startedAtIn, parsedPart) {
+  const startedAt = startedAtIn || Date.now();
   req._logPath = '/v1/audio/transcriptions';
   req._channel = 'workbuddy';
   const wbAudio = require('./workbuddy/audio');
-  // 3MB 上限在入口钳（读盘/转发之前）；Buffer 读——multipart 是二进制，
-  // utf8 字符串路径会打碎音频字节
-  const raw = await readBodyBuffer(req, wbAudio.MAX_AUDIO_BYTES + wbAudio.ASR_BODY_SLACK);
-  if (raw == null) {
-    return sendJSON(res, 413, {
-      error: { message: '音频超过 3MB 上游上限（请求体含 multipart 分帧余量 64KiB）', type: 'invalid_request_error', code: 'audio_too_large' },
-    }, { Connection: 'close' });
-  }
-  let part;
-  try {
-    part = wbAudio.parseMultipartAudio(raw, req.headers['content-type']);
-  } catch (e) {
-    return sendJSON(res, e.statusCode || 400, { error: { message: e.message, type: 'invalid_request_error' } });
+  let part = parsedPart;
+  if (!part) {
+    // 3MB 上限在入口钳（读盘/转发之前）；Buffer 读——multipart 是二进制，
+    // utf8 字符串路径会打碎音频字节
+    const raw = await readBodyBuffer(req, wbAudio.MAX_AUDIO_BYTES + wbAudio.ASR_BODY_SLACK);
+    if (raw == null) {
+      return sendJSON(res, 413, {
+        error: { message: '音频超过 3MB 上游上限（请求体含 multipart 分帧余量 64KiB）', type: 'invalid_request_error', code: 'audio_too_large' },
+      }, { Connection: 'close' });
+    }
+    try {
+      part = wbAudio.parseMultipartAudio(raw, req.headers['content-type']);
+    } catch (e) {
+      return sendJSON(res, e.statusCode || 400, { error: { message: e.message, type: 'invalid_request_error' } });
+    }
   }
   // OpenAI 的 response_format：json（默认）/ text；srt/vtt/verbose_json 要时间戳，
   // 上游不返回，明确拒掉而不是静默回 json（panel 同口径）
@@ -1775,6 +1844,91 @@ async function handleWorkbuddyTranscriptions(req, res) {
     return sendJSON(res, status, {
       error: { message: e.message, type: status < 500 ? 'invalid_request_error' : 'api_error' },
     });
+  }
+}
+
+/**
+ * 搭子 ASR（2026-12-17 P1-4）：OpenAI /v1/audio/transcriptions 形状，走
+ * sessionToken → BOS 上传 → topspeed 识别（src/dumate-audio.js）。
+ * 模型名以 `dumate-asr` 开头（或 `dumate:` 前缀）时分派到这里；默认仍走
+ * WorkBuddy（handleWorkbuddyTranscriptions），保持旧行为。
+ * 只接受 16k 单声道 PCM16 WAV ≤60s（上游约束），其它格式如实 415。
+ */
+function isDumateAsrModel(name) {
+  const raw = String(name || '').trim().toLowerCase();
+  return /^(dumate[:/-])?asr$/i.test(raw) || /^dumate[:/-]asr/i.test(raw);
+}
+
+async function handleDumateTranscriptions(req, res, startedAt, parsedPart) {
+  const dumateAudio = require('./dumate-audio');
+  req._logPath = '/v1/audio/transcriptions';
+  req._channel = 'dumate';
+  let part = parsedPart;
+  if (!part) {
+    const raw = await readBodyBuffer(req, dumateAudio.MAX_WAV_BYTES + 64 * 1024);
+    if (raw == null) {
+      return sendJSON(res, 413, {
+        error: { message: '音频超过 60 秒上限（16k 单声道 PCM16 约 1.92MB）', type: 'invalid_request_error', code: 'audio_too_large' },
+      }, { Connection: 'close' });
+    }
+    try {
+      part = require('./workbuddy/audio').parseMultipartAudio(raw, req.headers['content-type']);
+    } catch (e) {
+      return sendJSON(res, e.statusCode || 400, { error: { message: e.message, type: 'invalid_request_error' } });
+    }
+  }
+  const fmt = String((part.fields && part.fields.response_format) || 'json').toLowerCase();
+  if (!(fmt === '' || fmt === 'json' || fmt === 'text')) {
+    return sendJSON(res, 400, {
+      error: { message: `response_format "${part.fields.response_format}" 不支持：上游不返回时间戳，可选 json / text`, type: 'invalid_request_error' },
+    });
+  }
+  const wavCheck = dumateAudio.validateWav(part.bytes);
+  if (!wavCheck.ok) {
+    return sendJSON(res, 415, {
+      error: { message: wavCheck.error, type: 'invalid_request_error', code: wavCheck.code },
+    });
+  }
+  try {
+    // 选账号：复用 web-pool 的 pick + getToken（同一套冷却/熔断），不另建 token 缓存
+    const webPool = require('./web-pool');
+    const picked = webPool.pick(new Set());
+    if (!picked || !picked.account) {
+      logRequest(req, res, startedAt, { model: 'dumate/asr', stream: false, messages: 0 }, 503, null,
+        { media: 'dm_asr', error: '没有可用网页账号' });
+      return sendJSON(res, 503, { error: { message: '搭子没有可用网页账号（或全部在冷却/禁用）', type: 'api_error' } });
+    }
+    const acc = picked.account;
+    const tok = await webPool.getToken(acc, false);
+    if (!tok.ok) {
+      logRequest(req, res, startedAt, { model: 'dumate/asr', stream: false, messages: 0 }, 401, null,
+        { media: 'dm_asr', error: tok.error });
+      return sendJSON(res, 401, { error: { message: tok.error || '取网关 token 失败', type: 'authentication_error' } });
+    }
+    const r = await dumateAudio.transcribe({
+      cookie: acc.cookie,
+      wav: part.bytes,
+      gatewayToken: tok.token,
+      accountId: require('./client-shape').accountIdOf(acc),
+    });
+    if (!r.ok) {
+      const status = r.statusCode || 502;
+      logRequest(req, res, startedAt, { model: 'dumate/asr', stream: false, messages: 0 }, status, null,
+        { media: 'dm_asr', error: r.error });
+      return sendJSON(res, status, { error: { message: r.error || 'ASR 失败', type: status < 500 ? 'invalid_request_error' : 'api_error', code: r.code || undefined } });
+    }
+    logRequest(req, res, startedAt, { model: 'dumate/asr', stream: false, messages: 0 }, 200, null,
+      { media: 'dm_asr', chars: String(r.text || '').length, ms: r.ms });
+    if (fmt === 'text') {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', ...(res._cors || {}) });
+      return res.end(r.text);
+    }
+    return sendJSON(res, 200, { text: r.text });
+  } catch (e) {
+    const status = e.statusCode || 502;
+    logRequest(req, res, startedAt, { model: 'dumate/asr', stream: false, messages: 0 }, status, null,
+      { media: 'dm_asr', error: e.message });
+    return sendJSON(res, status, { error: { message: e.message, type: status < 500 ? 'invalid_request_error' : 'api_error' } });
   }
 }
 
@@ -2086,6 +2240,7 @@ async function handleOpenAIChat(req, res) {
   }
   // 内联图片上限（P1-6）：放在可用性闸门**之前**——图太大是客户端自己能修的问题，
   // 先回「没有可用账号」会把人带去查错方向；这条判定不需要账号，可离线验证。
+  await fixDumateOutbound(req, reqBody, route);
   if (enforceImageBudget(req, res, reqBody, { startedAt, info })) return;
 
   const avail = router.availability(route.channel);
@@ -2145,6 +2300,27 @@ async function handleOpenAIChat(req, res) {
       return sendJSON(res, 502, { error: { message: 'DuMate upstream unavailable', type: 'api_error' } });
     }
 
+    // 上游错误（含 429 限流）：不管是流式还是非流式请求，都按 HTTP 状态 + 原错误体回给客户端，
+    // 并带上 Retry-After（guard-retry-after-ms 换算）。流式请求若上游直接回 4xx，也不能
+    // 用 text/event-stream 的壳子把 JSON 错误塞回去。
+    if ((upstreamRes.statusCode || 0) >= 400) {
+      return collectAndFinish(upstreamRes, (data) => {
+        const status = upstreamRes.statusCode || 502;
+        if (data == null) {
+          logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_too_large' });
+          return sendUpstreamTooLarge(res);
+        }
+        logRequest(req, res, startedAt, info, status, null, { error: 'upstream_error' });
+        res.writeHead(status, {
+          'Content-Type': 'application/json',
+          ...(res._cors || {}),
+          ...retryHeadersFromResponse(upstreamRes),
+          'Content-Length': Buffer.byteLength(data),
+        });
+        res.end(data);
+      });
+    }
+
     if (reqBody.stream) {
       // Pass-through streaming
       res.writeHead(upstreamRes.statusCode, {
@@ -2175,7 +2351,18 @@ async function handleOpenAIChat(req, res) {
         if (!res.writableEnded && !res.destroyed) res.end();
       };
       upstreamRes.on('aborted', finishStream);
-      upstreamRes.on('error', finishStream);
+      upstreamRes.on('error', (e) => {
+        // 流已开始后上游正文空闲超时（或被看门狗断开）：给客户端补一个合法
+        // SSE 错误帧 + [DONE] 再收尾，不能静默截断成「正常结束」。
+        if (!res.writableEnded && !res.destroyed && e
+          && (e.code === 'sse_idle_timeout' || e.code === 'stream_idle_timeout')) {
+          try {
+            res.write(`data: ${JSON.stringify({ error: { message: e.message || 'upstream stream idle timeout', type: 'upstream_timeout', code: 'sse_idle_timeout' } })}\n\n`);
+            res.write('data: [DONE]\n\n');
+          } catch (err) { /* 写失败不影响收尾 */ }
+        }
+        finishStream();
+      });
 
       // 网页回落返回的是**伪上游响应**（EventEmitter + statusCode/headers，
       // 见 fallback-web.js）——它没有 pipe 方法。原先这里无条件
@@ -2356,6 +2543,7 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
   }
   const target = route.target;
   // 内联图片上限（P1-6）：默认不限；超限时给一句能照做的错，并把它记进闸门日志
+  await fixDumateOutbound(req, openaiReq, route);
   if (enforceImageBudget(req, res, openaiReq, { startedAt, info })) return;
   if (target.direct) {
     openaiReq.stream = isStream;
@@ -2383,7 +2571,7 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
         logRequest(req, res, startedAt, info, upstreamRes.statusCode, null, { error: 'upstream_error' });
         sendJSON(res, upstreamRes.statusCode, {
           error: { code: upstreamRes.statusCode, message: 'Upstream error: ' + data.substring(0, 300), status: 'UNAVAILABLE' },
-        });
+        }, retryHeadersFromResponse(upstreamRes));
       });
     }
 
@@ -2495,6 +2683,7 @@ async function handleOpenAIResponses(req, res) {
   }
   const target = route.target;
   // 内联图片上限（P1-6）：默认不限；超限时给一句能照做的错，并把它记进闸门日志
+  await fixDumateOutbound(req, openaiReq, route);
   if (enforceImageBudget(req, res, openaiReq, { startedAt, info })) return;
   if (target.direct) {
     openaiReq.stream = isStream;
@@ -2518,7 +2707,7 @@ async function handleOpenAIResponses(req, res) {
         logRequest(req, res, startedAt, info, upstreamRes.statusCode || 502, null, { error: 'upstream_error' });
         sendJSON(res, upstreamRes.statusCode || 502, {
           error: { message: 'Upstream error: ' + data.substring(0, 300), type: 'api_error' },
-        });
+        }, retryHeadersFromResponse(upstreamRes));
       });
     }
 
@@ -2622,6 +2811,7 @@ async function handleAnthropicMessages(req, res) {
   }
   const target = route.target;
   // 内联图片上限（P1-6）：默认不限；超限时给一句能照做的错，并把它记进闸门日志
+  await fixDumateOutbound(req, openaiReq, route);
   if (enforceImageBudget(req, res, openaiReq, { startedAt, info })) return;
   if (target.direct) {
     openaiReq.stream = !!anthropicReq.stream;
@@ -2637,6 +2827,32 @@ async function handleAnthropicMessages(req, res) {
     if (upstreamRes.fakeResponse) {
       logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_unavailable' });
       return sendJSON(res, 502, { type: 'error', error: { type: 'api_error', message: 'DuMate upstream unavailable' } });
+    }
+
+    // 上游错误必须先于翻译分支处理：429/4xx 的 JSON 错误体交给 Anthropic 翻译器
+    // 只会被当成一帧没有 delta 的数据丢掉，客户端拿不到错误原因。
+    if (!upstreamRes.statusCode || upstreamRes.statusCode >= 400) {
+      return collectAndFinish(upstreamRes, (data) => {
+        const status = upstreamRes.statusCode || 502;
+        if (data == null) {
+          logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_too_large' });
+          return sendUpstreamTooLarge(res);
+        }
+        let msg = 'Upstream error';
+        try {
+          const j = JSON.parse(data);
+          const e = j && j.error;
+          if (e && typeof e.message === 'string') msg = e.message;
+          else if (e && typeof e === 'string') msg = e;
+          else if (j && typeof j.message === 'string') msg = j.message;
+        } catch (e) { /* 非 JSON 保留通用文案 + 截断原文 */ }
+        if (msg === 'Upstream error' && data.trim()) msg = 'Upstream error: ' + data.trim().slice(0, 300);
+        logRequest(req, res, startedAt, info, status, null, { error: 'upstream_error' });
+        sendJSON(res, status, {
+          type: 'error',
+          error: { type: anthErrorType(status, msg), message: String(msg).slice(0, 500) },
+        }, retryHeadersFromResponse(upstreamRes));
+      });
     }
 
     if (anthropicReq.stream) {
@@ -3125,7 +3341,8 @@ const server = http.createServer(async (req, res) => {
       let model = null;
       const hasModelRule = key && Array.isArray(key.model_allowlist) && key.model_allowlist.length > 0;
       const hasChannelRule = key && !!key.channel;
-      if ((hasModelRule || hasChannelRule) && req.method === 'POST') {
+      const isAudioTranscribePath = /^\/(v1\/)?audio\/transcriptions/.test(url);
+      if ((hasModelRule || hasChannelRule) && req.method === 'POST' && !isAudioTranscribePath) {
         // Google 的模型名在 URL 路径里，且**可能带通道前缀**（qwen/pro），
         // 所以不能排除 '/'——早期写成 [^:/?]+ 会把 qwen/pro 截断成匹配失败。
         const gm = url.match(/^\/v1beta\/models\/([^:?]+):/);
@@ -3164,10 +3381,24 @@ const server = http.createServer(async (req, res) => {
           const r = require('./upstream-router').resolve(model);
           reqChannel = r.channel || '';
         } catch (e) { reqChannel = ''; }
-      } else if (req.method === 'POST' && /^\/(v1\/)?audio\/transcriptions/.test(url)) {
-        // WorkBuddy ASR（批次九）：本项目唯一的 ASR 实现，路径归通道即可——
-        // multipart 的 model/realm 字段在鉴权段不可得（form-data 不按 JSON 解析）。
+      } else if (req.method === 'POST' && isAudioTranscribePath) {
+        // ASR 双通道（P1-4）：默认 WorkBuddy（保持旧行为）。model 字段在
+        // multipart 里（鉴权段不解析 form-data）——只有当 key 配了通道绑定
+        // 或模型白名单时才预读并轻解析 multipart 的 model 字段做判定，避免误判 403。
         reqChannel = 'workbuddy';
+        if (hasChannelRule || hasModelRule) {
+          const rawBuf = await readBodyBuffer(req, 2 * 1024 * 1024);
+          if (rawBuf) {
+            req._rawBodyBuf = rawBuf;
+            try {
+              const mp = require('./workbuddy/audio').parseMultipartAudio(rawBuf, req.headers['content-type']);
+              const m = String((mp.fields && mp.fields.model) || '').trim();
+              if (m) model = m;
+              if (isDumateAsrModel(m)) reqChannel = 'dumate';
+              req._multipart = mp;
+            } catch (e) { /* 解析失败保持 workbuddy 默认 */ }
+          }
+        }
       } else if (req.method === 'POST' && /^\/(v1\/)?audio\/speech/.test(url)) {
         // TTS 双通道分派（批次九）：hunyuan-tts / wb: 前缀 → workbuddy；其余
         // （tts-1 占位名、搭子模型、无 model）仍归搭子。与 handleSpeech 的
@@ -3278,7 +3509,7 @@ const server = http.createServer(async (req, res) => {
       return await handleWorkbuddyEmbeddings(req, res);
     }
     if ((url === '/v1/audio/transcriptions' || url === '/audio/transcriptions') && req.method === 'POST') {
-      return await handleWorkbuddyTranscriptions(req, res);
+      return await handleTranscriptionsDispatch(req, res);
     }
 
     // Responses API (Codex CLI 0.155+ 只认 wire_api="responses")

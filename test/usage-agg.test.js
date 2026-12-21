@@ -215,3 +215,16 @@ test('共享实例走 DUMATE_ADMIN_DATA 目录', () => {
   assert.equal(usageAgg.flushNow(), true);
   assert.ok(fs.existsSync(path.join(process.env.DUMATE_ADMIN_DATA, usageAgg.FILE_NAME)));
 });
+
+test('区域过滤：regionOf 只保留匹配账号，不传时不过滤', () => {
+  const inst = usageAgg.create({ dir: tmpdir(), persist: false });
+  inst.addEntry(row({ channel: 'traework', account: 'cn-a' }));
+  inst.addEntry(row({ channel: 'traework', account: 'intl-a' }));
+  const regionOf = (ch, account) => (ch === 'traework' && account === 'intl-a' ? 'intl' : 'cn');
+
+  assert.equal(inst.snapshot({ channel: 'traework' }).totals.requests, 2);
+  assert.equal(inst.snapshot({ channel: 'traework', region: 'intl', regionOf }).totals.requests, 1);
+  assert.equal(inst.snapshot({ channel: 'traework', region: 'cn', regionOf }).totals.requests, 1);
+  // region 传了但没给 regionOf：不过滤（调用方未提供映射时不猜）
+  assert.equal(inst.snapshot({ channel: 'traework', region: 'intl' }).totals.requests, 2);
+});

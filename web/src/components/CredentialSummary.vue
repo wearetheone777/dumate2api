@@ -22,7 +22,9 @@
 
     <a-row :gutter="[16, 16]">
       <a-col :xs="24" :sm="12" :md="8">
-        <StatCard title="可用账号" :value="status?.accounts ?? '—'" :loading="false">
+        <!-- 「可用账号」按启用数算：后端 status.accounts 是含停用账号的总行数，
+         3 个号停用 2 个还显示「可用 3」与副标题自相矛盾 -->
+        <StatCard title="可用账号" :value="status ? enabledCount : '—'" :loading="false">
           <template #suffix><span class="text-sm text-slate-400">个</span></template>
           共 {{ rowCount }} 个 · 停用 {{ rowCount - enabledCount }} 个
         </StatCard>
@@ -31,7 +33,7 @@
         <StatCard
           title="通道状态"
           :value="status?.ready ? '就绪' : '不可用'"
-          :value-style="status?.ready ? 'color:var(--lab-ok)' : 'color:var(--lab-danger)'"
+          :value-style="status?.ready ? { color: 'var(--lab-ok)' } : { color: 'var(--lab-danger)' }"
         >
           {{ status?.ready ? '至少有一个启用且凭证完整的账号' : (status?.error || '—') }}
         </StatCard>
@@ -40,7 +42,7 @@
         <StatCard
           title="最近到期"
           :value="soonestText"
-          :value-style="soonestSoon ? 'color:var(--lab-warn)' : undefined"
+          :value-style="soonestSoon ? { color: 'var(--lab-warn)' } : undefined"
         >
           <template v-if="soonestAt">access token 最早到期的账号</template>
           <span v-else>—</span>
@@ -63,7 +65,7 @@
            加载窗口里的「还没有」会被读成「确认没有」 -->
       <a-spin v-else-if="loading && !rowCount" size="small" />
       <a-empty v-else-if="!rowCount" :description="emptyText">
-        <a-button type="primary" @click="$emit('goAccounts')">去添加账号</a-button>
+        <a-button v-if="isAdmin" type="primary" @click="$emit('goAccounts')">去添加账号</a-button>
       </a-empty>
       <slot v-else />
     </a-card>
@@ -75,6 +77,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import StatCard from '@/components/StatCard.vue'
 import { computed } from 'vue'
 import { fmtTime } from '@/utils/format'
+import { isAdmin } from '@/stores/auth'
 
 interface CredentialStatus {
   ready: boolean

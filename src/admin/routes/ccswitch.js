@@ -233,7 +233,10 @@ function ps(script, timeout = 15000) {
   return new Promise((resolve) => {
     execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command', script],
       { encoding: 'utf8', timeout, windowsHide: true },
-      (err, stdout) => resolve(err ? '' : String(stdout || '').trim()));
+      // 失败回 null（不是空串）：Start-Process 成功时 stdout 本身就是空的，
+      // 用 '' 区分不出「命令执行成功但无输出」与「PowerShell 起不来」——
+      // 调用方据此判断「已启动」时会把失败说成成功。
+      (err, stdout) => resolve(err ? null : String(stdout || '').trim()));
   });
 }
 
@@ -538,8 +541,9 @@ const routes = [
       // 4) 没在运行就顺手拉起来（用户立刻能在列表里看到新供应商）
       let started = false;
       if (!st.running && st.exe) {
-        await ps(`Start-Process -FilePath "${String(st.exe).replace(/"/g, '')}"`, 20000);
-        started = true;
+        const launched = await ps(`Start-Process -FilePath "${String(st.exe).replace(/"/g, '')}"`, 20000);
+        // ps 失败回 null：没拉起来就不能报 started
+        started = launched !== null;
       }
 
       try { require('../auth').audit('admin', 'ccswitch_apply', spec.id); } catch (e) { /* 审计失败不影响结果 */ }

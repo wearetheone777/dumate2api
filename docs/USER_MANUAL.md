@@ -61,7 +61,7 @@ npm run admin        # 管理端 :9081（另开终端）
 |---|---|
 | `start.bat` | 启动网关 + 后端 |
 | `start-dev.bat` | 启动网关 :9080 + 管理端 :9081（单窗口，日常用） |
-| `start-web-gateway.bat` | 启动网页凭证独立网关 :9084 |
+| `start-web-gateway.bat` | 启动遗留网页凭证独立网关 :9084（主网关 9080 已默认走网页凭证链路，按需启动） |
 | `stop.bat` | 停止网关进程树（不动 DuMate GUI 与 cc-switch） |
 | `restart.bat` | 重启 |
 
@@ -80,7 +80,7 @@ npm run admin        # 管理端 :9081（另开终端）
 |---|---|---|
 | 9080 | 网关 | 对外服务（OpenAI / Anthropic / Google） |
 | 9081 | 管理端 | `npm run admin` / `start-dev.bat` |
-| 9084 | 网页凭证网关 | 多账号轮换跑模型（按需启动） |
+| 9084 | 网页凭证网关（遗留） | 多账号轮换跑模型（按需启动；主网关 9080 已默认可跑同链路） |
 | 8980 | DuMate 后端 | 网关自动拉起，无需手动管理 |
 
 > 2026-11 起端口统一：不再有「稳定 9080 / 开发 9082」双轨，`stable/` 快照已删除。要并行跑第二个实例时才用 `DUMATE2API_PORT` / `DUMATE_ADMIN_PORT` 显式错开。
@@ -105,7 +105,7 @@ npm run admin        # 管理端 :9081（另开终端）
 
 **百度搭子**（二选一）：
 
-- **桌面凭证**：安装 [DuMate 桌面客户端](https://cloud.baidu.com/doc/Dumate/index.html)并登录一次，之后不必再打开界面。cookie 过期时需重新打开客户端登录（唯一绕不过的一步）。
+- **桌面凭证**：安装 [DuMate 桌面客户端](https://cloud.baidu.com/doc/Dumate/index.html)并登录一次，之后不必再打开界面。cookie 过期时需重新打开客户端登录（唯一绕不过的一步）。「账号管理 → 添加账号 → 桌面端直读」可勾选导入客户端已登录的**全部账号**（多 profile），按 uid（`bceAccountId`）优先去重、BDUSS 尾兜底，不会串号覆盖。
 - **网页凭证（默认，不装客户端）**：管理端「账号管理」→ 浏览器登录器登一次 `www.dumate.cn`（或手动粘贴 cookie）→ 可添加多个账号。**这是默认链路**，跳过桌面探测，短会话里直接可用。
 
 **千问办公 / TRAE Work / Qoder**（均为 OAuth 自取，不需要客户端）：

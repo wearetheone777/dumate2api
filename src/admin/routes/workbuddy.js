@@ -524,14 +524,20 @@ const routes = [
     handler: async ({ res, body }) => {
       const id = body && body.id;
       const group = body && body.group ? String(body.group).trim() : '';
+      // 批量签到按区域：国际版没有签到接口，国内视图的「一键签到」不能
+      // 把 intl 账号一起签（会把一串 unsupported 当失败报出来，或反过来）
+      const regionRaw = String((body && body.region) || '').toLowerCase();
+      const region = regionRaw === 'cn' || regionRaw === 'intl' ? regionRaw : '';
+      const { regionOfAccount } = require('../../account-region');
+      const inRegion = (a) => !region || regionOfAccount('workbuddy', a) === region;
       let list;
       if (id) {
         list = [authStore.get(id)].filter(Boolean);
       } else if (group) {
-        list = authStore.findUsable().filter((a) => (a.group || '') === group);
+        list = authStore.findUsable().filter((a) => (a.group || '') === group && inRegion(a));
         if (!list.length) return sendJSON(res, 200, { ok: false, error: `分组「${group}」下没有可用账号` });
       } else {
-        list = authStore.findUsable();
+        list = authStore.findUsable().filter(inRegion);
       }
       if (!list.length) return sendJSON(res, 200, { ok: false, error: '没有可用账号' });
       const out = [];

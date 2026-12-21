@@ -68,7 +68,23 @@ const DEFAULT_CLOUD_UPSTREAM = [
 // 「本地挂了用云端凑」。model-text 两边同名同后端，无需映射；
 // model-artifact-validate 在云端没有对应物，**刻意不映射**——404 如实失败，
 // 不把它悄悄变成一次普通聊天。
-const DEFAULT_CLOUD_ALIASES = { 'glm-5': 'glm-53' };
+//
+// 2026-12-17 P1-3：收进社区常见的点号/旧代写法（用户会写、上游原名 404，
+// 见 ThedoRap/free-riding-agent 别名表）——映射到云端真实路由名，而不是
+// 静默兜底成 model-text（那会让用户以为在跑某个模型，实际换成了另一个）。
+// 权威来源仍是云端的 7 个路由名（见上 DEFAULT_CLOUD_UPSTREAM）。
+const DEFAULT_CLOUD_ALIASES = {
+  'glm-5': 'glm-53',
+  'glm-5.3': 'glm-53',
+  'glm-5.3-flash': 'glm-53-flash',
+  'deepseek-v4.1': 'deepseek-v4-pro',
+  'deepseek-v4.1-pro': 'deepseek-v4-pro',
+  'deepseek-v4.1-flash': 'deepseek-v41-flash',
+  'kimi-k3.1-pro': 'kimi-k31',
+  'kimi-k3.1': 'kimi-k31',
+  'qwen-3.8-flash': 'qwen38-flash',
+  'qwen3.8-flash': 'qwen38-flash',
+};
 
 // /v1/models 对外暴露的条目。
 //
@@ -171,7 +187,10 @@ function normalize(raw) {
     cloud_upstream: r && Array.isArray(r.cloud_upstream) && r.cloud_upstream.length
       ? r.cloud_upstream.map(String)
       : DEFAULT_CLOUD_UPSTREAM.slice(),
-    cloud_aliases: hasCloudAliases ? { ...r.cloud_aliases } : { ...DEFAULT_CLOUD_ALIASES },
+    // cloud_aliases 与 aliases 不同：内置点号/旧代别名随版本新增时，存量配置
+    // 文件里没有这些键也要生效（否则升级后老用户拿不到新别名）；文件里的键
+    // 覆盖默认值。
+    cloud_aliases: { ...DEFAULT_CLOUD_ALIASES, ...(hasCloudAliases ? r.cloud_aliases : {}) },
     fallback: r && typeof r.fallback === 'string' && r.fallback ? r.fallback : DEFAULTS.fallback,
   };
 }

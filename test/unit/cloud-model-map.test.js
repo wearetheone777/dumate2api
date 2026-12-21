@@ -35,13 +35,24 @@ test('普通别名表落到云端名：gpt-4o → model-text', () => {
   assert.strictEqual(modelmap.toCloudModel('claude-3-5-sonnet-20241022'), 'model-text');
 });
 
+test('社区点号/旧代别名映射到云端路由名（2026-12-17 P1-3），不再兜底成 model-text', () => {
+  assert.strictEqual(modelmap.toCloudModel('deepseek-v4.1'), 'deepseek-v4-pro');
+  assert.strictEqual(modelmap.toCloudModel('deepseek-v4.1-pro'), 'deepseek-v4-pro');
+  assert.strictEqual(modelmap.toCloudModel('deepseek-v4.1-flash'), 'deepseek-v41-flash');
+  assert.strictEqual(modelmap.toCloudModel('kimi-k3.1-pro'), 'kimi-k31');
+  assert.strictEqual(modelmap.toCloudModel('kimi-k3.1'), 'kimi-k31');
+  assert.strictEqual(modelmap.toCloudModel('glm-5.3'), 'glm-53');
+  assert.strictEqual(modelmap.toCloudModel('glm-5.3-flash'), 'glm-53-flash');
+  assert.strictEqual(modelmap.toCloudModel('qwen-3.8-flash'), 'qwen38-flash');
+  assert.strictEqual(modelmap.toCloudModel('qwen3.8-flash'), 'qwen38-flash');
+  assert.strictEqual(modelmap.toCloudModel('deepseek-v4.1[1M]'), 'deepseek-v4-pro');
+});
+
 test('云端不认识的名字兜底 fallback（model-text 两边同后端，安全）', () => {
-  // 社区对外别名（个人版实测 404）→ 兜底而非 404
-  assert.strictEqual(modelmap.toCloudModel('deepseek-v4.1'), 'model-text');
-  assert.strictEqual(modelmap.toCloudModel('kimi-k3.1-pro'), 'model-text');
   // 本地后端真名在云端同样 404 → 兜底
   assert.strictEqual(modelmap.toCloudModel('deepseek-v4.1-flash-low-latency'), 'model-text');
   assert.strictEqual(modelmap.toCloudModel('glm-5.2'), 'model-text');
+  assert.strictEqual(modelmap.toCloudModel('totally-unknown-model'), 'model-text');
 });
 
 test('桌面清单路由名在云端链路原样透传（不静默换模型）', () => {
@@ -81,6 +92,7 @@ test('旧配置文件（无 cloud 字段）读出默认值', () => {
   const cfg = modelmap.load();
   assert.ok(cfg.cloud_upstream.includes('kimi-k31'), 'cloud_upstream 走默认值');
   assert.strictEqual(cfg.cloud_aliases['glm-5'], 'glm-53', 'cloud_aliases 走默认值');
+  assert.strictEqual(cfg.cloud_aliases['deepseek-v4.1'], 'deepseek-v4-pro', '升级新增的默认别名也生效');
   // 清理，避免影响同进程后续用例的缓存
   fs.unlinkSync(path.join(TMP, 'model-map.json'));
   modelmap.load();

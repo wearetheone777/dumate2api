@@ -42,7 +42,7 @@
         <!-- 窄屏单列：原先固定 1fr 180px，≤640px 时第二列只剩 180px，
              降级目标区域下拉被压扁。auto-fit 让它自己决定堆叠。 -->
         <div class="grid gap-2" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr))">
-          <a-input v-model:value="form.degrade.fallbackModel" :disabled="!isAdmin" addon-before="备用模型" placeholder="如 deepseek-v4.1-flash（裸名）" />
+          <a-input v-model:value="form.degrade.fallbackModel" aria-label="降级备用模型" :disabled="!isAdmin" addon-before="备用模型" placeholder="如 deepseek-v4.1-flash（裸名）" />
           <LabSelect label="降级目标区域" v-model:value="form.degrade.fallbackRegion" :disabled="!isAdmin" :options="regionOptions" />
         </div>
         <div class="flex flex-wrap gap-4">
@@ -58,7 +58,7 @@
       <template #extra>
         <a-space>
           <a-button size="small" :loading="detecting" @click="detect">检测支持的模型</a-button>
-          <a-popconfirm title="用探测结果整体覆盖白名单？手工添加的模型会被冲掉（仍需保存才落盘）。" @confirm="applyMax">
+          <a-popconfirm title="用探测结果整体覆盖白名单？手工添加的模型会被冲掉，且会立即写入运行期配置（开关仍需单独保存）。" @confirm="applyMax">
             <a-button v-if="isAdmin" size="small" type="primary" :loading="applying">一键加入白名单</a-button>
           </a-popconfirm>
         </a-space>
@@ -112,7 +112,8 @@
         <!-- 当日用量读数：回答「为什么这个号被拦了」。口径与护栏判定同源 -->
         <div class="flex items-center gap-2 mt-2">
           <a-button size="small" class="ghost-btn" :loading="usageLoading" @click="loadUsage">查看今日用量</a-button>
-          <span v-if="usage" class="text-xs text-slate-500">
+          <span v-if="usageErr" class="text-xs" style="color: var(--lab-danger)">{{ usageErr }}（上面显示的是上一次的读数）</span>
+          <span v-else-if="usage" class="text-xs text-slate-500">
             {{ usage.day }} · token 合计 {{ fmtCredit(usage.totals.tokens) }} · 积分合计 {{ fmtCredit(usage.totals.credits) }}
           </span>
         </div>
@@ -152,7 +153,7 @@
       </div>
       <div v-if="reasoningRows.length" class="space-y-2 max-w-3xl">
         <div v-for="(row, i) in reasoningRows" :key="i" class="flex items-center gap-2 flex-wrap">
-          <a-input v-model:value="row.pattern" :disabled="!isAdmin" placeholder="模型名或模式，如 glm-5.2 / gemini*" />
+          <a-input v-model:value="row.pattern" aria-label="模型名或模式" :disabled="!isAdmin" placeholder="模型名或模式，如 glm-5.2 / gemini*" />
           <LabSelect label="思考档" v-model:value="row.tier" :disabled="!isAdmin" :options="tierOptions" style="width: 150px; max-width: 100%" />
           <a-button size="small" danger :disabled="!isAdmin" @click="removeReasoningRow(i)">删除</a-button>
         </div>
@@ -197,7 +198,7 @@
           <div class="text-xs text-slate-400">所有模型请求 503 service_paused；/health 与管理台照常可用</div>
         </div>
         <a-popconfirm v-if="isAdmin" title="暂停后全部客户端立即 503，确定？" @confirm="pauseNow">
-          <a-switch aria-label="全站暂停数据面" :checked="form.gatewayPaused" />
+          <a-switch aria-label="全站暂停数据面" :checked="form.gatewayPaused" :disabled="saving" />
         </a-popconfirm>
         <a-switch v-else aria-label="全站暂停数据面（当前状态）" :checked="form.gatewayPaused" disabled />
       </div>
@@ -231,6 +232,8 @@ const accounts = ref<any>({})
 const maxProbe = ref<any>(null)
 const usage = ref<any>(null)
 const usageLoading = ref(false)
+// 用量读取失败的明示：失败时保留上次读数，失败原因写在这里而不是只有 toast
+const usageErr = ref('')
 // TRAE credits 是 0.17 级小数，裸插值会露浮点长尾；token/请求数过千分位
 const fmtCredit = (n: number | null | undefined) => fmtNum(n)
 
@@ -244,15 +247,24 @@ async function loadUsage() {
   usageLoading.value = true
   try {
     const { data } = await traeRuntimeApi.usage()
-    usage.value = data
-    if (!data.ok) message.warning(data.error || '用量读取不完整')
+    // 200 + {ok:false,error} 是「本次读取不完整」：先把上次的读数留在界面，
+    // 不能把失败信封整包写进 usage（表格与合计会一起消失，只剩一个 toast）
+    if (data.ok) {
+      usage.value = data
+      usageErr.value = ''
+    } else {
+      usageErr.value = data.error || '用量读取不完整'
+      message.warning(usageErr.value)
+    }
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '读取用量失败')
+    usageErr.value = e?.response?.data?.error || '读取用量失败'
+    message.error(usageErr.value)
   } finally { usageLoading.value = false }
 }
-/** 某项是否已达上限（0 = 不限，不算超） */
+/** 某项是否已达上限（0 = 不限，不算超）。读输入框的实时值而不是已保存的
+    配置：用户改了上限但未保存时，标记要跟着变，否则与相邻输入框矛盾 */
 function overOf(_row: any, key: 'dailyTokens' | 'dailyCredits', used: number | null) {
-  const cap = Number((form.accountGuard as any)[key])
+  const cap = Number(key === 'dailyTokens' ? dailyTokens.value : dailyCredits.value)
   return cap > 0 && used != null && used >= cap
 }
 const form = reactive<TraeRuntimeConfig>({
@@ -353,29 +365,47 @@ function removeReasoningRow(i: number) {
   reasoningRows.value = reasoningRows.value.filter((_, idx) => idx !== i)
 }
 
-async function save() {
+/** @returns true = 已保存；false = 失败（调用方可据此回滚本地状态） */
+async function save(): Promise<boolean> {
+  if (saving.value) return false
   saving.value = true
   try {
     const { data } = await traeRuntimeApi.save(patch())
     copyForm(data.config)
     message.success('已保存，网关按 mtime 热读生效')
+    return true
   } catch (e: any) {
     message.error(e?.response?.data?.error || '保存失败')
+    return false
   } finally {
     saving.value = false
   }
 }
 
 async function pauseNow() {
-  form.gatewayPaused = !form.gatewayPaused
-  await save()
+  if (saving.value) return
+  const prev = form.gatewayPaused
+  // 先翻转再保存：失败必须回滚，否则界面显示「已暂停」而服务端没暂停，
+  // 之后任何一次无关的「保存」都会把 paused=true 真正写进去。
+  form.gatewayPaused = !prev
+  const ok = await save()
+  if (!ok) form.gatewayPaused = prev
 }
 
 async function detect() {
+  if (detecting.value) return
+  const reg = regionParam()
   detecting.value = true
   try {
-    const { data } = await traeRuntimeApi.maxModels(regionParam() as 'cn' | 'intl' | undefined)
+    const { data } = await traeRuntimeApi.maxModels(reg as 'cn' | 'intl' | undefined)
+    // 探测按区域：请求期间切区了，旧区结果不能落进当前视图
+    if (regionParam() !== reg) return
     maxProbe.value = data
+    if ((data as any).ok === false) {
+      // 200 + {ok:false}（上游模型表拉取失败）不能说成「检测到 0 个模型」
+      message.error((data as any).error || '检测失败（上游模型表不可用）')
+      return
+    }
     // 结果只在卡片小字里出现，用户容易以为「点了没反应」
     message.success(`检测到 ${data.total ?? data.models?.length ?? 0} 个模型，其中 ${data.models?.length ?? 0} 个声明 max_mode`)
   } catch (e: any) {
@@ -386,12 +416,22 @@ async function detect() {
 }
 
 async function applyMax() {
+  if (applying.value) return
+  const reg = regionParam()
   applying.value = true
   try {
-    const { data } = await traeRuntimeApi.applyMaxModels(regionParam() as 'cn' | 'intl' | undefined)
+    const { data } = await traeRuntimeApi.applyMaxModels(reg as 'cn' | 'intl' | undefined)
+    if (regionParam() !== reg) return // 请求期间切区：结果不落到当前视图
+    // 200 + {ok:false}（上游模型表拉取失败 / 没有 max_mode 模型）不是成功：
+    // 后端此时不会写盘，表单也不能改成空列表
+    if ((data as any).ok === false) {
+      maxProbe.value = { ok: false, total: 0, models: [], error: (data as any).error || '应用失败' }
+      message.error((data as any).error || '应用失败（白名单未改动）')
+      return
+    }
     form.maxMode.models = data.applied || []
     maxProbe.value = { ok: true, total: data.applied?.length || 0, models: (data.applied || []).map((id: string) => ({ id })), error: data.error }
-    message.success(`已加入 ${data.applied?.length || 0} 个模型（开关仍需单独保存）`)
+    message.success(`已加入 ${data.applied?.length || 0} 个模型（已写入白名单；开关仍需单独保存）`)
   } catch (e: any) {
     message.error(e?.response?.data?.error || '应用失败')
   } finally {

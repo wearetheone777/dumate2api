@@ -10,7 +10,7 @@
     >
       <template #actions>
         <!-- 页面很长，读失败/怀疑过期时整页刷新太重，这里给个轻量重拉 -->
-        <a-button size="small" @click="load">刷新</a-button>
+        <a-button size="small" :loading="loading" @click="load">刷新</a-button>
         <TableDensitySwitch />
 </template>
     </PageHeader>
@@ -39,7 +39,7 @@
         </template>
       </a-alert>
 
-      <div class="flex gap-2">
+      <div v-if="isAdmin" class="flex gap-2">
         <a-button type="primary" size="small" @click="qwImportOpen = true">导入登录态</a-button>
         <a-popconfirm title="对第一个账号换指纹？不换号、不换 token。" @confirm="rotateQwFingerprint(qwAccounts[0]?.id)">
           <a-button size="small" :loading="qwRotating" :disabled="!qwAccounts.length || qwRotating">换指纹（首个账号）</a-button>
@@ -54,14 +54,16 @@
             <a-textarea v-model:value="qwImportForm.access" :rows="3" placeholder="eyJ..." />
           </a-form-item>
           <a-form-item label="Refresh Token（可选）">
-            <a-textarea v-model:value="qwImportForm.refresh" :rows="2" />
+            <a-textarea v-model:value="qwImportForm.refresh" aria-label="Refresh Token（可选）" :rows="2" />
           </a-form-item>
           <a-form-item label="UID（可选）">
-            <a-input v-model:value="qwImportForm.uid" placeholder="从客户端解出的 uid" />
+            <a-input v-model:value="qwImportForm.uid" aria-label="UID（可选）" placeholder="从客户端解出的 uid" />
           </a-form-item>
           <a-button type="primary" html-type="submit" :loading="qwImporting">导入</a-button>
         </a-form>
       </a-modal>
+
+      <a-spin v-if="loading && !qw" size="small" class="mt-4" />
 
       <a-alert
         v-if="qw && !qw.ok"
@@ -87,7 +89,7 @@
           </a-col>
           <a-col :span="8" :xs="24" :sm="8">
             <StatCard title="登录态" :value="tokenStateText"
-              :value-style="`color:${tokenStateColor}`">
+              :value-style="{ color: tokenStateColor }">
               {{ qw.ready ? '通道就绪' : '通道未就绪' }}
               <template v-if="qw.wasm"> · 签名 {{ qw.wasm }}</template>
             </StatCard>
@@ -296,6 +298,7 @@
             <a-table
               v-else
               :size="tableSize()"
+              :loading="loading"
               :pagination="false"
               :data-source="data.login.accounts"
               :columns="accountColumns"
@@ -337,6 +340,7 @@
       <a-card title="安装完整性" :bordered="false">
         <a-table
           :size="tableSize()"
+          :loading="loading"
           :pagination="false"
           :data-source="data?.install.checks ?? []"
           :columns="checkColumns"
@@ -394,6 +398,7 @@ import StatCard from '@/components/StatCard.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import client from '@/api/client'
 import { channelStore, isTraework, isQwenwork, isQoder, isWorkBuddy } from '@/stores/channel'
+import { isAdmin } from '@/stores/auth'
 import TraeworkLoginState from '@/components/traework/TraeworkLoginState.vue'
 import QoderLoginState from '@/components/qoder/QoderLoginState.vue'
 import WorkBuddyLoginState from '@/components/workbuddy/WorkBuddyLoginState.vue'
@@ -497,15 +502,19 @@ let loadSeq = 0
 async function load() {
   // 切通道时旧请求晚到会覆盖新通道的登录态（千问/搭子结构不同，串了就是假数据）
   const seq = ++loadSeq
-  // TRAE 的数据由子组件自己拉（它是自持凭证，字段与千问不同），
-  // 这里只负责千问与搭子两条
-  if (isTw.value) return
+  // TRAE/Qoder/WorkBuddy 的数据由各自子组件自己拉（自持凭证，字段与千问不同），
+  // 这里只负责千问与搭子两条。Qoder/WorkBuddy 原先漏在这个判断外，会多打一次
+  // /account（搭子接口）并在失败时写一个页面上根本看不到的 accErr
+  if (isTw.value || isQd.value || isWb.value) return
   if (isQw.value) {
+    loading.value = true
     try {
       const { data: d } = await qwenworkApi.login()
       if (seq === loadSeq) qw.value = d
     } catch (e: any) {
       if (seq === loadSeq) qw.value = { ok: false, error: e?.message || '读取失败' } as QwLogin
+    } finally {
+      if (seq === loadSeq) loading.value = false
     }
     return
   }

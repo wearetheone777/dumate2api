@@ -31,7 +31,7 @@
     </PageHeader>
 
     <!-- 读取失败横幅：失败后页面保留旧数据（或显示 —），没有它会读成「窗口内没有请求」 -->
-    <ErrorBanner :message="loadErr" class="mb-3">
+    <ErrorBanner :message="loadErr">
       <template #description>统计数据来自网关埋点；可点右上角「刷新」重试。</template>
     </ErrorBanner>
 
@@ -39,14 +39,14 @@
     <a-row :gutter="[16, 16]">
       <a-col :xs="24" :sm="12" :xl="6">
         <StatCard title="今日请求" :value="data?.cards.today.requests ?? '—'"
-          value-style="color:var(--lab-primary)" :loading="loading && !data">
+          :value-style="{ color: 'var(--lab-primary)' }" :loading="loading && !data">
           {{ data ? compact(data.cards.today.tokens) : '—' }} Token
         </StatCard>
       </a-col>
 
       <a-col :xs="24" :sm="12" :xl="6">
         <StatCard title="本周请求" :value="data?.cards.week.requests ?? '—'"
-          value-style="color:var(--lab-warn)" :loading="loading && !data">
+          :value-style="{ color: 'var(--lab-warn)' }" :loading="loading && !data">
           {{ data ? compact(data.cards.week.tokens) : '—' }} Token
         </StatCard>
       </a-col>
@@ -56,25 +56,29 @@
           <!-- 四条通道四种账：搭子是上游账单（今日实付）、千问是剩余积分、
                TRAE 是按账号独立的剩余额度、WorkBuddy 是套餐包合计（国际版订阅制无口径）。
                同一张卡按通道换语义，但都要标出数字来源，否则额度政策一变没人知道数字错在哪 -->
-          <a-spin v-if="(isQw && loading && !qw) || (isTw && loading && !twLoaded) || (isWb && loading && !wbLoaded) || (!isQw && !isTw && !isWb && loading && !data)" size="small" />
+          <a-spin v-if="(isQw && loading && !qw) || (isTw && loading && !twLoaded) || (isWb && loading && !wbLoaded) || (isQd && loading && !qdLoaded) || (!isQw && !isTw && !isWb && !isQd && loading && !data)" size="small" />
           <template v-else>
             <a-statistic
-              :title="isTw ? '剩余额度' : isQw ? '剩余积分' : isWb ? '剩余积分' : '今日实付'"
+              :title="isTw ? '剩余额度' : isQw ? '剩余积分' : isWb ? '剩余积分' : isQd ? '剩余积分' : '今日实付'"
               :value="isTw
                 ? (twTotals.remain ?? '—')
                 : isQw
                   ? (qw?.ok ? fmtQw(qw.total) : '—')
                   : isWb
                     ? (wbTotals.remain ?? '—')
-                    : (data?.cards.today.consumed_points ?? '—')"
+                    : isQd
+                      ? (qdTotal ?? '—')
+                      : (data?.cards.today.consumed_points ?? '—')"
               :precision="isTw
                 ? smartPrecision(twTotals.remain)
                 : isQw
                   ? undefined
                   : isWb
                     ? smartPrecision(wbTotals.remain)
-                    : smartPrecision(data?.cards.today.consumed_points)"
-              :value-style="isQw || isTw || isWb ? 'color:var(--lab-primary)' : undefined"
+                    : isQd
+                      ? smartPrecision(qdTotal)
+                      : smartPrecision(data?.cards.today.consumed_points)"
+              :value-style="isQw || isTw || isWb || isQd ? { color: 'var(--lab-primary)' } : undefined"
             />
             <div class="text-xs text-slate-500 mt-2">
               <template v-if="isTw">
@@ -116,6 +120,13 @@
                 </template>
                 <span v-else>取不到 WorkBuddy 额度</span>
               </template>
+              <template v-else-if="isQd">
+                <span v-if="qdCreditErr">取不到 Qoder 额度：{{ qdCreditErr }}</span>
+                <template v-else-if="qdTotal != null">
+                  签到/赠送 + 套餐额度（按当前区域账号合计）
+                </template>
+                <span v-else>取不到 Qoder 额度</span>
+              </template>
               <template v-else-if="data">{{ data.cards.today.point_records }} 条计费记录</template>
               <span v-else>—</span>
             </div>
@@ -125,7 +136,7 @@
 
       <a-col :xs="24" :sm="12" :xl="6">
         <StatCard title="活跃密钥" :value="data?.cards.active_keys ?? '—'"
-          value-style="color:var(--lab-ok)" :loading="loading && !data">
+          :value-style="{ color: 'var(--lab-ok)' }" :loading="loading && !data">
           主力模型 {{ data?.cards.top_model || '—' }}
         </StatCard>
       </a-col>
@@ -138,7 +149,10 @@
              当成没命中）；分母为 0 时显示「—」而不是 0% -->
     <a-card title="首字延迟与缓存命中" :bordered="false">
       <template #extra>
-        <span class="text-xs text-slate-400">分桶账本 · 含已折叠的历史</span>
+        <span v-if="days > 60" class="text-xs text-amber-600">
+          {{ days }} 天窗口 · 此卡只覆盖最近 60 天（聚合账本上限）
+        </span>
+        <span v-else class="text-xs text-slate-400">分桶账本 · 含已折叠的历史</span>
       </template>
       <a-spin v-if="loading && !agg" size="small" />
       <template v-else-if="agg?.totals">
@@ -252,11 +266,11 @@
             <span v-else class="text-slate-400">—</span>
           </a-descriptions-item>
           <a-descriptions-item label="平均耗时">
-            <span class="num">{{ data.cards.today.avg_ms !== null ? fmt(data.cards.today.avg_ms) + ' ms' : '—' }}</span>
+            <span class="num">{{ fmtMs(data.cards.today.avg_ms) }}</span>
           </a-descriptions-item>
           <a-descriptions-item label="平均首字">
             <template v-if="data.cards.today.avg_first_token_ms !== null">
-              <span class="num">{{ fmt(data.cards.today.avg_first_token_ms) }} ms</span>
+              <span class="num">{{ fmtMs(data.cards.today.avg_first_token_ms) }}</span>
               <span class="text-xs text-slate-400 ml-1">
                 （<span class="num">{{ data.cards.today.first_token_samples }}</span> 条样本）
               </span>
@@ -353,7 +367,6 @@
       v-if="data"
       type="info"
       show-icon
-      class="mt-4"
       :message="data.note"
     />
 
@@ -387,6 +400,7 @@
             :data-source="data.by_model"
             :columns="modelColumns"
             row-key="model"
+            :sticky="{ offsetHeader: 58 }"
           >
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'name'">
@@ -429,7 +443,6 @@
             :data-source="data.by_key"
             :columns="keyColumns"
             row-key="name"
-            :sticky="{ offsetHeader: 58 }"
           >
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'name'">
@@ -465,6 +478,7 @@
         :data-source="data.by_account"
         :columns="reqAccountColumns"
         row-key="name"
+        :sticky="{ offsetHeader: 58 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
@@ -657,7 +671,7 @@
 
     <!-- 按账号积分消耗：只有搭子有上游计费账单。直连通道的账在各自的
          池子里，挂一张空表出来只会让人以为「这条通道没消耗」 -->
-    <a-card v-if="!isQw && !isTw && !isWb" title="按账号积分消耗" :bordered="false">
+    <a-card v-if="!isQw && !isTw && !isWb && !isQd" title="按账号积分消耗" :bordered="false">
       <div class="text-xs text-slate-500 mb-2">
         来自上游计费记录（{{ (data?.days ?? days) === 1 ? '今天' : `近 ${data?.days ?? days} 天` }}）——本地日志算不出扣费，单价在上游。
         <!-- 批次二十：命中预热缓存时必须标时间——缓存与实时混着看却不标，
@@ -707,6 +721,7 @@
 <script setup lang="ts">
 import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
+import LabSelect from '@/components/LabSelect.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatCard from '@/components/StatCard.vue'
@@ -714,7 +729,9 @@ import ErrorBanner from '@/components/ErrorBanner.vue'
 import { errText, withActionHint } from '@/utils/errText'
 import client from '@/api/client'
 import { smartPrecision } from '@/utils/statPrecision'
-import { channelStore, CHANNELS, isTraework, isQwenwork, isWorkBuddy, channelParam } from '@/stores/channel'
+import { channelStore, CHANNELS, isTraework, isQwenwork, isWorkBuddy, isQoder, channelParam } from '@/stores/channel'
+import { qoderApi } from '@/api/qoder'
+import type { QoderCreditRow } from '@/api/qoder'
 import { regionParam, regionStore, isIntlRegion } from '@/stores/region'
 import { qwenworkApi } from '@/api/qwenwork'
 import { traeworkApi } from '@/api/traework'
@@ -913,6 +930,7 @@ function rateText(h?: AggTotals['cache_hit']) {
 const isTw = computed(() => isTraework())
 const isQw = computed(() => isQwenwork())
 const isWb = computed(() => isWorkBuddy())
+const isQd = computed(() => isQoder())
 const chLabel = computed(() => CHANNELS.find((c) => c.id === channelStore.current)?.label || channelStore.current)
 
 // 千问积分。它是**另一套账**：搭子的扣费在上游账单里（pointsUsage），
@@ -949,6 +967,19 @@ const twIntlPlanName = computed(() => {
 const wbRows = ref<WorkBuddyCreditRow[]>([])
 // 首次拉取完成前 wbRows 为空不代表「没有账号」——空态要等 loaded 才能下结论
 const wbLoaded = ref(false)
+// Qoder 的积分卡（与 TREE/WB 同构：签到/赠送额度 + 套餐额度分池相加）
+const qdCreditRows = ref<QoderCreditRow[]>([])
+const qdLoaded = ref(false)
+const qdCreditErr = ref('')
+const qdTotal = computed(() => {
+  let sum = 0
+  let known = 0
+  for (const r of qdCreditRows.value) {
+    if (r.addOnQuota && r.addOnQuota.remaining != null) { sum += r.addOnQuota.remaining; known++ }
+    if (r.userQuota && r.userQuota.remaining != null) { sum += r.userQuota.remaining; known++ }
+  }
+  return known ? Math.round(sum * 10000) / 10000 : null
+})
 const wbTotals = computed(() => {
   let remain: number | null = null
   let checked = 0
@@ -1023,20 +1054,22 @@ const numSorter = (key: string) => (a: any, b: any) => (a[key] || 0) - (b[key] |
 const modelColumns = [
   { title: '模型', key: 'name' },
   { title: '请求', key: 'requests', width: '16%', sorter: numSorter('requests') },
-  { title: 'Token', key: 'tokens', width: '16%', sorter: numSorter('tokens') },
+  // 行字段是 total_tokens（后端 bucket 的口径）；写 'tokens' 会让比较恒为
+  // 0-0，列上明明有排序箭头却永远不动
+  { title: 'Token', key: 'tokens', width: '16%', sorter: numSorter('total_tokens') },
   { title: '首字 p50/p90', key: 'ttfb', width: '22%', sorter: numSorter('ttfb_p90') },
   { title: '图片', key: 'images', width: '14%', sorter: numSorter('image_requests') },
 ]
 const keyColumns = [
   { title: '密钥', key: 'name' },
   { title: '请求', key: 'requests', width: '26%', sorter: numSorter('requests') },
-  { title: 'Token', key: 'tokens', width: '26%', sorter: numSorter('tokens') },
+  { title: 'Token', key: 'tokens', width: '26%', sorter: numSorter('total_tokens') },
 ]
 // 按账号（请求日志口径）：哪个号跑了多少、首字快不快、图片压在哪个号上
 const reqAccountColumns = [
   { title: '账号', key: 'name' },
   { title: '请求', key: 'requests', width: '16%', sorter: numSorter('requests') },
-  { title: 'Token', key: 'tokens', width: '16%', sorter: numSorter('tokens') },
+  { title: 'Token', key: 'tokens', width: '16%', sorter: numSorter('total_tokens') },
   { title: '首字 p50/p90', key: 'ttfb', width: '22%', sorter: numSorter('ttfb_p90') },
   { title: '图片', key: 'images', width: '14%', sorter: numSorter('image_requests') },
 ]
@@ -1108,7 +1141,9 @@ function renderTopChart() {
       type: 'category',
       data: rows.map((r) => r.model),
       ...axisStyle({ showGrid: false }),
-      axisLabel: { width: labelWidth, overflow: 'truncate' },
+      // axisLabel 是整体替换：只给 width/overflow 会丢掉 axisStyle 里的
+      // 主题色与字号，深色下模型名变成 ECharts 默认灰、看不清
+      axisLabel: { color: INK.muted, fontSize: 11, width: labelWidth, overflow: 'truncate' },
     },
     series: [barSeries({ data: rows.map((r) => r.total_tokens), color: SERIES[1] })],
   }, { notMerge: true })
@@ -1159,8 +1194,10 @@ let usageSeq = 0
 async function load() {
   const seq = ++usageSeq
   loading.value = true
-  // 每次加载都重置 TRAE 的「已取到」标志：切通道时旧值 true 会先闪一次空态
+  // 每次加载都重置直连通道的「已取到」标志：切通道时旧值 true 会先闪一次空态
   twLoaded.value = false
+  wbLoaded.value = false
+  qdLoaded.value = false
   try {
     // 服务端按通道过滤。TRAE 走 channelParam() 而不是硬编码——
     // 加第四条通道时不该再来改这里。区域视图（顶栏切换）也一并传给后端
@@ -1173,13 +1210,16 @@ async function load() {
       // 额度查询失败要把原因留下：catch 吞成空数组会让「查询失败」与
       // 「没有账号」长得一模一样（两者都是 0 行）
       isTw.value ? traeworkApi.credits(r as 'cn' | 'intl').catch((e: any) => ({ data: { count: 0, rows: [], error: e?.response?.data?.error || e?.message || '查询失败' } }))
-        : isQw.value ? qwenworkApi.credits()
+        : isQw.value ? qwenworkApi.credits().catch((e: any) => ({ data: { ok: false, error: e?.response?.data?.error || e?.message || '取不到千问积分' } }))
         : isWb.value ? workbuddyApi.credits(r as 'cn' | 'intl').catch((e: any) => ({ data: { count: 0, rows: [], error: e?.response?.data?.error || e?.message || '查询失败' } }))
+        : isQd.value ? qoderApi.credits(r).catch((e: any) => ({ data: { count: 0, rows: [], error: e?.response?.data?.error || e?.message || '查询失败', summary: null } }))
         : Promise.resolve(null),
       // 全价窗口与 overview 对齐（hours=days*24）；失败不影响主视图
       // 聚合接口失败原因要留下：原来的 catch(() => null) 让「接口挂了」与
       // 「没有全价请求」长得一样，空态甚至会说「前缀复用良好」（假成功）
-      client.get(`/usage/agg?hours=${days.value * 24}${ch ? `&channel=${ch}` : ''}`).catch((e: any) => ({ errorText: errText(e) })),
+      // 区域视图同样传给聚合接口：TTFB/缓存/全价卡必须与 overview 同区域，
+// 否则国际视图里会混进国内账号的样本
+      client.get(`/usage/agg?hours=${days.value * 24}${ch ? `&channel=${ch}` : ''}${rQ}`).catch((e: any) => ({ errorText: errText(e) })),
     ])
     if (seq !== usageSeq) return // 旧条件的慢响应，作废
     data.value = usage.data
@@ -1196,6 +1236,10 @@ async function load() {
       wbRows.value = (credits as any)?.data?.rows || []
       wbCreditErr.value = (credits as any)?.data?.error || ''
       wbLoaded.value = !wbCreditErr.value
+    } else if (isQd.value) {
+      qdCreditRows.value = ((credits as any)?.data?.rows || []) as QoderCreditRow[]
+      qdCreditErr.value = (credits as any)?.data?.error || ''
+      qdLoaded.value = true
     }
     lastRefresh.value = fmtClock(Date.now())
     loadErr.value = ''
@@ -1204,6 +1248,8 @@ async function load() {
     renderChart()
     renderTopChart()
   } catch (e: any) {
+    // 旧窗口的慢失败不能盖到新窗口的横幅上（成功路径已有同款判废）
+    if (seq !== usageSeq) return
     // 失败保留上一份数据（或显示 —），不把错误态伪装成加载态。
     // 横幅给一次性结论；toast 走 quietError 去重（auto-refresh 每 10s 重拉，
     // 不去重 = 接口一坏每分钟弹 6 条同样的 toast）。

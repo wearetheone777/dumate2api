@@ -20,6 +20,7 @@
       <template #extra>
         <a-button type="primary" size="small" @click="openCreate">新建账户</a-button>
       </template>
+      <a-alert v-if="loadErr" type="error" show-icon :message="loadErr" class="mb-2" />
       <a-table
         :size="tableSize()"
         :pagination="false"
@@ -129,7 +130,7 @@
       </a-alert>
       <a-descriptions size="small" :column="1" class="max-w-2xl mb-3">
         <a-descriptions-item label="桌面客户端版本">
-          <a-tag :color="versionErr ? 'red' : 'blue'">{{ dupeVersion || '读取中…' }}</a-tag>
+          <a-tag :color="versionErr ? 'orange' : 'blue'" :title="versionHint">{{ dupeVersion || '读取中…' }}</a-tag>
           <span class="text-xs text-slate-400 ml-2">客户端自动升级会改变端点行为，升级后请复核模型探测与端口假设</span>
         </a-descriptions-item>
       </a-descriptions>
@@ -292,6 +293,8 @@ const columns = [
 ]
 
 const createOpen = ref(false)
+// 账户列表读取失败横幅（表空会被读成「没有账户」）
+const loadErr = ref('')
 const createForm = reactive({ username: '', password: '', role: 'viewer' })
 const createFormRef = ref<any>(null)
 const pwdOpen = ref(false)
@@ -307,8 +310,12 @@ async function load() {
     const { data } = await client.get('/auth/users')
     users.value = data.users || []
     me.value = data.me || auth.user?.username || ''
+    // 成功必须清掉横幅：否则重试成功后仍挂着「读取失败」
+    loadErr.value = ''
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '加载失败')
+    // 读取失败不能只靠 toast：toast 几秒消失，空表会被读成「没有账户」
+    loadErr.value = e?.response?.data?.error || e?.message || '账户列表加载失败'
+    message.error(loadErr.value)
   } finally {
     loading.value = false
   }
@@ -495,6 +502,7 @@ async function loadLive() {
 }
 
 async function saveLive() {
+  if (liveSaving.value) return
   liveSaving.value = true
   try {
     await client.put('/system/config', { ...liveForm })
@@ -510,21 +518,29 @@ async function saveLive() {
 const dupeVersion = ref('')
 // 版本读取失败标记：失败显示「读取失败」并标红，不与「未检出」混淆
 const versionErr = ref(false)
+// 后端 200 + {version:null,hint} 同时表示「没装」与「探测失败（如非 Windows）」：
+// hint 摊在 tooltip 里，别让一次探测失败只显示成确定的「未检出」
+const versionHint = ref('')
 const opsBusy = reactive({ revive: false, relaunch: false, backup: false, restore: false })
 
 async function loadVersion() {
   try {
     const { data } = await client.get('/system/dumate-version')
     dupeVersion.value = data.version || '未检出'
-    versionErr.value = false
+    versionHint.value = data.hint || ''
+    // 没读到版本但后端给了 hint（注册表查询失败/非 Windows）：这是「没探测到」，
+    // 不是确定的「不存在」——标橙并让 tooltip 说明
+    versionErr.value = !data.version && !!data.hint
   } catch (e) {
     // 读取失败与「确实没检出」是两回事：标错误态，别让故障被读成结论
     dupeVersion.value = '读取失败'
+    versionHint.value = ''
     versionErr.value = true
   }
 }
 
 async function reviveAll() {
+  if (opsBusy.revive) return
   opsBusy.revive = true
   try {
     const { data } = await client.post('/system/pool-revive-all')
@@ -535,6 +551,7 @@ async function reviveAll() {
 }
 
 async function relaunchUpstream() {
+  if (opsBusy.relaunch) return
   opsBusy.relaunch = true
   try {
     const { data } = await client.post('/system/upstream-relaunch', {}, { timeout: 30000 })
@@ -546,6 +563,7 @@ async function relaunchUpstream() {
 }
 
 async function downloadBackup() {
+  if (opsBusy.backup) return
   opsBusy.backup = true
   try {
     const res = await client.get('/system/backup', { responseType: 'blob' })
@@ -568,6 +586,7 @@ async function downloadBackup() {
  * 服务端恢复前自动备份当前配置，界面把备份文件名摊出来——这是可回退依据。
  */
 async function restoreBackup(file: File) {
+  if (opsBusy.restore) return false
   let payload: any
   try {
     payload = JSON.parse(await file.text())

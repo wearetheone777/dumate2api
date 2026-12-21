@@ -74,6 +74,16 @@
 | `DUMATE_DUMATE_MODELS_CACHE_MS` | `60000` | 网页凭据拉取云端模型目录的缓存时长；管理端「刷新」会 `force` 跳过 |
 | `DUMATE_DUMATE_MODELS_BUDGET_MS` | `20000` | 网页凭据刷新云端目录的**总时间预算**（整池账号挨个试的上限）；超预算即返回错误、走本地降级，避免账号多/网络慢时刷新被拖住 |
 | `DUMATE_DUMATE_CAPS_FILE` | 未设 | 搭子按模型 max_tokens 上限学习表的落盘路径覆盖（测试用） |
+| `DUMATE_DUMATE_STREAM_IDLE_MS` | `90000` | 流式正文空闲看门狗（ms）：上游回 200 SSE 后只发 `: keepalive`/空 `data:` 行不算正文，超时按 504 `sse_idle_timeout` 收尾（错误体/错误帧由上层发）；`0` 关闭。单次调用可用 `opts.streamIdleMs` 覆盖（测试用） |
+| `DUMATE_DUMATE_RATE_MAX_MS` | `7200000`（2h） | 显式限流头 `guard-retry-after-ms` → 池软冷却的**封顶**（上游实测可给 1h~14h；默认沿用 `pool.js` 的 2h 封顶，设更大值才放行更久冷却）。`pool.js` 单例创建时读取，**改它需重启网关**；非法/0 回默认 |
+| `DUMATE_IMAGE_INLINE` | 未设（开启） | 设 `0` 关闭远程 http(s) 图片内联（P0-4）：转发前把 `image_url` / `input_image` 外链下载为 data URI，失败保留原 URL 交上游报错。仅 `needsModelMap`（搭子）路径 |
+| `DUMATE_IMAGE_INLINE_MAX_MB` | `10` | 单张远程图片下载上限（MB），超 `Content-Length` 或流式累计超限即放弃内联 |
+| `DUMATE_IMAGE_INLINE_TIMEOUT_MS` | `15000` | 单张远程图片下载超时（ms），重定向每一跳各自计时 |
+| `DUMATE_IMAGE_INLINE_MAX_IMAGES` | `20` | 单请求最多尝试内联的远程图片数，其余计入 `skipped` 保留原 URL |
+| `DUMATE_IMAGE_INLINE_ALLOW_PRIVATE` | 未设（拒绝） | 设 `1` 才允许内联私网/环回/链路本地/云元数据地址（含 DNS 解析结果）；默认拒绝防 SSRF，自建图床/测试才开 |
+| `DUMATE_CLIENT_SHAPE` | `official`（2026-12-17 探针后切换） | 搭子出站聊天头形状：`official`（默认：官方聊天 UA + 每账号 `bceAccountId` + 虚拟设备头 `X-Dumate-Device-Id` + 每次尝试新 `X-Dumate-Request-Id`/`Traceparent` + `Baggage` + `X-Dumate-Session-Id`）或 `web`（旧形状：`X-Dumate-Client-Type: web` + `X-Dumate-Account-Id: global`，出问题时一键退回）。真机 A/B：两账号 `model-text` 都 200；`ernie-v55-flash-preview`/`doubao-seed-2-1-lite` 在 `official` 下 200（`web` 下 400 required headers invalid），`minimax-m4`/`glm-54` 从 400 变 403 model_access_denied。每次调用现读；设备 ID 落 `web-accounts.json` 的 `deviceId` 字段 |
+| `DUMATE_DESKTOP_VERSION` | `1.0.100` | 搭子 ASR `sessionToken` 请求的 `dumate-version` 头（桌面 console 形态；上游是否校验未实测） |
+| `DUMATE_DUMATE_BODY_DEDUPE` | 未设（关闭） | 设 `1` 开启搭子出站请求体无损去重（`src/body-slim.js`）：只折叠相邻逐字节相同的普通消息/连续重复 system；`tool`/`function`/带 `tool_calls` 的 assistant 永远豁免。默认关（重复消息有时是用户有意为之） |
 
 ## 千问办公
 

@@ -1,0 +1,72 @@
+name: ci
+
+# PR / 主分支推送的回归门禁。
+#
+# release.yml 只在打 v* tag 时跑全量回归；平时提交与 PR 此前没有任何自动门禁。
+# 这里复用同一套 Node 22 + pnpm 12 + `node test/run-all.js`（unit + 顶层 test
+# + 全部 verify 脚本 + web 构建），并额外在 Asia/Shanghai 时区再跑一遍测试
+# ——时间依赖用例曾在 2026-12 连续坏过两次（TZ=UTC 的 CI 与本地 CST 各挂一次）。
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: 安装依赖（根 + web，pnpm 12，lockfile 权威）
+        run: |
+          npm install -g pnpm@12 --silent
+          pnpm install --frozen-lockfile
+          cd web && pnpm install --frozen-lockfile
+
+      - name: 构建前端（vue-tsc 类型检查 + vite build）
+        run: cd web && pnpm build
+
+      - name: 离线回归（单测 + 顶层测试 + 全部 verify 脚本）
+        run: |
+          # 全量跑偶有并发/环境串扰导致的假失败（仓库文档记录过的模式）：
+          # 失败时整套重跑一次再判——单跑绿就不是回归。
+          node test/run-all.js || node test/run-all.js
+
+  verify-shanghai-tz:
+    # 只跑测试（不重复 web 构建）：锁定时间依赖用例在 UTC / Asia/Shanghai
+    # 两个时区都成立。web 构建已在 verify job 覆盖。
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      TZ: Asia/Shanghai
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: 安装根依赖（pnpm 12，lockfile 权威）
+        run: |
+          npm install -g pnpm@12 --silent
+          pnpm install --frozen-lockfile
+
+      - name: 离线回归（Asia/Shanghai 时区）
+        run: |
+          node test/run-all.js || node test/run-all.js

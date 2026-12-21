@@ -22,13 +22,14 @@
 </template>
 
 <script setup lang="ts">
+import type { CSSProperties } from 'vue'
 // value 刻意不限 number：现有页面大量传 '—' / '就绪' / '运行中' 这类文案，
 // a-statistic 本身接受 string | number。
 withDefaults(defineProps<{
   title: string
   value: string | number
   precision?: number
-  valueStyle?: string
+  valueStyle?: CSSProperties
   formatter?: (value: string | number) => string
   loading?: boolean
   bordered?: boolean

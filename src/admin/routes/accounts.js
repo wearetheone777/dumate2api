@@ -8,6 +8,7 @@ const accountPool = require('../../pool').pool;
 const taskRunner = require('../../task-runner');
 const taskScheduler = require('../../task-scheduler');
 const records = require('../../records');
+const taskCaps = require('../../task-caps');
 const ledger = require('../../checkin-ledger');
 const pointsAgg = require('../../points-agg');
 // 临期积分快照（FEFO 数据源）：写方在 /web-accounts，读方在 web-pool.js
@@ -58,6 +59,9 @@ const NICK_TIMEOUT_MS = 8000;
 const nickFailAt = new Map();
 // 正在飞的补昵称请求（按账号 id），并发去重
 const nickInflight = new Map();
+// 正在飞的签到请求（按账号 id）：点击/一键/自动任务可能并发，只发一次
+// POST /points/loginBonus，其余调用复用同一个 Promise（2026-12-17 P0-5）。
+const checkinInflight = new Map();
 
 function withTimeout(promise, ms) {
   return Promise.race([
@@ -101,6 +105,29 @@ async function backfillNickname(account) {
       if (!info || !info.ok || !info.nickname) {
         nickFailAt.set(id, Date.now());
         return account.nickname || '';
+      }
+      // 防串号（2026-12-17 P1-2）：user/info 返回的 bceAccountId 与账号记录
+      // 已有 uid 不一致时，说明这份 cookie 属于另一个账号——不覆盖昵称/uid，
+      // 如实记一笔错误供排查（下次触发再判）。
+      // 存量记录的 uid 可能是旧版 userInfo 的 userId（UUID）而非 bceAccountId：
+      // 以 cookie 的 bce-login-accountid（与 user/info.bceAccountId 同值）为准，
+      // 不一致时把 uid 迁移成权威值；只有 cookie 身份也对不上才判串号。
+      const cookieUid = accounts.cookieSummary(account.cookie).account_id;
+      const knownUid = cookieUid || account.uid;
+      const mismatch = knownUid && info.uid && String(knownUid) !== String(info.uid);
+      if (mismatch) {
+        nickFailAt.set(id, Date.now());
+        try {
+          accounts.patchInternal(id, {
+            last_error: `cookie 身份不一致（记录 uid=${account.uid}，user/info=${info.uid}）`,
+          });
+        } catch (e) { /* 标记失败不影响主流程 */ }
+        return account.nickname || '';
+      }
+      // 302 + Set-Cookie 轮换（P1-2）：user/info 合并出新 cookie 时写回账号
+      // 记录（update 内的身份校验仍生效：uid 不一致会被拒）。
+      if (info.cookie && info.cookie !== account.cookie) {
+        try { accounts.update(id, { cookie: info.cookie }); } catch (e) { /* 轮换写回失败不影响补昵称 */ }
       }
       accounts.patchInternal(id, {
         nickname: info.nickname,
@@ -203,7 +230,21 @@ function alreadyRecordedGrant(accountId, grantedAt) {
 
 // 签到结果写回账号记录。抽出来单独一个函数是因为「一键签到」和
 // 「单账号签到」两条路径都要用，且都要在失败时记下原因。
-async function doCheckin(account) {
+//
+// 2026-12-17 P0-5：同一账号的并发签到（手点/一键/自动任务）共享一次调用——
+// 两次 loginBonusInfo(false) 同时通过后各发一次 POST 是拿用户账号试错。
+function doCheckin(account) {
+  const id = account && account.id;
+  if (id == null) return doCheckinOnce(account);
+  if (checkinInflight.has(id)) return checkinInflight.get(id);
+  const task = doCheckinOnce(account).finally(() => {
+    if (checkinInflight.get(id) === task) checkinInflight.delete(id);
+  });
+  checkinInflight.set(id, task);
+  return task;
+}
+
+async function doCheckinOnce(account) {
   // 出站代理（E 包收口补点）：签到全链路与对话同出口。配置非法直接失败，
   // 绝不静默回退直连（否则代理配置形同虚设）。
   let agent;
@@ -280,35 +321,67 @@ async function doCheckin(account) {
     return ret;
   }
 
-  const res = await web.api.claimLoginBonus(account.cookie, { agent });
+  // 传 account 以便 claimLoginBonus 带该账号的 X-Dumate-Device-Id
+  // （issue #30：签到必须用桌面形状头，缺 device 头也仍是旧 web 形状）
+  const res = await web.api.claimLoginBonus(account.cookie, { agent, account });
   // 签到前先取一次积分快照，签完再取一次，差值就是这次签到发了多少。
   // 上游不返回金额，只能用余额差值——这是实测真值，不是估算。
   const afterPoints = res.ok ? await records.pointsSnapshot(account.cookie, account) : null;
   const pd = records.pointsDelta(account._pointsBefore, afterPoints);
 
+  // 严格回读（L0NE-6/DuMate-Daily 2026-12-14 v1.1.0 同口径）：
+  // claim 只回 HTTP 200/信封 code:0 不代表积分真发了——必须再读 loginBonusInfo，
+  // 同时满足 hasIssued=true 且积分有正差额（累计签到 totalPoints 或余额差值
+  // 任一可测为正）才算 claimed；读不到/没翻转一律 ok:false 并保留原因，不写账本。
+  let ok = !!res.ok;
+  let error = res.error || '';
+  let verify = null;
+  if (ok) {
+    verify = await web.api.loginBonusInfo(account.cookie, { agent });
+    if (!verify.ok) {
+      ok = false;
+      error = `签到回读失败，无法确认是否到账：${verify.error || '上游错误'}`;
+    } else {
+      const bonusDelta = (verify.total_points != null && info.total_points != null)
+        ? Number(verify.total_points) - Number(info.total_points)
+        : null;
+      const quotaDelta = Number(pd.delta);
+      const positive = (Number.isFinite(quotaDelta) && quotaDelta > 0)
+        || (Number.isFinite(bonusDelta) && bonusDelta > 0);
+      if (verify.has_issued !== true) {
+        ok = false;
+        error = '签到未生效（回读 hasIssued=false）';
+      } else if (!positive) {
+        ok = false;
+        error = '签到回读已签但积分变化未确认（差额不可测或不为正）';
+      }
+    }
+  }
+  const fresh = verify && verify.ok ? verify : info;
+
   accounts.patchInternal(account.id, {
-    last_error: res.ok ? '' : res.error,
-    last_login_ok_at: res.ok ? Date.now() : account.last_login_ok_at,
+    last_error: ok ? '' : error,
+    last_login_ok_at: ok ? Date.now() : account.last_login_ok_at,
     checkin: {
       ...account.checkin,
-      last_at: res.ok ? Date.now() : account.checkin.last_at,
-      last_result: res.ok ? 'claimed' : 'failed',
-      total_times: info.total_times,
-      sign_in_days: info.sign_in_days,
-      month_points: info.month_points,
+      last_at: ok ? Date.now() : account.checkin.last_at,
+      last_result: ok ? 'claimed' : 'failed',
+      total_times: fresh.total_times,
+      sign_in_days: fresh.sign_in_days,
+      month_points: fresh.month_points,
     },
   });
   records.append({
     type: 'checkin', account_id: account.id, account: accounts.displayName(account),
-    ok: res.ok, result: res.ok ? 'claimed' : 'failed',
-    total_times: info.total_times,
-    total_points: info.total_points,
+    ok, result: ok ? 'claimed' : 'failed',
+    total_times: fresh.total_times,
+    total_points: fresh.total_points,
     points_delta: pd.delta,
     points_before: pd.before,
     points_after: pd.after,
-    error: res.error || '',
+    error: error || '',
   });
-  if (res.ok) {
+  if (ok) {
     ledger.append({
       channel: 'dumate', account_id: account.id, account: accounts.displayName(account),
       at: Date.now(), credits: pd.delta, source: 'claim',
@@ -319,7 +392,7 @@ async function doCheckin(account) {
     }
   }
   return {
-    id: account.id, name: accounts.displayName(account), ok: res.ok, error: res.error, info,
+    id: account.id, name: accounts.displayName(account), ok, error, info: fresh,
     points_delta: pd.delta, points_before: pd.before, points_after: pd.after,
   };
 }
@@ -380,37 +453,91 @@ const routes = [
   // 字面 /trash 必须先于下方 PATCH/DELETE '/:id' 这类参数路由被匹配到
   ...require('../trash').routesFor('dumate'),
   {
-    // 桌面端登录态直读导入（2026-11-07 清单项 6 尾巴）：解密本机
-    // auth.json（AES-256-GCM，排布实测见 src/auth-import.js 头注释），
-    // 免去 DevTools 复制 Cookie 的手工步骤。BDUSS 去重由 accounts.create
-    // 的重复检查兜底（同账号重复导入 409 如实报「已存在」）。
+    // 桌面端登录态直读导入（2026-11-07 清单项 6 尾巴；2026-12-17 P1-2 多 profile）：
+    // 解密本机 auth.json（排布实测见 src/auth-import.js 头注释）的全部个人版
+    // profile，免去 DevTools 复制 Cookie 的手工步骤。默认仍只导入当前激活
+    // profile（旧前端兼容）；传 `all: true` 导入全部 profile，或 `profileId`
+    // 指定一个。判重与防串号走 accounts 的统一身份口径（uid 优先，退 BDUSS 尾）。
     method: 'POST',
     path: '/import-desktop',
     handler: ({ res, body }) => {
       const importer = require('../../auth-import');
-      const r = importer.importDesktopAuth({ dir: body && body.dir });
+      const r = importer.importDesktopAuthProfiles({ dir: body && body.dir });
       if (!r.ok) return sendJSON(res, 400, r);
-      try {
-        const created = accounts.create({
-          cookie: r.cookie,
-          name: String((body && body.name) || '').trim() || r.name_hint || '',
-        });
-        require('../../admin/auth').audit('admin', 'web_account_create', accounts.displayName(created), `via desktop auth.json（${r.cookie_count} 条 cookie）`);
-        const fresh = accounts.getRaw(created.id) || created;
+      const wantAll = !!(body && body.all);
+      const wantProfile = body && body.profileId != null && body.profileId !== ''
+        ? String(body.profileId) : '';
+      let targets;
+      if (wantAll) {
+        targets = r.profiles;
+      } else if (wantProfile) {
+        const hit = r.profiles.find((p) => p.profileId === wantProfile);
+        if (!hit) return sendJSON(res, 404, { ok: false, error: `未找到指定的桌面账号配置（profileId=${wantProfile}）` });
+        targets = [hit];
+      } else {
+        const p = r.profiles.find((x) => x.active)
+          || r.profiles.slice().sort((a, b) => (b.last_login || 0) - (a.last_login || 0))[0]
+          || r.profiles[0];
+        targets = p ? [p] : [];
+      }
+      if (!targets.length) return sendJSON(res, 400, { ok: false, error: '没有可导入的桌面端账号 profile' });
+
+      const results = [];
+      for (const p of targets) {
+        const uid = p.uid || '';
+        const nm = (targets.length === 1 && body && body.name ? String(body.name).trim() : '') || p.name_hint || '';
+        try {
+          const created = accounts.create({ cookie: p.cookie, name: nm, uid });
+          // 把桌面 profile 的身份/昵称落进账号记录（旧实现只塞进响应，
+          // 下次读库又变回空——昵称与 uid 永远停在占位值）
+          const patch = {};
+          if (uid && !created.uid) patch.uid = uid;
+          if (p.name_hint && !created.nickname) patch.nickname = p.name_hint;
+          if (Object.keys(patch).length) accounts.patchInternal(created.id, patch);
+          require('../../admin/auth').audit('admin', 'web_account_create', accounts.displayName(created), `via desktop auth.json（${p.cookie_count} 条 cookie）`);
+          const fresh = accounts.getRaw(created.id) || created;
+          results.push({
+            ok: true, status: 'created', profile_id: p.profileId, uid,
+            cookie_count: p.cookie_count, skipped_domains: p.skipped_domains,
+            account: accounts.toPublic(fresh),
+          });
+        } catch (e) {
+          const isDup = /已存在/.test(e.message);
+          results.push({
+            ok: false, status: isDup ? 'exists' : 'failed',
+            profile_id: p.profileId, uid, name: p.name_hint || '', error: e.message,
+          });
+        }
+      }
+
+      if (!wantAll) {
+        const one = results[0];
+        if (!one.ok) {
+          // 已存在同账号等：409 如实报，不吞（旧前端兼容）
+          return sendJSON(res, one.status === 'exists' ? 409 : 400, { ok: false, error: one.error });
+        }
         return sendJSON(res, 200, {
           ok: true,
-          cookie_count: r.cookie_count,
-          skipped_domains: r.skipped_domains,
-          account: accounts.toPublic({
-            ...fresh,
-            uid: fresh.uid || r.bce_user_id || '',
-            nickname: fresh.nickname || r.name_hint || '',
-          }),
+          cookie_count: one.cookie_count,
+          skipped_domains: one.skipped_domains,
+          account: one.account,
+          profile_id: one.profile_id,
+          profiles_count: r.profiles.length,
         });
-      } catch (e) {
-        // 已存在同账号等：409 如实报，不吞
-        return sendJSON(res, 409, { ok: false, error: e.message });
       }
+      const createdList = results.filter((x) => x.ok);
+      const existsList = results.filter((x) => x.status === 'exists');
+      const failedList = results.filter((x) => x.status === 'failed');
+      return sendJSON(res, 200, {
+        ok: true,
+        all: true,
+        total: targets.length,
+        created_count: createdList.length,
+        exists_count: existsList.length,
+        failed_count: failedList.length,
+        accounts: createdList.map((x) => x.account),
+        results,
+      });
     },
   },
   {
@@ -880,6 +1007,23 @@ const routes = [
           out.push({ id: a.id, name: accounts.displayName(a), ok: false, error: e.message });
           continue;
         }
+        // 活动页闸（P1-6）：显式关闭/不在时间窗直接跳过；状态查不到如实报错
+        const page = await web.api.pageStatus(a.cookie, { agent });
+        if (!page || !page.ok) {
+          out.push({
+            id: a.id, name: accounts.displayName(a), ok: false,
+            error: `查询活动状态失败：${(page && page.error) || '未知错误'}`,
+            expired: !!(page && page.expired),
+          });
+          continue;
+        }
+        if (web.pageOpen(page) === false) {
+          out.push({
+            id: a.id, name: accounts.displayName(a), ok: true, skipped: true, activity_closed: true,
+            reason: '活动未开启/不在时间窗', drawn: 0, results: [], claimed: [], won: [], points_delta: null,
+          });
+          continue;
+        }
         const st = await web.api.drawStatus(a.cookie, { agent });
         if (!st.ok) { out.push({ id: a.id, name: accounts.displayName(a), ok: false, error: st.error }); continue; }
 
@@ -887,28 +1031,48 @@ const routes = [
         // 差值就是这一轮实际到手的积分。
         const beforePoints = await records.pointsSnapshot(a.cookie, a);
 
-        let remaining = st.remaining_draws || 0;
+        // 双重闸门（P1-6）：服务端 remaining_draws + 本地每日上限（北京日界，
+        // 默认 3 次/账号）。remaining_draws 为 null（上游没报）时只靠本地日上限
+        // 兜底，不再把 null 当成 0 提前停抽。上限 20 次防服务端计数异常无限循环。
+        const dailyLeft = taskCaps.remaining(a.id, 'draw');
+        const beforeRemaining = st.remaining_draws;
+        let remaining = st.remaining_draws;
         const draws = [];
-        // 抽到没次数为止。上限 20 次防止服务端计数异常时无限循环。
-        for (let i = 0; i < Math.min(remaining, 20); i++) {
+        for (let i = 0; i < Math.min(dailyLeft, 20); i++) {
+          if (remaining !== null && remaining <= 0) break;
           const r = await web.api.draw(a.cookie, crypto.randomUUID(), { agent });
           draws.push(r);
+          if (r.ok) { try { taskCaps.consume(a.id, 'draw'); } catch (e) { /* 计数失败不阻断 */ } }
           if (!r.ok) break;
-          if (r.remaining_draws !== null && r.remaining_draws <= 0) break;
+          if (r.remaining_draws !== null) remaining = r.remaining_draws;
+          else if (remaining !== null) remaining = Math.max(0, remaining - 1);
         }
 
         // 领奖：只有「非 SUCCESS 且需要联系方式」的奖品才需要领。
         // 实测所有积分/会员奖品抽到即 status=SUCCESS，自动到账，无需领取；
         // 之前按 claimed 字段判断（该字段不存在）导致把已完成的当成待领，
         // 逐个去领反而报「参数错误:DrawRecordID」。
+        // P1-6：实物/月卡类奖品需要用户本人的联系方式——**只在请求显式给了
+        // contact 时才领**，绝不自动填/伪造；没给就标 skipped 如实报告。
         let claimed = [];
         if (autoClaim) {
+          const contact = String((body && body.contact) || '').trim();
           const after = await web.api.drawStatus(a.cookie, { agent });
           const pending = (after.ok ? after.my_prizes : []).filter(
             (p) => p.status && p.status !== 'SUCCESS' && p.draw_record_id,
           );
           for (const p of pending.slice(0, 10)) {
-            const c = await web.api.claimPrize(a.cookie, p.draw_record_id, undefined, { agent });
+            const ptype = String(p.prize_type || '').trim().toUpperCase();
+            const needsContact = p.need_contact === true || p.needContact === true
+              || (ptype && ptype !== 'POINTS') || /实物/.test(String(p.prize_name || ''));
+            if (needsContact && !contact) {
+              claimed.push({
+                prize: p.prize_name, ok: false, skipped: true,
+                error: '实物/权益奖需要联系方式领取（请在请求里传 contact）',
+              });
+              continue;
+            }
+            const c = await web.api.claimPrize(a.cookie, p.draw_record_id, needsContact ? contact : undefined, { agent });
             claimed.push({ prize: p.prize_name, ok: c.ok, error: c.error || '' });
           }
         }
@@ -949,9 +1113,10 @@ const routes = [
 
         out.push({
           id: a.id, name: accounts.displayName(a), ok: true,
-          before: remaining,
+          before: beforeRemaining,
           drawn: draws.filter((d) => d.ok).length,
-          remaining_after: draws.length ? draws[draws.length - 1].remaining_draws : remaining,
+          remaining_after: draws.length ? draws[draws.length - 1].remaining_draws : beforeRemaining,
+          cap_limited: dailyLeft <= 0 && beforeRemaining !== 0,
           results: draws,
           claimed,
           won: wonPrizes,
@@ -1233,6 +1398,9 @@ const routes = [
           valid: enabled.filter((a) => a.days_left === null || a.days_left > 0).length,
           expiring_soon: expiringSoon,
           low_points: lowPoints,
+          // 已知余额的账号数：全部查不到时 points_left 只是空和 0，不能当「余额为零」显示
+          points_known: withPoints.length,
+          points_unknown: enabled.length - withPoints.length,
           points_left: withPoints.reduce((s, a) => s + (a.points || 0), 0),
           points_total: withPoints.reduce((s, a) => s + (a.points_total || 0), 0),
           // 30 天内会作废的积分合计（与 expiring_soon 的账号数分开报）
@@ -1419,6 +1587,36 @@ const routes = [
       }));
       req.on('timeout', () => { req.destroy(); });
       req.end();
+    },
+  },
+  {
+    // 只读限流诊断（2026-12-17 P2-4）：查上游 modelThrottleInfo（模型降级），
+    // 不是用户级交互窗口（user_rate_limit_exceeded）——返回体 note 写明。
+    // 不喂池、不改账号状态、不消耗积分（只读 GET）。
+    method: 'GET',
+    path: '/:id/rate-limit',
+    handler: async ({ res, params }) => {
+      const acc = accounts.getRaw(params[0]);
+      if (!acc) return sendJSON(res, 404, { error: '账号不存在' });
+      let agent;
+      try { agent = web.agentFor(acc); } catch (e) {
+        return sendJSON(res, 502, { ok: false, error: e.message });
+      }
+      const r = await web.api.rateLimitCheck(acc.cookie, { agent });
+      if (!r.ok) return sendJSON(res, 502, { ok: false, error: r.error, expired: !!r.expired });
+      const poolSt = accountPool.status(acc.id);
+      return sendJSON(res, 200, {
+        ok: true,
+        id: acc.id,
+        name: accounts.displayName(acc),
+        throttled: r.throttled,
+        model_throttle_info: r.model_throttle_info,
+        // 本仓池状态（429 软冷却才是真正的用户级限流观测）
+        cooling: !!(poolSt && poolSt.cooling),
+        cool_kind: (poolSt && poolSt.cool_kind) || '',
+        cool_remaining_s: (poolSt && poolSt.cool_remaining_s) || 0,
+        note: '上游 rate_limit/check 只回答模型降级（modelThrottleInfo.throttled），不是用户级交互窗口；用户级限流看本仓池的软冷却',
+      });
     },
   },
   {

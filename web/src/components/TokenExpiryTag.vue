@@ -11,7 +11,8 @@
     />
     <StatusTag
       v-else
-      :value="!expired"
+      :value="ts == null ? null : !expired"
+      unknown-text="未知"
       true-text="有效"
       :false-text="falseText"
       true-color="green"
@@ -28,6 +29,7 @@
 import { computed } from 'vue'
 import StatusTag from '@/components/StatusTag.vue'
 import { fmtTime } from '@/utils/format'
+import { nowTick } from '@/utils/clock'
 
 const props = withDefaults(defineProps<{
   ts: number | null | undefined
@@ -44,5 +46,7 @@ const props = withDefaults(defineProps<{
 })
 // 必须是 computed：模板里传的是取值而不是函数引用，
 // 写成普通函数会导致 `!expired` 恒为 false（函数引用永远为真值），标签全显示「已过期」
-const expired = computed(() => !!props.ts && (props.now ?? Date.now()) >= props.ts)
+// nowTick 是响应式依赖：只读 Date.now() 的话 Vue 会缓存结果，
+// 到期时间点跨过之后标签仍显示「有效」
+const expired = computed(() => !!props.ts && (props.now ?? nowTick.value) >= props.ts)
 </script>

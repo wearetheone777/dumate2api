@@ -4,7 +4,7 @@
       <template #actions>
         <!-- 观测一轮：真实查询全部账号余额并写入流水（只读，不消耗积分）。
              排程保活未开时这是唯一的主动观测入口 -->
-        <a-button size="small" class="ghost-btn" :loading="observing" @click="observeNow">观测一轮</a-button>
+        <a-button v-if="isAdmin" size="small" class="ghost-btn" :loading="observing" @click="observeNow">观测一轮</a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="refresh">刷新</a-button>
         <TableDensitySwitch />
 </template>
@@ -15,14 +15,13 @@
       v-if="loadErr"
       type="error"
       show-icon
-      class="mb-3"
       :message="loadErr"
       description="读取余额流水失败；可点右上角「刷新」重试。"
     />
 
     <!-- 观测的部分失败：toast 只看得到前 240 字且一消即逝，失败账号多时
          用户根本不知道哪些号没查到。完整清单留在本页，与成功总数并存 -->
-    <a-alert v-if="observeFailed.length" type="warning" show-icon class="mb-3"
+    <a-alert v-if="observeFailed.length" type="warning" show-icon
       :message="`最近一轮观测：${observeFailed.length} 个账号未查到余额（成功 ${observeSucceeded}，见下方明细）`">
       <template #description>
         <a-button size="small" class="ghost-btn mb-1" @click="observeFailedOpen = !observeFailedOpen">
@@ -80,7 +79,8 @@
           ? '当前筛选条件下没有余额观测——放宽账号筛选 / 关掉「仅看临期」再看；若确实无数据，可在上方清除筛选后观测一轮'
           : '窗口内没有余额观测——这里画的是观测流水，不是实时余额：余额只在签到 / 保活 / 手动刷新 / 手动观测时写入账本'">
         <div class="flex flex-col items-center gap-2">
-          <a-button type="primary" size="small" :loading="observing" @click="observeNow">立即观测一轮余额</a-button>
+          <a-button v-if="isAdmin" type="primary" size="small" :loading="observing" @click="observeNow">立即观测一轮余额</a-button>
+          <span v-else class="text-xs text-slate-400">观测是管理员操作（viewer 只读）</span>
           <span class="text-xs text-slate-400">查询各通道全部账号的真实余额（只读，不消耗积分）；打开「每日保活排程」可自动积累观测</span>
         </div>
       </a-empty>
@@ -163,6 +163,7 @@ import { balanceApi } from '@/api/points'
 import type { BalanceEvent } from '@/api/points'
 import client from '@/api/client'
 import { useAutoRefresh } from '@/stores/ui'
+import { isAdmin } from '@/stores/auth'
 import { smartPrecision } from '@/utils/statPrecision'
 import { quietError, clearQuietError } from '@/utils/quietToast'
 
@@ -210,6 +211,11 @@ const observeFailedOpen = ref(false)
 // 失败账号逐个如实报出，不让部分失败被「observed/total」总数掩盖
 async function observeNow() {
   observing.value = true
+  // 先清掉上一轮的结论：本次失败（!ok 或抛错）时若保留旧清单，页面会
+  // 把上一轮的部分失败继续标成「最近一轮观测」，像是本次的结果。
+  observeFailed.value = []
+  observeSucceeded.value = 0
+  observeFailedOpen.value = false
   try {
     const { data } = await balanceApi.observe()
     if (!data.ok) { message.error(data.error || '观测失败'); return }
@@ -303,6 +309,14 @@ const chartKeys = computed(() => {
   let ks = accountKeys.value.filter((k) => !allow.size || allow.has(k))
   if (onlyExpiring.value) ks = ks.filter((k) => expiringKeys.value.has(k))
   return ks
+})
+
+// 颜色槽位按**全量账号集**分配，而不是按当前过滤后的下标——否则筛掉一个
+// 账号会让其余账号整体换色，读者刚建立的「颜色=账号」对应关系就废了
+const colorSlotOf = computed(() => {
+  const m = new Map<string, number>()
+  accountKeys.value.forEach((k, i) => m.set(k, i))
+  return m
 })
 
 const labelOf = (key: string) => webNames.value.get(key) || keyOf(key)
@@ -512,7 +526,8 @@ function renderChart() {
   const series: any[] = []
   const legendNames: string[] = []
   keys.forEach((k, idx) => {
-    const color = SERIES[idx % SERIES.length]
+    const slot = colorSlotOf.value.get(k) ?? idx
+    const color = SERIES[slot % SERIES.length]
     const g = grids.get(k) || []
     const obs: ([number, number, number] | null)[] = g.map((p) => (p && !p.est ? [p.ts, p.v, p.since] : null))
     const est: ([number, number, number] | null)[] = g.map((p) => (p && p.est ? [p.ts, p.v, p.since] : null))

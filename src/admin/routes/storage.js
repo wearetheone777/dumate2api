@@ -46,6 +46,7 @@ const KNOWN = {
   'route-groups.json': { category: 'config', note: '自定义路由组' },
   'auto-checkin.json': { category: 'config', note: '自动签到配置' },
   'task-scheduler.json': { category: 'config', note: '任务轮询配置' },
+  'task-caps.json': { category: 'config', note: '任务/抽奖每日上限计数（删了会重置当日额度）' },
   'notify.json': { category: 'config', note: '告警 webhook 配置' },
   'alerts-state.json': { category: 'config', note: '运维告警状态' },
   'desensitize-words.txt': { category: 'config', note: '脱敏词表' },
@@ -75,6 +76,7 @@ const KNOWN = {
   'expiring-snapshot.json': { category: 'cache', deletable: true, note: '临期积分快照（管理端 /credits 刷新重建）' },
   'points-usage-cache.json': { category: 'cache', deletable: true, note: '积分账单预热缓存（keepalive/页面加载重建）' },
   'dumate-caps.json': { category: 'cache', deletable: true, note: 'max_tokens 上限自学习（撞 400 重建）' },
+  'dumate-availability.json': { category: 'cache', deletable: true, note: '模型可用性探针结果（7 天 TTL，重探需授权消耗积分）' },
   'dumate-rate-cache.json': { category: 'cache', deletable: true, note: '实测倍率缓存（计费探针重建）' },
   'qwenwork-daypeak.json': { category: 'cache', deletable: true, note: '历史遗留（2026-11-02 起不再读写，可删）' },
 };

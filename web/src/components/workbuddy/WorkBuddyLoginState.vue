@@ -88,6 +88,7 @@ import TokenExpiryTag from '@/components/TokenExpiryTag.vue'
 import LastErrorCell from '@/components/LastErrorCell.vue'
 import { channelStore, isWorkBuddy } from '@/stores/channel'
 import { regionStore } from '@/stores/region'
+import { nowTick } from '@/utils/clock'
 import { workbuddyApi } from '@/api/workbuddy'
 import type { WorkBuddyStatus } from '@/api/workbuddy'
 
@@ -120,10 +121,10 @@ const soonestAt = computed(() => {
   return Math.min(...list.map((a) => a.expiresAt as number))
 })
 const soonestSoon = computed(
-  () => !!soonestAt.value && soonestAt.value - Date.now() < 24 * 3600 * 1000,
+  () => !!soonestAt.value && soonestAt.value - nowTick.value < 24 * 3600 * 1000,
 )
 const anyRefreshExpired = computed(
-  () => rows.value.some((a) => a.enabled && !!a.refreshExpiresAt && Date.now() >= a.refreshExpiresAt),
+  () => rows.value.some((a) => a.enabled && !!a.refreshExpiresAt && nowTick.value >= a.refreshExpiresAt),
 )
 
 const columns = [
@@ -140,21 +141,26 @@ function goAccounts() {
   router.push('/web-accounts')
 }
 
+// 快速切区域时旧区域的慢响应晚到会覆盖新区域登录态——领号判废
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   try {
     const r = regionStore.current as 'cn' | 'intl'
     const { data } = await workbuddyApi.status(r)
+    if (seq !== loadSeq) return
     status.value = data
     loadErr.value = ''
   } catch (e: any) {
+    if (seq !== loadSeq) return
     loadErr.value = e?.response?.data?.error || e?.message || '读取失败'
     status.value = {
       ready: false, error: e?.message || '读取失败', accounts: 0,
       mode: 'multi', modeNote: '', rows: [],
     }
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

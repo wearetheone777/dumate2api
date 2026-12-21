@@ -159,6 +159,10 @@ function initial(): string {
   return 'dumate'
 }
 
+// 通道状态加载的竞态守卫：切区域/切通道会并发 load()，旧区域的慢响应
+// 晚到不能覆盖新区域的通道状态（顶栏徽标与模型页状态卡都会读错）
+let loadSeq = 0
+
 export const channelStore = reactive({
   current: initial(),
   // 后端报回的通道状态（含就绪、wasm 版本、登录态到期）
@@ -176,6 +180,7 @@ export const channelStore = reactive({
   },
 
   async load() {
+    const seq = ++loadSeq
     try {
       // 区域视图（2026-11-03）：通道状态卡也按当前区域出——不带 region 时
       // TRAE/Qoder/WorkBuddy 的 accounts 是全量的，国际视图里会显示国内账号
@@ -189,11 +194,12 @@ export const channelStore = reactive({
         /* region store 不可用（模块初始化早期）就不带 */
       }
       const { data } = await client.get(`/system/status${rq}`)
+      if (seq !== loadSeq) return this.infos // 更新的请求已发出，旧区域结果作废
       this.infos = data?.channels || {}
       this.loaded = true
     } catch {
       // 状态拉不到不影响切换本身，只是徽标不显示
-      this.loaded = false
+      if (seq === loadSeq) this.loaded = false
     }
     return this.infos
   },

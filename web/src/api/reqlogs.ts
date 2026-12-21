@@ -1,5 +1,7 @@
 // 请求日志（网关逐条转发的原始记录）
 export interface ReqLogRow {
+  /** 前端生成的行键：ts 只到毫秒，并发请求会同毫秒，直接拿 ts 当 key 会撞 */
+  rowKey?: string
   ts: number
   ms: number
   first_token_ms: number | null

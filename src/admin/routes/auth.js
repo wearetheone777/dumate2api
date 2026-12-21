@@ -221,10 +221,15 @@ const routes = [
       const actor = (url.searchParams.get('actor') || '').trim();
       const all = auth.readAudit();
       const actions = [...new Set(all.map((r) => r.action))].sort();
-      let rows = all.slice(-limit).reverse();
+      // 先筛选再切最近 N 条：原来的 slice 在前，筛选只作用于最近 N 行，
+      // 更早的匹配会被静默漏掉；total 也恒等于全量行数，与页脚的
+      // 「共 N 条 · 展示最近 M 条」自相矛盾。
+      let rows = all.slice().reverse();
       if (action) rows = rows.filter((r) => r.action === action);
       if (actor) rows = rows.filter((r) => r.actor === actor);
-      return sendJSON(res, 200, { ok: true, rows, actions, total: all.length });
+      const total = rows.length;
+      rows = rows.slice(0, limit);
+      return sendJSON(res, 200, { ok: true, rows, actions, total });
     },
   },
 ];

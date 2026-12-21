@@ -109,6 +109,19 @@ function catalogRowsEnabled() {
 function dumateRows() {
   const cfg = modelmap.load();
   const upstream = new Set(cfg.upstream_models);
+  // P1-3 模型可用性探针结果（可选；没有/过期时 statusOf 返回 null，行为不变）
+  let availMod = null;
+  try { availMod = require('./dumate-availability'); } catch (e) { availMod = null; }
+  const availOf = (id) => {
+    if (!availMod) return null;
+    try {
+      const e = availMod.statusOf(id);
+      return e ? {
+        status: e.status, http: e.http, message: e.message || '', checked_at: e.checked_at,
+        ...(Array.isArray(e.denied_by) ? { denied_by: e.denied_by } : {}),
+      } : null;
+    } catch (e2) { return null; }
+  };
   // 实测倍率缓存（懒加载：读不到就按未实测处理，不影响行结构）。
   //
   // 2026-11-15 起取的是 `rateValueForTarget`（两种口径分先后：双点解斜率的
@@ -197,6 +210,8 @@ function dumateRows() {
       // 这里只标「能不能走」，不猜「现在走哪条」。
       links: { app: true, qianfanRaw: false },
       capability: 'chat_model',
+      // P1-3 可用性探针结论（没有/过期 = null，不代表可用也不代表不可用）
+      availability: availOf(id),
       // 上游没给模型列表，这里把「别名实际落到哪里」讲清楚——
       // 比笼统的「无接口」更有用：用户能据此判断一个名字是不是真的换了模型
       note: upstream.has(id)
@@ -265,6 +280,7 @@ function dumateRows() {
         // 清单声明的档位，不是本仓实测（source 字段仍标 desktop）
         capability: meta.reasoning ? 'reasoning_model' : 'chat_model',
         reasoningEfforts: meta.variants ? Object.keys(meta.variants) : null,
+        availability: availOf(id),
         verified,
         note: verified
           ? `${catLabel}条目；该名字在本仓实测集合里（云端网关 2026-11-06 真机 200）`
@@ -739,10 +755,19 @@ async function rowsFor(channel, opts = {}) {
     const rows = dumateRows();
     // visibleOnly：cc-switch / agent-setup 自动选档用。只留下**现在真的能
     // 路由**的行——清单候选（verified:false）是本仓没实测过的名字，自动
-    // 写进 ANTHROPIC_DEFAULT_*_MODEL 可能直接 404（review #5）。
+    // 写进 ANTHROPIC_DEFAULT_*_MODEL 可能直接 404（review #5）；
+    // P1-3：探针明确判 dead/denied 的模型（availability 带结论）也不进自动档位。
     // exposed 行没有 verified 字段（显式配置的别名，语义上总是可见），保留。
+    // denied 是账号级结论（denied_by 覆盖全部启用账号才隐藏，见 dumate-availability.isHidden）；
+    // 用同一个 isHidden 判据，避免与 /v1/models 漂移。
+    const unavailable = (r) => {
+      if (!r.availability) return false;
+      if (r.availability.status === 'dead' || r.availability.status === 'required_headers') return true;
+      if (r.availability.status !== 'denied') return false;
+      try { return availMod ? availMod.isHidden(r.id) : true; } catch (e) { return true; }
+    };
     return {
-      rows: opts.visibleOnly ? rows.filter((r) => r.verified !== false) : rows,
+      rows: opts.visibleOnly ? rows.filter((r) => r.verified !== false && !unavailable(r)) : rows,
       // 刷新时云端同步失败要显式报出来：此前恒 '' 导致「目录没变但界面无错」的
       // 静默失败（用户以为刷新成功了）。本地降级仍生效，错误只作提示。
       error: sync && !sync.ok ? (sync.error || '云端模型目录同步失败') : '',

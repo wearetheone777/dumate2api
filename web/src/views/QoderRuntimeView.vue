@@ -22,7 +22,7 @@
       </template>
     </a-alert>
 
-    <a-alert v-if="err" type="warning" show-icon class="mb-3" :message="err" />
+    <a-alert v-if="err" type="warning" show-icon :message="err" />
 
     <!-- ========= 自动签到 ========= -->
     <a-card :bordered="false" title="自动签到（P0-1）">
@@ -107,6 +107,7 @@
           :data-source="autoRows"
           :columns="autoColumns"
           :scroll="{ x: 720 }"
+          :sticky="{ offsetHeader: 58 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'action'">
@@ -137,6 +138,7 @@
       <a-table :size="tableSize()" :pagination="false" row-key="id" :data-source="credentialRows"
         :loading="credentialsLoading"
         :scroll="{ x: 860 }"
+        :sticky="{ offsetHeader: 58 }"
         :columns="[
           { title: '账号', dataIndex: 'nickname', key: 'nickname' },
           { title: '区域', key: 'region', width: 90 },
@@ -578,25 +580,32 @@ function msText(ms: number) {
   return `${h} 小时${m ? ` ${m} 分` : ''}`
 }
 // 区域串行守卫：切区域会立刻再发一轮请求，旧区域的慢响应晚到时不能覆盖新视图。
-// 与 WorkBuddyAccounts 的 seq 模式同构——两处请求都用同一个计数器。
-let regionSeq = 0
+// 两个接口**各自独立**的计数器——它们总是同一 tick 成对调用（loadAll 的
+// Promise.all、watch(region)），共用一个计数器会让先发起的那个 seq 立刻被
+// 后发起者顶掉：锁池响应永远判废、locksLoading 首次置 true 后永不复位。
+let locksSeq = 0
+let credSeq = 0
 async function loadLocks() {
-  const seq = ++regionSeq
+  const seq = ++locksSeq
   locksLoading.value = true
   locksErr.value = ''
   try {
     const { data } = await qoderApi.modelLocks(regionParam() as 'cn' | 'intl' | undefined)
-    if (seq !== regionSeq) return
+    if (seq !== locksSeq) return
     modelLocks.value = data
     locksLoaded.value = true
+    err.value = ''
   } catch (e: any) {
-    if (seq !== regionSeq) return
+    if (seq !== locksSeq) return
     locksErr.value = e?.response?.data?.error || '读取模型锁池失败'
     locksLoaded.value = false
     err.value = locksErr.value
-  } finally { if (seq === regionSeq) locksLoading.value = false }
+  } finally { if (seq === locksSeq) locksLoading.value = false }
 }
 
+// Qoder 积分的专用口径：≥100 取整、其余 2 位小数。与 utils/format.ts 的
+// fmtNum（恒 2 位）不同，是刻意保留的本地实现——积分大数取整后更可读，
+// 照搬 fmtNum 会把「1200」画成「1200.00」。与 ReqLogsView 的 compact 同款处理。
 function fmtQ(v: number | null | undefined) {
   if (v == null || !Number.isFinite(Number(v))) return '—'
   const n = Number(v)
@@ -670,27 +679,30 @@ async function loadAuto() {
   try {
     const { data } = await qoderApi.autocheckin()
     if (data.ok === false) err.value = data.error || '自动签到排程不可用'
-    copyAuto(data)
+    // 失败快照不带配置字段：无条件 copyAuto 会把表单清成 undefined，
+    // 再保存就是拿空表单静默覆盖排程配置——失败时保留旧表单只挂横幅
+    if (data.ok !== false) copyAuto(data)
   } catch (e: any) {
     err.value = e?.response?.data?.error || '读取自动签到状态失败'
   }
 }
 
 async function loadCredentials() {
-  const seq = ++regionSeq
+  const seq = ++credSeq
   credentialsLoading.value = true
   // 切区域时旧区域的行不能留到新响应回来——否则会被读成新区域的凭证
   credentialRows.value = []
   try {
     const { data } = await qoderApi.status(regionParam() as 'cn' | 'intl' | undefined)
-    if (seq !== regionSeq) return
+    if (seq !== credSeq) return
     credentialRows.value = data.rows || []
-    if (!credentialRows.value.length) err.value = ''
+    // 成功必须清横幅：否则接口已成功，顶部仍挂着上一次的失败
+    err.value = ''
   } catch (e: any) {
-    if (seq !== regionSeq) return
+    if (seq !== credSeq) return
     err.value = e?.response?.data?.error || '读取凭证健康状态失败'
   } finally {
-    if (seq === regionSeq) credentialsLoading.value = false
+    if (seq === credSeq) credentialsLoading.value = false
   }
 }
 
@@ -715,6 +727,9 @@ function tokenRefreshText(a: QoderAccount) {
 }
 
 async function saveRuntime() {
+  // 三个保存动作共用一个 saving 标记：一个在途时再点另一个会让两次写请求
+  // 与后续 load 交错，表单留在混合态
+  if (saving.value) return
   saving.value = true
   try {
     const { data } = await qoderApi.saveRuntime({
@@ -749,6 +764,7 @@ async function resetRuntime() {
 }
 
 async function saveAuto() {
+  if (saving.value) return
   saving.value = true
   try {
     const { data } = await qoderApi.saveAutocheckin({
@@ -765,7 +781,7 @@ async function saveAuto() {
 
 /** 开关切换：打开时后端会立即跑一轮（用户点了就想看到结果） */
 async function toggleAuto(enabled?: boolean, includeIntl?: boolean) {
-  if (togglingAuto.value) return
+  if (togglingAuto.value || saving.value) return
   togglingAuto.value = true
   try {
     const payload: any = {}
@@ -787,6 +803,7 @@ async function toggleAuto(enabled?: boolean, includeIntl?: boolean) {
 let autoRefreshTimer: ReturnType<typeof setTimeout> | null = null
 
 async function runAuto() {
+  if (autoBusy.value) return
   autoBusy.value = true
   try {
     await qoderApi.runAutocheckin()

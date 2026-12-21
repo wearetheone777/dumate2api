@@ -1,0 +1,95 @@
+// test/unit/dumate-web-checkin-shape.test.js - 签到桌面形状头（issue #30，2026-12-22）
+//
+// 真机定案：web 头 POST loginBonus → 410105「您当前版本无法参加此活动」；
+// 整套 desktop 头（version + 桌面 UA + Client-Type + X-Requested-With +
+// csrftoken + X-Dumate-Device-Id）→ 签到成功。单变量任一都不行。
+// 本测试锁：① claimLoginBonus 出站带齐 6 个头；② 只读端点仍走 web 头；
+// ③ 调用方传 account 时带持久 device id，不传时省略该头但仍发其余 5 个。
+const test = require('node:test');
+const assert = require('node:assert');
+const https = require('https');
+const { EventEmitter } = require('events');
+
+delete process.env.DUMATE_WEB_BASE;
+const web = require('../../src/dumate-web');
+const audio = require('../../src/dumate-audio');
+
+const script = [];
+const reqlog = [];
+const realRequest = https.request;
+https.request = function hijack(opts, cb) {
+  const spec = script.shift() || { status: 599, headers: {}, body: '' };
+  reqlog.push({ method: opts.method, path: opts.path, headers: opts.headers || {} });
+  const req = new EventEmitter();
+  req.write = () => {};
+  req.destroy = () => {};
+  req.end = () => {
+    const res = new EventEmitter();
+    res.statusCode = spec.status;
+    res.headers = spec.headers || {};
+    res.setEncoding = () => {};
+    res.resume = () => {};
+    process.nextTick(() => {
+      cb(res);
+      if (spec.body) res.emit('data', spec.body);
+      res.emit('end');
+    });
+  };
+  return req;
+};
+process.on('exit', () => { https.request = realRequest; });
+
+function reset() { script.length = 0; reqlog.length = 0; }
+const json = (obj, status = 200) => ({ status, headers: {}, body: JSON.stringify(obj) });
+
+const COOKIE = 'BDUSS=bduss_local; bce-user-info=csrf-local';
+
+test('claimLoginBonus：出站带齐桌面 6 件套（domain 换域重试也保持）', async () => {
+  reset();
+  script.push(json({ code: 0, success: true, result: true }));
+  const r = await web.api.claimLoginBonus(COOKIE, {
+    account: { id: 999001, uid: 'u1', cookie: COOKIE, deviceId: '1|windows.' + 'a'.repeat(64) },
+  });
+  assert.strictEqual(r.ok, true);
+  const h = reqlog[0].headers;
+  assert.strictEqual(reqlog[0].method, 'POST');
+  assert.strictEqual(h['X-Dumate-Client-Type'], 'desktop');
+  assert.strictEqual(h['dumate-version'], audio.DUMATE_VERSION);
+  assert.strictEqual(h['User-Agent'], audio.DESKTOP_UA);
+  assert.strictEqual(h['X-Requested-With'], 'XMLHttpRequest');
+  assert.strictEqual(h.csrftoken, 'csrf-local');
+  assert.strictEqual(h['X-Dumate-Device-Id'], '1|windows.' + 'a'.repeat(64));
+});
+
+test('claimLoginBonus：不传 account 时省略 device 头，其余 5 个头照发', async () => {
+  reset();
+  script.push(json({ code: 0, success: true, result: true }));
+  const r = await web.api.claimLoginBonus(COOKIE, {});
+  assert.strictEqual(r.ok, true);
+  const h = reqlog[0].headers;
+  assert.strictEqual(h['X-Dumate-Client-Type'], 'desktop');
+  assert.strictEqual(h['dumate-version'], audio.DUMATE_VERSION);
+  assert.strictEqual(h['User-Agent'], audio.DESKTOP_UA);
+  assert.strictEqual(h['X-Requested-With'], 'XMLHttpRequest');
+  assert.strictEqual(h.csrftoken, 'csrf-local');
+  assert.strictEqual(h['X-Dumate-Device-Id'], undefined);
+});
+
+test('只读端点（loginBonusInfo）仍走 web 头，未被签到修复波及', async () => {
+  reset();
+  script.push(json({ code: 0, result: { hasIssued: false, totalPoints: 100, totalTimes: 1 } }));
+  const r = await web.api.loginBonusInfo(COOKIE, {});
+  assert.strictEqual(r.ok, true);
+  const h = reqlog[0].headers;
+  assert.strictEqual(h['X-Dumate-Client-Type'], 'web');
+  assert.strictEqual(h['dumate-version'], undefined);
+  assert.ok(/Chrome\/120/.test(h['User-Agent']));
+});
+
+test('claimLoginBonus：410105 业务码原样浮出为失败原因（不静默当成功）', async () => {
+  reset();
+  script.push(json({ logId: 'x', code: 410105, message: '您当前版本无法参加此活动，请更新成最新版本', success: false, result: false }));
+  const r = await web.api.claimLoginBonus(COOKIE, {});
+  assert.strictEqual(r.ok, false);
+  assert.ok(/无法参加此活动/.test(r.error || ''), `原因保留 → ${r.error}`);
+});

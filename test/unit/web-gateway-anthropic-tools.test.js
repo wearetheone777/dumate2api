@@ -16,7 +16,7 @@ const fs = require('fs');
 // 数据目录隔离：logRequest → reqlog.record 会写 requests.jsonl
 const { tmpDir } = require('../helpers/tmpdir');
 process.env.DUMATE_ADMIN_DATA = tmpDir('dumate-wg-anth');
-const { translateStreamToAnthropic } = require('../../src/web-gateway');
+const { translateStreamToAnthropic, handleAnthropicMessages } = require('../../src/web-gateway');
 
 function fakeRes() {
   const out = { headStatus: null, body: '' };
@@ -25,7 +25,7 @@ function fakeRes() {
     headersSent: false,
     writeHead(code) { out.headStatus = code; res.headersSent = true; },
     write(s) { out.body += s; },
-    end() { out.ended = true; },
+    end(s) { if (s) out.body += s; out.ended = true; },
   };
   return res;
 }
@@ -156,4 +156,70 @@ test('thinking 块仍在最前，index 递增', () => {
   const starts = events.filter((e) => e.event === 'content_block_start');
   assert.deepEqual(starts.map((e) => e.data.content_block.type), ['thinking', 'text', 'tool_use']);
   assert.deepEqual(starts.map((e) => e.data.index), [0, 1, 2]);
+});
+
+// 请求侧回归（2026-12-17）：translator 支持 tool_use 不等于请求侧真的把 tools
+// 发上去了——handleAnthropicMessages 曾漏传 { nativeTools: true }，tools 被
+// anthropicToOpenAI 的缺省值降级成文本，上游从来看不到工具定义。这里锁住
+// 整条非流式链路：上游请求体带结构化 tools/tool_calls/role:tool，响应回到
+// Anthropic 的 tool_use 块 + stop_reason=tool_use。
+test('请求侧 nativeTools：tools / tool_use / tool_result 结构化转发，非流式返回 tool_use', async () => {
+  const pool = require('../../src/web-pool');
+  const orig = pool.callWithFailover;
+  let captured = null;
+  pool.callWithFailover = async (p, method, body) => {
+    captured = { p, method, body };
+    return {
+      ok: true,
+      account: null,
+      json: {
+        choices: [{
+          message: {
+            content: '我来看一下',
+            tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'read_file', arguments: '{"path":"a.txt"}' } }],
+          },
+          finish_reason: 'tool_calls',
+        }],
+        usage: { prompt_tokens: 11, completion_tokens: 5, total_tokens: 16 },
+      },
+    };
+  };
+  try {
+    const req = {
+      _rawBody: JSON.stringify({
+        model: 'model-text',
+        max_tokens: 100,
+        stream: false,
+        tools: [{
+          name: 'read_file',
+          description: '读文件',
+          input_schema: { type: 'object', properties: { path: { type: 'string' } } },
+        }],
+        messages: [
+          { role: 'user', content: '读一下 a.txt' },
+          { role: 'assistant', content: [{ type: 'tool_use', id: 'call_0', name: 'read_file', input: { path: 'a.txt' } }] },
+          { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_0', content: 'ok' }] },
+        ],
+      }),
+      headers: {},
+      socket: { remoteAddress: '127.0.0.1' },
+    };
+    const res = fakeRes();
+    await handleAnthropicMessages(req, res);
+    assert.ok(captured, '应调用上游');
+    assert.equal(captured.p, '/chat/completions');
+    assert.ok(Array.isArray(captured.body.tools), 'tools 必须结构化转发（缺 nativeTools:true 会被降级丢弃）');
+    assert.equal(captured.body.tools[0].function.name, 'read_file');
+    const toolMsg = (captured.body.messages || []).find((m) => m.role === 'tool');
+    assert.ok(toolMsg && toolMsg.tool_call_id === 'call_0', 'tool_result 应转为 role:tool 消息');
+    const asst = (captured.body.messages || []).find((m) => m.role === 'assistant' && Array.isArray(m.tool_calls));
+    assert.ok(asst && asst.tool_calls[0].function.name === 'read_file', 'assistant tool_use 应回传 tool_calls');
+    assert.equal(res.out.headStatus, 200);
+    const out = JSON.parse(res.out.body);
+    const tu = (out.content || []).find((b) => b.type === 'tool_use');
+    assert.ok(tu && tu.name === 'read_file', '响应应含 tool_use 块');
+    assert.equal(out.stop_reason, 'tool_use');
+  } finally {
+    pool.callWithFailover = orig;
+  }
 });

@@ -47,41 +47,19 @@ function clampInt(raw, def, min, max) {
 // 245 条国内账号（测150/测157）的行被写成 intl。这里按**账号名回查真实区域**
 // 纠偏（账号库是权威来源），否则国际视图会一直挂着国内号的 68M token。
 const CH = require('../../channels');
-function accountRegionMap(ch, region) {
-  if (!region) return null;
-  try {
-    const store = ch === 'qoder' ? require('../../qoder/auth')
-      : ch === 'workbuddy' ? require('../../workbuddy/auth')
-        : require('../../traework/auth');
-    const list = store.list();
-    const out = new Map();
-    for (const a of list) {
-      const name = a.nickname || a.uid || `账号 ${a.id}`;
-      const reg = ch === 'traework'
-        ? (String(a.region || '').toLowerCase() === 'intl' ? 'intl' : 'cn')
-        : (String(a.region || '').toLowerCase() === 'global' || a.region === 'intl' ? 'intl' : 'cn');
-      if (name) out.set(name, reg);
-    }
-    return out.size ? out : null;
-  } catch (e) { return null; }
-}
+// 区域归属与纠偏逻辑收敛在 account-region（请求日志 / 会话分组 / 用量三处共用）
+const { accountRegionMap, hasRegion, rowInRegion } = require('../../account-region');
 
 function loadRows(days, ch, region) {
   const since = Date.now() - days * 86400000;
   // 只有带区域概念的通道需要账号名 → 区域映射
-  const byName = (ch === 'traework' || ch === 'qoder' || ch === 'workbuddy')
-    ? accountRegionMap(ch, region) : null;
+  const byName = hasRegion(ch) ? accountRegionMap(ch, region) : null;
   const { rows } = reqlog.read({
     limit: 0,
     filter: (r) => {
       if (r.ts < since) return false;
       if (!CH.belongs(r, ch)) return false;
-      if (region && (ch === 'traework' || ch === 'qoder' || ch === 'workbuddy')) {
-        // 账号库能查到就以它为准（纠埋点脏数据），查不到才用行内字段
-        const fromAccount = byName && r.account ? byName.get(r.account) : undefined;
-        const reg = fromAccount || (r.region === 'intl' ? 'intl' : 'cn');
-        if (reg !== region) return false;
-      }
+      if (!rowInRegion(ch, region, r, byName)) return false;
       return true;
     },
   });
@@ -166,9 +144,12 @@ const routes = [
       const rows = loadRows(days, ch, region);
       const today = dayKey(Date.now());
       const todayRows = rows.filter((r) => dayKey(r.ts) === today);
-      // 本周 = 最近 7 天（含今天）
+      // 本周 = 最近 7 天（含今天）。**不能在 rows 上筛**：rows 已按用户选的
+// days 截断，选「今天」时「本周」会退化成 24 小时。窗口不足 7 天时另读一份
       const weekStart = Date.now() - 7 * 86400000;
-      const weekRows = rows.filter((r) => r.ts >= weekStart);
+      const weekRows = days >= 7
+        ? rows.filter((r) => r.ts >= weekStart)
+        : loadRows(7, ch, region).filter((r) => r.ts >= weekStart);
 
       const sum = (list) => ({
         requests: list.length,
@@ -341,11 +322,31 @@ const routes = [
     path: '/agg',
     handler: ({ res, req }) => {
       const q = (k) => decodeURIComponent((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
+      // 区域视图：聚合账本的桶里只有 channel/account/model，没有 region 字段。
+      // 用账号库把 account 映射回区域后过滤——否则国际视图的 TTFB/缓存卡
+      // 会混进国内账号的数据（与 /overview 的口径不一致）。
+      const regionRaw = q('region').toLowerCase();
+      const region = regionRaw === 'cn' || regionRaw === 'intl' ? regionRaw : '';
+      let regionOf = null;
+      if (region) {
+        const maps = new Map();
+        for (const c of ['traework', 'qoder', 'workbuddy']) {
+          const m = accountRegionMap(c, region);
+          if (m) maps.set(c, m);
+        }
+        regionOf = (ch, account) => {
+          if (!hasRegion(ch)) return 'cn'; // 无区域概念的通道只可能算国内
+          const m = maps.get(ch);
+          return (account && m && m.get(account)) || 'cn'; // 查不到按国内（历史行口径）
+        };
+      }
       const snap = usageAgg.snapshot({
         hours: parseInt(q('hours'), 10) || 0,
         from: Number(q('from')) || 0,
         to: Number(q('to')) || 0,
         channel: q('channel') || '',
+        region,
+        regionOf,
       });
       require('../auth').audit('admin', 'usage_agg_read', q('channel') || 'all', `hours=${q('hours') || 'all'}`);
       return sendJSON(res, 200, { ok: true, ...snap });

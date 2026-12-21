@@ -12,16 +12,17 @@
 </template>
     </PageHeader>
 
-    <a-alert v-if="scanErr" type="error" show-icon class="mb-3" :message="scanErr"
+    <a-alert v-if="scanErr" type="error" show-icon :message="scanErr"
       description="扫描失败时下方数字是上一次成功扫描的快照，不代表当前目录状态。" />
-    <a-alert v-if="cleanupErr" type="error" show-icon class="mb-3" :message="cleanupErr" />
+    <a-alert v-if="cleanupErr" type="error" show-icon :message="cleanupErr" />
     <!-- 清理的部分成功：toast 会消失，删了哪些/哪些失败必须能回看 -->
-    <a-alert v-if="cleanupNote" :type="cleanupNoteType" show-icon class="mb-3" :message="cleanupNote" />
+    <a-alert v-if="cleanupNote" :type="cleanupNoteType" show-icon :message="cleanupNote" />
 
-    <a-alert type="info" show-icon>
+    <!-- 没有快照时（首次加载/扫描失败）不要画一条空的信息条 -->
+    <a-alert v-if="snap" type="info" show-icon>
       <template #message>这里是「回收空间」的入口，不是「删配置」的入口</template>
       <template #description>
-        <div v-for="(w, i) in snap?.warnings ?? []" :key="i">{{ w }}</div>
+        <div v-for="(w, i) in snap.warnings ?? []" :key="i">{{ w }}</div>
       </template>
     </a-alert>
 
@@ -200,6 +201,9 @@ const cleanupNote = ref('')
 const cleanupNoteType = ref<'success' | 'warning' | 'info'>('success')
 const snap = ref<StorageSnapshot | null>(null)
 const selected = ref<string[]>([])
+// 预览那一刻的选中快照：预览弹窗打开期间明细表的勾选仍可改，
+// 确认时若用 current selected 提交，会删掉用户预览后取消勾掉的项
+const previewSelection = ref<string[]>([])
 const catFilter = ref<'' | StorageCategoryId>('')
 
 const previewOpen = ref(false)
@@ -255,20 +259,27 @@ function togglePick(name: string, on: boolean) {
   selected.value = [...set]
 }
 
+// 扫描可能并发在途（重新扫描与清理后刷新）：旧快照晚到会把刚删掉的行又
+// 列回来，看起来清理失败了
+let loadSeq = 0
 async function load(refresh = false) {
+  const seq = ++loadSeq
   loading.value = true
   try {
-    snap.value = (await storageApi.scan(refresh)).data
+    const s = (await storageApi.scan(refresh)).data
+    if (seq !== loadSeq) return
+    snap.value = s
     scanErr.value = ''
     cleanupErr.value = ''
     // 重新扫描后清掉已不存在的选择，避免「选中了已被外部删除的文件」
     const names = new Set(snap.value.files.map((f) => f.name))
     selected.value = selected.value.filter((n) => names.has(n))
   } catch (e: unknown) {
+    if (seq !== loadSeq) return // 旧扫描的慢失败不能盖到新扫描的横幅上
     scanErr.value = `扫描失败：${errText(e)}`
     message.error(scanErr.value)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -277,6 +288,9 @@ async function openPreview() {
   previewing.value = true
   try {
     const r = (await storageApi.preview(selected.value)).data
+    // 存快照：预览的是这一刻的选中，确认删除必须用同一份，否则预览后
+    // 改勾选会让实际删除的集合与预览展示的集合不一致
+    previewSelection.value = [...selected.value]
     previewItems.value = r.items
     previewRefused.value = r.refused
     previewTotal.value = r.totalBytes
@@ -292,14 +306,23 @@ async function doCleanup() {
   cleaning.value = true
   cleanupNote.value = ''
   try {
-    const r = (await storageApi.cleanup(selected.value)).data
+    // 用预览快照提交，与预览展示的集合一致（明细表在弹窗期间仍可改勾选）
+    const r = (await storageApi.cleanup(previewSelection.value)).data
+    previewSelection.value = []
     previewOpen.value = false
     const failed = r.failed || []
-    if (failed.length) {
+    // refused = 预览后被判定不可删（文件消失/变成目录/被保护）。原实现只报
+    // failed，部分成功时会把「有文件没删」说成全部完成。
+    const refused = r.refused || []
+    if (failed.length || refused.length) {
+      const parts = [
+        ...failed.slice(0, 4).map((f) => `${f.name}：${f.reason}`),
+        ...refused.slice(0, 4).map((f) => `${f.name}：${f.reason || '已被拒绝'}`),
+      ].join('；')
       cleanupNote.value = `清理完成：删除 ${r.removed.length} 个文件，释放 ${fmtBytes(r.freedBytes)}；`
-        + `${failed.length} 个失败（${failed.slice(0, 5).map((f) => `${f.name}：${f.reason}`).join('；')}${failed.length > 5 ? ' 等' : ''}）`
+        + `${failed.length} 个失败、${refused.length} 个被拒绝（${parts}${failed.length + refused.length > 8 ? ' 等' : ''}）`
       cleanupNoteType.value = 'warning'
-      message.warning(`已清理 ${r.removed.length} 个文件，${failed.length} 个失败（明细见页面顶部）`)
+      message.warning(`已清理 ${r.removed.length} 个文件，${failed.length + refused.length} 个未删除（明细见页面顶部）`)
     } else if (r.removed.length) {
       cleanupNote.value = `清理完成：删除 ${r.removed.length} 个文件，释放 ${fmtBytes(r.freedBytes)}`
       cleanupNoteType.value = 'success'

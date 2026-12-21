@@ -277,7 +277,7 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 
 ```bash
 pnpm test                                 # 单测：test/*.test.js + test/unit/*.test.js
-pnpm verify                               # 全量回归聚合器：单测 + 全部离线 verify 脚本，全绿才算过
+pnpm verify                               # 全量回归聚合器：unit + 顶层 test/*.test.js + 全部离线 verify 脚本，全绿才算过
 node test/run-all.js --only qoder         # 只跑名字含 qoder 的 verify 脚本
 node test/run-all.js --live               # 追加需要运行中服务的用例
 pnpm test:smoke                           # 旧 smoke 断言（需网关在线，默认打 9080）
@@ -295,7 +295,7 @@ node test/verify-stream-error-termination.js  # 直连通道失败不能让网�
 node test/probe-oai.js / probe-anth.js    # 原始 SSE 探针（需网关在线），区分「网关翻译错」和「上游返回错」
 ```
 
-> `npm test` / `npm run test:smoke` 同样可用。全量跑偶有因并发负载/环境串扰失败的，**单跑复核——单跑绿就不是回归**。
+> `npm test` / `npm run test:smoke` 同样可用。PR 与 `main`/`develop` 推送由 `.github/workflows/ci.yml` 自动跑同一套离线回归（UTC + Asia/Shanghai 双时区）。全量跑偶有因并发负载/环境串扰失败的，**单跑复核——单跑绿就不是回归**。
 
 ## 发行
 

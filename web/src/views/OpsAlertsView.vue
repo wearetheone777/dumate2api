@@ -3,7 +3,7 @@
     <PageHeader title="运维告警" sub="七类规则只读本地事实 · 静默窗与迟滞防狼来了">
       <template #actions>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="refresh">刷新</a-button>
-        <a-button size="small" :loading="evaluating" @click="evaluate(false)">立即评估</a-button>
+        <a-button v-if="isAdmin" size="small" :loading="evaluating" @click="evaluate(false)">立即评估</a-button>
         <a-popconfirm
           v-if="isAdmin"
           title="评估并立即推送（会用下面「推送通道」的配置真实发出消息）？"
@@ -122,8 +122,13 @@
         <a-tag v-if="!isAdmin" color="default" class="ml-2">只读（viewer）</a-tag>
       </template>
       <template #extra>
-        <a-button v-if="isAdmin" type="primary" size="small" :loading="saving" @click="save">保存</a-button>
+        <a-button v-if="isAdmin" type="primary" size="small" :loading="saving" :disabled="!loaded" @click="save">保存</a-button>
       </template>
+
+      <a-alert v-if="!loaded && !loading" type="warning" show-icon class="mb-2"
+        message="配置尚未读取成功：下方是内置默认值，保存已禁用（避免把默认值写回服务端）" />
+      <a-alert v-else-if="dirty" type="info" show-icon class="mb-2"
+        message="有未保存的修改：自动刷新不会覆盖表单，保存后生效" />
 
       <div class="space-y-4">
         <div v-for="r in ALERT_RULES" :key="r.rule" class="rule-row">
@@ -200,7 +205,7 @@
 <script setup lang="ts">
 import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { App } from '@/components/antd'
 import { quietError, clearQuietError } from '@/utils/quietToast'
 import { useRouter } from 'vue-router'
@@ -241,6 +246,22 @@ const form = reactive<AlertConfig>({
   windowMs: 3600000, silenceMs: 3600000, hysteresis: 2,
 })
 
+// 「表单里有没有用户未保存的修改」。自动刷新（useAutoRefresh(load)）和
+// 手动刷新都会整包 Object.assign 回填——不拦的话用户改到一半会被静默还原，
+// 再点保存就把还原后的值写回服务端。
+const dirty = ref(false)
+// 程序化回填期间不把 watch 触发的变更算成「用户编辑」
+let applyingConfig = false
+// sync 保证 Object.assign 期间同步跑完 watcher，applyingConfig 一定还是 true
+watch(form, () => { if (!applyingConfig) dirty.value = true }, { deep: true, flush: 'sync' })
+
+function applyConfig(cfg: AlertConfig) {
+  applyingConfig = true
+  Object.assign(form, cfg)
+  dirty.value = false
+  nextTick(() => { applyingConfig = false })
+}
+
 const activeColumns = [
   { title: '级别', key: 'level', width: 80 },
   { title: '规则', key: 'rule', width: 130 },
@@ -254,11 +275,18 @@ function ruleLabel(rule: string) {
   return ALERT_RULES.find((r) => r.rule === rule)?.label || rule
 }
 
+// 序号判废：自动刷新 tick 与手动「刷新」可能并发，慢的旧响应后到会把
+// 新一次成功的结果/横幅覆盖回旧状态（save/evaluate 之后紧接着刷新也会打架）
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   try {
     const { data } = await alertsApi.get()
-    Object.assign(form, data.config)
+    if (seq !== loadSeq) return // 已有更新的请求发出，这次结果作废
+    // 用户正在编辑时不回填阈值（其余只读状态照常更新）：否则自动刷新会把
+    // 未保存的改动悄悄还原。首次加载 / 无改动时照常同步服务端配置。
+    if (!dirty.value) applyConfig(data.config)
     notifyEnabled.value = data.notify_enabled
     scheduleMinutes.value = data.schedule_minutes
     scheduleActive.value = data.schedule_active
@@ -267,12 +295,13 @@ async function load() {
     loadErr.value = ''
     loaded.value = true
   } catch (e: any) {
+    if (seq !== loadSeq) return // 旧请求的慢失败不能盖到新结果上
     // load() 挂在 useAutoRefresh 上：连续失败只弹第一次（10s 档坏接口 =
     // 每分钟 6 条同样的 toast），成功后复位。手动保存/评估的报错不走这里
     loadErr.value = e?.response?.data?.error || e?.message || '读取告警配置失败'
     quietError(message.error, 'ops-alerts', loadErr.value)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -283,10 +312,16 @@ function refresh() {
 }
 
 async function save() {
+  if (saving.value) return
+  if (!loaded.value) {
+    // 首次读取失败时 form 还是硬编码默认值；写回会把服务端配置重置成默认
+    message.warning('配置尚未读取成功，不能保存内置默认值——先点右上角「刷新」重试')
+    return
+  }
   saving.value = true
   try {
     const { data } = await alertsApi.saveConfig({ ...form })
-    Object.assign(form, data.config)
+    applyConfig(data.config)
     message.success('已保存（规则在下一轮评估生效）')
   } catch (e: any) {
     message.error(e?.response?.data?.error || '保存失败')
@@ -296,11 +331,15 @@ async function save() {
 }
 
 async function evaluate(withNotify: boolean) {
+  if (evaluating.value) return
   evaluating.value = true
   try {
     const { data } = await alertsApi.evaluate(withNotify)
     lastRun.value = data
     active.value = data.active || []
+    // 作废在途的自动刷新 load：否则它晚到会把评估前的旧 active 覆盖回
+    // 刚评估出的结果（evaluate 不参与 loadSeq，这里主动顶掉）
+    loadSeq++
     if (withNotify) {
       const bad = data.delivered.filter((d) => !d.ok)
       if (!data.delivered.length) message.info('本轮没有需要推送的告警（命中但仍在静默窗内不算）')
@@ -320,7 +359,7 @@ async function peekMetrics() {
   metricsLoading.value = true
   try {
     // 走管理端路径（有会话），根路径在配了 token 时会 401
-    const res = await client.get(metricsPaths.admin, { responseType: 'text', transformResponse: [(d) => d] })
+    const res = await client.get(metricsPaths.adminRelative, { responseType: 'text', transformResponse: [(d) => d] })
     metricsPreview.value = String(res.data).split('\n').slice(0, 20).join('\n')
   } catch (e: any) {
     metricsPreview.value = `读取失败：${e?.response?.data?.error || e?.message || '未知原因'}`

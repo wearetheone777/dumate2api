@@ -237,6 +237,11 @@ export interface TraeworkCreditRecord {
   consumed: number | null
   remain: number | null
   limit: number | null
+  /** 逐轮账单键（get_session_usage 对账用）；非精确账或旧行可能为空串 */
+  turn_id?: string
+  /** 缓存命中的读/写 token（来自账单 extra_info；没查到 = null，不补 0） */
+  cache_read?: number | null
+  cache_write?: number | null
 }
 
 /** 计费自检探针的结果（/traework/billing-check） */
@@ -346,7 +351,8 @@ export const traeworkApi = {
     expiring: TraeworkExpiring[]
     expiringPoints: number
   }>(`/traework/credits${region ? `?region=${region}` : ''}`),
-  checkin: (id?: number) => client.post('/traework/checkin', id ? { id } : {}),
+  checkin: (id?: number, region?: 'cn' | 'intl') =>
+    client.post('/traework/checkin', id ? { id } : (region ? { region } : {})),
   /**
    * 计费自检探针：按模型发一个小请求（消耗真实积分），比对实测倍率与标称。
    * 探针含「发请求 + 8 秒结算轮询」，用比默认 30s 更长的超时。
@@ -426,7 +432,7 @@ export const traeworkApi = {
    * 今日补签（2026-11-16 P1-8）：先用账本 + `lastCheckin` 算出「今天还差谁」，
    * 再只对缺口账号跑幂等签到。**默认 dryRun=true 只预览**——这是会在上游产生动作的接口。
    */
-  checkinMakeup: (payload: { ids?: number[]; dryRun?: boolean } = {}) =>
+  checkinMakeup: (payload: { ids?: number[]; dryRun?: boolean; region?: 'cn' | 'intl' } = {}) =>
     client.post<{
       ok: boolean
       dryRun: boolean

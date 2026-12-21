@@ -103,7 +103,7 @@
     >
       <a-form layout="vertical">
         <a-form-item label="通道">
-          <a-select v-model:value="form.channel" :options="channelOptions" />
+          <a-select v-model:value="form.channel" aria-label="通道" :options="channelOptions" />
           <div class="text-xs text-slate-500 mt-1">
             档位模型按该通道的模型表自动推导（有倍率的按倍率升序取前 3 档）。
             当前账号不可用时会在写入时报错，不会写入空配置。
@@ -112,6 +112,7 @@
         <a-form-item label="API Key">
           <a-select
             v-model:value="form.keyId"
+            aria-label="API Key"
             :options="keyOptions"
             allow-clear
             placeholder="从已登记的 Key 里选一把"
@@ -119,6 +120,7 @@
           />
           <a-input
             v-model:value="form.token"
+            aria-label="API Key Token"
             class="mt-2"
             placeholder="或直接填入 token"
           />
@@ -150,6 +152,7 @@
         </span>
       </div>
       <div v-if="previewError" class="text-xs text-red-500 mt-1">{{ previewError }}</div>
+      <div v-if="previewStale" class="text-xs text-amber-600 mt-1">{{ previewStale }}</div>
       <a-alert v-if="preview?.note" type="info" show-icon class="mt-2" :message="preview.note" />
       <div v-if="preview && preview.ops.length" class="diff-box mt-2">
         <div
@@ -176,7 +179,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import { App as AntApp } from '@/components/antd'
 import PageHeader from '@/components/PageHeader.vue'
 import client from '@/api/client'
@@ -203,6 +206,9 @@ const applyError = ref('')
 const preview = ref<SetupPreviewResult | null>(null)
 const previewing = ref(false)
 const previewError = ref('')
+// 参数变化后旧预览失效的说明：预览说「幂等」、随后换 Key 直接写入别的内容，
+// 是这套「预览=写入」不变量最容易破的地方
+const previewStale = ref('')
 const lastResult = ref<SetupApplyResult | null>(null)
 // 写入失败后，下方「最近一次写入」只剩历史价值——明确标出来防误读
 const lastResultStale = ref('')
@@ -211,6 +217,15 @@ const form = reactive({
   channel: 'dumate',
   keyId: undefined as number | undefined,
   token: '',
+})
+
+// 通道或 token 变了，旧预览就不再是「将写入的内容」——清掉并说明，
+// 避免用户对着旧的「内容已一致」确认一个会改文件的写入。
+watch([() => form.channel, () => form.token], () => {
+  if (!preview.value && !previewError.value) return
+  preview.value = null
+  previewError.value = ''
+  previewStale.value = '通道或 Key 已变更——刚才的预览已作废，请重新预览后再写入。'
 })
 
 // 与后端 apply 的通道白名单一致（通道 id 单一来源在 src/channels.js）
@@ -273,9 +288,11 @@ async function loadKeys() {
 function openApply(c: SetupClient) {
   dlgClient.value = c
   applyError.value = ''
-  // 换了客户端，旧预览作废（别让上一份 diff 被当成这一份的真相）
+  // 换了客户端，旧预览作废（别让上一份 diff 被当成这一份的真相）；
+  // 「预览已作废」的提示是针对上一次那一份的，新弹窗没有预览，不该挂着
   preview.value = null
   previewError.value = ''
+  previewStale.value = ''
   // 默认用已有明文 Key 的第一把：鉴权强制后 nokey 必 401，默认值就该是能用的
   const first = keyOptions.value[0]
   form.keyId = first ? first.value : undefined
@@ -285,9 +302,11 @@ function openApply(c: SetupClient) {
 
 /** 只算差异、不写文件；与 apply 同一份后端计算 */
 async function doPreview() {
+  if (previewing.value) return
   if (!dlgClient.value) return
   previewing.value = true
   previewError.value = ''
+  previewStale.value = ''
   try {
     const { data } = await agentSetupApi.preview({
       client: dlgClient.value.id,
@@ -305,6 +324,7 @@ async function doPreview() {
 }
 
 async function doApply() {
+  if (saving.value) return
   if (!dlgClient.value) return
   applyError.value = ''
   // 参数变了，之前的预览就不再是「将写入的内容」

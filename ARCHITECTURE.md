@@ -44,7 +44,7 @@ src/admin/server.js（管理端进程，独立端口）
 test/mock-upstream.js（开发辅助：假 DuMate 上游，`npm run mock`）
 ```
 
-三个常驻进程（网关 / 管理端 / web 网关 web-gateway.js）**共享 `data/` 下的
+常驻进程（网关 / 管理端；另有按需启动的遗留 web 网关 web-gateway.js）**共享 `data/` 下的
 JSON 与 JSONL 文件**，这是理解全部同步纪律的钥匙：进程内读-改-写是同步代码
 天然串行，跨进程只有 mtime 失效重读 + filelock 两件武器。
 
@@ -118,8 +118,8 @@ Node 自动补位——两个实测坑都写在头注释）。
   `audit()` 把敏感动作追加 `data/admin-audit.jsonl`（签到、登录落凭据、
   删号/改号、chatlab 试调、cc-switch 应用——**消耗积分与改凭据的动作全部过审计**）。
 - `admin/routes/*`：17 个路由文件，`mount(prefix, table)` 声明式注册。
-- `web/`：Vue 单页（管理端前端）；`web-gateway.js` 是外部客户端的正式
-  入口网关（带密钥鉴权，:9084）。
+- `web/`：Vue 单页（管理端前端）；`web-gateway.js` 是遗留的网页凭证独立
+  网关（按需启动，:9084；主网关 9080 已默认承接网页凭证链路）。
 
 ## 4. 一次请求的生命周期（数据流）
 

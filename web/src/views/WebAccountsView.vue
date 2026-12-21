@@ -190,6 +190,9 @@
         </a-space>
       </div>
 
+      <a-alert v-if="tasksErr" type="error" show-icon class="mb-3"
+        :message="`任务状态读取失败：${tasksErr}——下方表格是上次成功读取的数据`" />
+
       <a-alert
         v-if="lastRun"
         :type="lastRun.includes('异常') || lastRun.includes('失败') ? 'warning' : 'success'"
@@ -294,13 +297,15 @@
                 <ClockCircleOutlined v-else />
               </span>
               <span class="ml-1">{{ t.title }}</span>
-              <a-tag
+              <span
                 v-if="!t.done"
-                :color="canAuto(t) ? 'blue' : 'default'"
-                class="ml-1"
+                class="ml-1 inline-block max-w-full truncate align-middle"
+                :title="canAuto(t) ? '可自动' : notAutoReason(t)"
               >
-                {{ canAuto(t) ? '可自动' : notAutoReason(t) }}
-              </a-tag>
+                <a-tag :color="canAuto(t) ? 'blue' : 'default'" class="max-w-full">
+                  {{ canAuto(t) ? '可自动' : notAutoReason(t) }}
+                </a-tag>
+              </span>
             </div>
           </template>
           <template v-else-if="column.key === 'draw'">
@@ -313,12 +318,13 @@
 
     <a-card title="模型网关" :bordered="false">
       <a-alert
-        :type="pool?.gateway_online ? 'success' : 'warning'"
+        :type="poolErr ? 'error' : pool?.gateway_online ? 'success' : 'warning'"
         show-icon
         class="mb-3"
       >
         <template #message>
-          <span v-if="pool?.gateway_online">
+          <span v-if="poolErr">读取网关池状态失败：{{ poolErr }}——这不等于网关没启动</span>
+          <span v-else-if="pool?.gateway_online">
             网关运行中 · 端口 {{ pool.gateway_port }} · 可用账号
             <!-- 网关在线但 health 缺失时如实显示「—」：后端在探测超时等
                  情况下给 null，补 0 会报出一个不存在的「0 / 0」 -->
@@ -332,7 +338,8 @@
           </span>
         </template>
         <template #description>
-          <div v-if="!pool?.gateway_online">
+          <div v-if="poolErr">点「刷新」重试；下方账号表可能是上次成功读取的数据。</div>
+          <div v-else-if="!pool?.gateway_online">
             启动方式：<code>pnpm start</code>（或 <code>start.bat</code> / <code>start-dev.bat</code>）。
             主网关默认就用这份网页凭证池跑模型，不需要额外的 9084 进程。
           </div>
@@ -377,6 +384,15 @@
             >
               测试
             </a-button>
+            <a-button
+              v-if="!readonly"
+              type="link"
+              size="small"
+              :loading="rateChecking[record.id]"
+              @click="checkRateLimit(record)"
+            >
+              限流诊断
+            </a-button>
           </template>
         </template>
       </a-table>
@@ -388,6 +404,7 @@
       title="添加账号"
       :footer="null"
       width="min(560px, calc(100vw - 32px))"
+      @cancel="onAddClose"
     >
       <a-tabs v-model:activeKey="addMode">
         <a-tab-pane key="browser" tab="浏览器登录（推荐）">
@@ -401,7 +418,7 @@
 
           <a-form layout="vertical">
             <a-form-item label="备注名称（可选）">
-              <a-input v-model:value="form.name" placeholder="留空则用账号昵称" />
+              <a-input v-model:value="form.name" aria-label="备注名称" placeholder="留空则用账号昵称" />
             </a-form-item>
           </a-form>
 
@@ -432,13 +449,19 @@
             </a-button>
           </a-space>
 
-          <div v-if="!browserAvailable" class="text-xs text-red-600 mt-2">
+          <div v-if="loginInfoErr" class="text-xs text-red-600 mt-2">
+            登录器状态读取失败：{{ loginInfoErr }}——浏览器登录不可用，请改用「手动粘贴」
+          </div>
+          <div v-else-if="!browserAvailable" class="text-xs text-red-600 mt-2">
             未检测到可用浏览器，请改用右侧的「手动粘贴」
           </div>
         </a-tab-pane>
 
         <a-tab-pane key="manual" tab="手动粘贴">
-          <a-alert type="warning" show-icon class="mb-3">
+          <a-alert v-if="loginInfoErr" type="warning" show-icon class="mb-3"
+            :message="`登录页信息读取失败：${loginInfoErr}`"
+            description="仍可手动在浏览器打开目标站点登录后复制 Cookie；自动登录步骤不可用。" />
+          <a-alert v-else type="warning" show-icon class="mb-3">
             <template #message>
               <a :href="loginUrl" target="_blank" rel="noopener">① 点此打开登录页 →</a>
             </template>
@@ -451,11 +474,12 @@
 
           <a-form layout="vertical">
             <a-form-item label="备注名称">
-              <a-input v-model:value="form.name" placeholder="留空则用账号昵称" />
+              <a-input v-model:value="form.name" aria-label="备注名称" placeholder="留空则用账号昵称" />
             </a-form-item>
             <a-form-item label="Cookie" required>
               <a-textarea
                 v-model:value="form.cookie"
+                aria-label="Cookie"
                 :rows="5"
                 placeholder="粘贴完整 Cookie，必须包含 BDUSS=..."
               />
@@ -479,15 +503,21 @@
           <a-alert type="info" show-icon class="mb-3">
             <template #message>读本机 DuMate 客户端的登录态，一键导入</template>
             <template #description>
-              解密 <code>%APPDATA%\qianfan-desktop-app\auth.json</code>（AES-256-GCM，
-              排布实测见 <code>src/auth-import.js</code>）——无需装客户端的机器用不了这个方式，
-              改走「手动粘贴」。同一账号重复导入会被 BDUSS 去重如实挡住。
+              解密 <code>%APPDATA%\qianfan-desktop-app\auth.json</code>（排布实测见
+              <code>src/auth-import.js</code>）——无需装客户端的机器用不了这个方式，
+              改走「手动粘贴」。默认只导当前激活账号；可勾选导入全部已登录 profile。
+              重复导入按 uid（bceAccountId）优先、BDUSS 尾兜底去重，不会串号覆盖。
             </template>
           </a-alert>
 
           <a-form layout="vertical">
             <a-form-item label="备注名称（可选）">
-              <a-input v-model:value="form.name" placeholder="留空则用账号昵称" />
+              <a-input v-model:value="form.name" aria-label="备注名称" placeholder="留空则用账号昵称" />
+            </a-form-item>
+            <a-form-item>
+              <a-checkbox v-model:checked="desktopImportAll">
+                导入客户端已登录的全部账号（多 profile）
+              </a-checkbox>
             </a-form-item>
           </a-form>
 
@@ -519,7 +549,12 @@
             class="mb-3"
           />
 
-          <a-descriptions title="签到" :column="2" size="small" bordered class="mb-4">
+          <!-- 三个上游查询各自可能失败且以 200 + {error} 返回。失败时不能继续
+               渲染 has_issued/throttled/remaining_draws——那些字段缺省会被读成
+               「未签到 / 正常 / 0 次」，把一次读取故障说成结论。 -->
+          <a-alert v-if="detail.checkin?.error" type="warning" show-icon class="mb-4"
+            :message="`签到数据读取失败：${detail.checkin.error}`" />
+          <a-descriptions v-else title="签到" :column="2" size="small" bordered class="mb-4">
             <a-descriptions-item label="今日状态">
               <a-tag :color="detail.checkin.has_issued ? 'green' : 'orange'">
                 {{ detail.checkin.has_issued ? '已签到' : '未签到' }}
@@ -536,7 +571,7 @@
             </a-descriptions-item>
           </a-descriptions>
 
-          <div class="mb-4">
+          <div v-if="!detail.checkin?.error" class="mb-4">
             <div class="text-sm font-medium mb-2">本月签到日历</div>
             <div class="flex flex-wrap gap-1">
               <a-tag
@@ -550,7 +585,9 @@
             </div>
           </div>
 
-          <a-descriptions title="积分" :column="2" size="small" bordered class="mb-4">
+          <a-alert v-if="detail.points?.error" type="warning" show-icon class="mb-4"
+            :message="`积分数据读取失败：${detail.points.error}`" />
+          <a-descriptions v-else title="积分" :column="2" size="small" bordered class="mb-4">
             <a-descriptions-item label="可用余额">
               <span class="num">{{ detail.points.left ?? '—' }}</span>
             </a-descriptions-item>
@@ -567,7 +604,9 @@
             </a-descriptions-item>
           </a-descriptions>
 
-          <a-descriptions title="抽奖" :column="2" size="small" bordered class="mb-4">
+          <a-alert v-if="detail.lottery?.error" type="warning" show-icon class="mb-4"
+            :message="`抽奖数据读取失败：${detail.lottery.error}`" />
+          <a-descriptions v-else title="抽奖" :column="2" size="small" bordered class="mb-4">
             <a-descriptions-item label="剩余次数">
               {{ detail.lottery.remaining_draws ?? 0 }}
             </a-descriptions-item>
@@ -576,7 +615,7 @@
             </a-descriptions-item>
           </a-descriptions>
 
-          <div v-if="detail.lottery.prizes?.length" class="mb-4">
+          <div v-if="!detail.lottery?.error && detail.lottery.prizes?.length" class="mb-4">
             <div class="text-sm font-medium mb-2">奖品池</div>
             <a-table
               :size="tableSize()"
@@ -594,8 +633,14 @@
               :pagination="false"
               :data-source="detail.tasks"
               :columns="taskColumns"
-              row-key="id"
-            />
+              row-key="task_id"
+            >
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.key === 'done'">
+                  <a-tag :color="record.done ? 'green' : 'default'">{{ record.done ? '已完成' : '未完成' }}</a-tag>
+                </template>
+              </template>
+            </a-table>
           </div>
         </template>
       </a-spin>
@@ -612,6 +657,7 @@
         >
           <a-input
             v-model:value="proxyForm.proxy"
+            aria-label="代理地址"
             placeholder="如 http://user:pass@127.0.0.1:7890 或 socks5://127.0.0.1:1080"
           />
         </a-form-item>
@@ -699,6 +745,8 @@ watch(() => accounts.value.length, () => { accountPage.value = 1 })
 
 const loginUrl = ref('')
 const loginSteps = ref<string[]>([])
+// 登录器状态读取失败原因（空 = 正常）：读不到时切手动粘贴并说明原因
+const loginInfoErr = ref('')
 const addOpen = ref(false)
 const detailOpen = ref(false)
 const saving = ref(false)
@@ -718,6 +766,9 @@ const autoTypes = ref<string[]>([])
 const notAutoMap = ref<Record<string, string>>({})
 const runningTasks = ref(false)
 const loadingTasks = ref(false)
+// 任务表/池状态读取失败：空表或「网关未启动」不能替一次失败的读取下结论
+const tasksErr = ref('')
+const poolErr = ref('')
 const drawing = ref(false)
 const lastRun = ref('')
 // 最近一次跑任务的逐条明细（任务名 / 耗时 / 真实积分）
@@ -753,6 +804,8 @@ let loginStartedAt = 0
 // 取消浏览器登录的在途标记：取消是一次 POST，期间再点会重复发请求
 const canceling = ref(false)
 let pollTimer: any = null
+// 卸载后仍在 await 的那一次轮询不能再弹 toast / 写状态；stopPoll 只清未来 tick
+let alive = true
 // 连续失败计数：后端重启期间恒定 1.5s 重打是风暴，指数退避封顶 15s
 let pollFails = 0
 // 「保存成功 → 1.2s 后关弹窗」的定时器句柄（卸载时清）
@@ -781,9 +834,12 @@ const prizeColumns = [
   { title: '奖品', key: 'name', dataIndex: 'name' },
   { title: '类型', key: 'type', dataIndex: 'type' },
 ]
+// 详情里的任务来自 dumate-web.tasks() 的扁平行：字段是 task_id/title/done，
+// 没有 id/status。原来 row-key="id"（全是 undefined）且状态列取一个不存在
+// 的 status 字段，整列恒空。
 const taskColumns = [
   { title: '任务', key: 'title', dataIndex: 'title' },
-  { title: '状态', key: 'status', dataIndex: 'status' },
+  { title: '状态', key: 'done' },
 ]
 const accountTaskColumns = [
   { title: '账号', key: 'name', width: '22%' },
@@ -834,6 +890,9 @@ function refresh() {
 }
 
 let loadSeq = 0
+// 任务状态单独一个序号：load / refreshTasks / runTasks / drawAll 都会调
+// loadTasks，并发时旧响应不能覆盖新数据
+let tasksSeq = 0
 async function load() {
   const seq = ++loadSeq
   loadExpiring() // 独立数据源（临期快照），不阻塞账号列表
@@ -856,20 +915,36 @@ async function load() {
   // 池状态单独取：它依赖网关进程，网关没起时其余信息仍要能显示
   try {
     const { data: p } = await client.get('/web-accounts/pool')
-    if (seq === loadSeq) pool.value = p
-  } catch (e) { /* 忽略 */ }
+    if (seq === loadSeq) {
+      pool.value = p
+      poolErr.value = ''
+    }
+  } catch (e: any) {
+    // 不能把「读不到」渲染成「网关未启动」——那是凭空断言一个运行状态
+    if (seq === loadSeq) poolErr.value = e?.response?.data?.error || e?.message || '读取失败'
+  }
   if (seq === loadSeq) await loadTasks()
 }
 
 async function loadTasks() {
+  const seq = ++tasksSeq
   try {
     const { data } = await client.get('/web-accounts/tasks')
+    // 序号守卫：load / refreshTasks / runTasks / drawAll 都可能并发调这里，
+    // 后落地的旧响应会把新状态覆盖回去
+    if (seq !== tasksSeq) return
     taskAccounts.value = data.accounts
     autoTypes.value = data.auto_types || []
     notAutoMap.value = data.not_automatable || {}
-  } catch (e) { /* 忽略 */ }
+    tasksErr.value = ''
+  } catch (e: any) {
+    if (seq !== tasksSeq) return
+    // 失败必须留痕：刷新按钮的成功提示不能盖过一次真实失败
+    tasksErr.value = e?.response?.data?.error || e?.message || '读取任务状态失败'
+  }
   try {
     const { data: sc } = await client.get('/web-accounts/tasks/schedule')
+    if (seq !== tasksSeq) return
     sched.value = sc
     if (sc.minutes) schedMinutes.value = sc.minutes
   } catch (e) { /* 忽略 */ }
@@ -906,7 +981,8 @@ async function refreshTasks() {
   loadingTasks.value = true
   try {
     await loadTasks()
-    message.success('任务状态已刷新')
+    if (tasksErr.value) message.error(`刷新失败：${tasksErr.value}`)
+    else message.success('任务状态已刷新')
   } finally {
     loadingTasks.value = false
   }
@@ -981,6 +1057,26 @@ async function drawAll() {
 }
 
 // 探测账号能否真的跑模型（走一次真实的 1-token 调用）
+// 只读限流诊断（P2-4）：调上游 rate_limit/check，结果用 toast + 消息提示。
+// 语义边界：上游只答模型降级（modelThrottleInfo），用户级限流看本仓池软冷却。
+const rateChecking = reactive<Record<number, boolean>>({})
+async function checkRateLimit(a: PoolAccount) {
+  if (rateChecking[a.id]) return
+  rateChecking[a.id] = true
+  try {
+    const { data } = await client.get(`/web-accounts/${a.id}/rate-limit`)
+    if (data?.throttled) {
+      message.warning(`「${a.name ?? a.id}」上游模型降级中（modelThrottleInfo.throttled=true）；本仓池${data.cooling ? '也在软冷却' : '未冷却'}`)
+    } else {
+      message.success(`「${a.name ?? a.id}」上游未报告模型降级；本仓池${data.cooling ? '软冷却中' : '正常'}`)
+    }
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '限流诊断失败')
+  } finally {
+    rateChecking[a.id] = false
+  }
+}
+
 async function probeModel(a: PoolAccount) {
   probing[a.id] = true
   try {
@@ -995,12 +1091,24 @@ async function probeModel(a: PoolAccount) {
 }
 
 async function loadLoginInfo() {
-  const { data } = await client.get('/web-accounts/login-url')
-  loginUrl.value = data.url
-  loginSteps.value = data.steps
-  browserAvailable.value = data.browser_available !== false
-  // 没有可用浏览器时默认切到手动粘贴，否则用户会对着一个点不动的按钮
-  if (!browserAvailable.value) addMode.value = 'manual'
+  try {
+    const { data } = await client.get('/web-accounts/login-url')
+    loginUrl.value = data.url
+    loginSteps.value = data.steps
+    browserAvailable.value = data.browser_available !== false
+    loginInfoErr.value = '' // 重试成功要清掉上一次的失败说明
+    // 没有可用浏览器时默认切到手动粘贴，否则用户会对着一个点不动的按钮
+    if (!browserAvailable.value) addMode.value = 'manual'
+  } catch (e: any) {
+    // onMounted 里与 load() 一起 await：这里抛错会变成游离 rejection
+    // （控制台一条 [vue:mounted hook] AxiosError，页面却看不出原因）。
+    // 读不到登录器状态就退手动粘贴，并在弹窗里说明。
+    browserAvailable.value = false
+    addMode.value = 'manual'
+    loginUrl.value = ''
+    loginSteps.value = []
+    loginInfoErr.value = e?.response?.data?.error || e?.message || '浏览器登录器状态读取失败'
+  }
 }
 
 function openAdd() {
@@ -1015,6 +1123,23 @@ function openAdd() {
 // 轮询登录状态。后端在检测到 cookie 时会直接落库，前端只需展示结果。
 function stopPoll() {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+}
+
+/**
+ * 取消服务端登录会话。超时、轮询失败、关弹窗、卸载都必须调：后端有一个
+ * 「已有会话」闸门，不取消就再次 start 会被拒（表现为「无法打开登录窗口」），
+ * 而 timed_out 状态又没有取消按钮，用户只能等浏览器窗口自己关掉。
+ */
+function cancelServerLogin() {
+  return client.post('/web-accounts/login/cancel').catch(() => { /* 取消失败不值得打扰 */ })
+}
+
+/** 用户点 X / ESC / 遮罩关闭添加弹窗：必须停轮询，正在等待的浏览器登录顺手取消 */
+function onAddClose() {
+  stopPoll()
+  if (addCloseTimer) { clearTimeout(addCloseTimer); addCloseTimer = null }
+  if (loginSession.value?.status === 'waiting') cancelServerLogin()
+  loginSession.value = null
 }
 
 async function startBrowserLogin() {
@@ -1037,12 +1162,15 @@ async function pollLogin() {
   loginWaited.value = `已等待 ${Math.round(waited / 1000)}s / 上限 5 分钟`
   if (waited > LOGIN_TIMEOUT_MS) {
     stopPoll()
+    // 撤销后端会话：否则「重新发起登录」会被后端的「已有会话」闸门拒绝
+    await cancelServerLogin()
     loginSession.value = { status: 'timed_out', message: '登录等待超时（5 分钟），请重新打开登录窗口' }
     return
   }
   const q = form.name ? `?name=${encodeURIComponent(form.name)}` : ''
   try {
     const { data } = await client.get(`/web-accounts/login/poll${q}`)
+    if (!alive) return
     loginSession.value = data
     if (data.status === 'saved') {
       stopPoll()
@@ -1062,6 +1190,8 @@ async function pollLogin() {
     pollFails += 1
     if (pollFails >= 3) {
       stopPoll()
+      // 同样要撤销后端会话，否则重试入口点下去还是「无法打开登录窗口」
+      await cancelServerLogin()
       // 复位状态：loginSession 还停在 waiting 会让主按钮保持 disabled、文案仍是
       // 「等待登录中…」，与 toast 里「可重新点登录」矛盾——用户点不了。
       loginSession.value = { status: 'timed_out', message: '轮询登录状态失败，请重新发起登录' }
@@ -1151,21 +1281,37 @@ async function saveProxy() {
   }
 }
 
-// ── 桌面端直读导入（清单项 6 尾巴）──
+// ── 桌面端直读导入（清单项 6 尾巴 + 2026-12-17 P1-2 多 profile）──
 // 解密在后端 src/auth-import.js（排布实测）；前端只触发并展示结果。
 const desktopImporting = ref(false)
+const desktopImportAll = ref(false)
 const desktopImportResult = ref<{ ok: boolean; text: string } | null>(null)
 
 async function importDesktop() {
   desktopImporting.value = true
   desktopImportResult.value = null
   try {
-    const { data: r } = await client.post('/web-accounts/import-desktop', { name: form.name })
-    desktopImportResult.value = {
-      ok: true,
-      text: `已导入 ${r.cookie_count} 条 cookie（跳过无关域 ${r.skipped_domains} 条）→ 账号「${r.account?.name}」`,
+    const { data: r } = await client.post('/web-accounts/import-desktop', {
+      name: form.name,
+      ...(desktopImportAll.value ? { all: true } : {}),
+    })
+    if (r?.all) {
+      const errs = (r.results || []).filter((x: any) => !x.ok && x.status !== 'exists')
+      desktopImportResult.value = {
+        ok: r.failed_count === 0,
+        text: `共 ${r.total} 个账号：新增 ${r.created_count}，已存在跳过 ${r.exists_count}，失败 ${r.failed_count}`
+          + (errs.length ? `（${errs.map((x: any) => `${x.name || x.profile_id}: ${x.error}`).join('；')}）` : ''),
+      }
+      if (r.created_count > 0) message.success(`已导入 ${r.created_count} 个账号`)
+      else if (r.failed_count > 0) message.warning('没有新账号导入')
+      else message.info('账号都已存在，无需重复导入')
+    } else {
+      desktopImportResult.value = {
+        ok: true,
+        text: `已导入 ${r.cookie_count} 条 cookie（跳过无关域 ${r.skipped_domains} 条）→ 账号「${r.account?.name}」`,
+      }
+      message.success('导入成功')
     }
-    message.success('导入成功')
     await load()
   } catch (e: any) {
     const msg = e?.response?.data?.error || e?.message || '导入失败'
@@ -1236,6 +1382,10 @@ async function checkinAll() {
     if (fail_count) message.warning(`签到完成：成功 ${ok_count}，失败 ${fail_count}（失败明细见下方）`)
     else message.success(`全部签到成功（${ok_count} 个账号）`)
     await load()
+  } catch (e: any) {
+    // 原来只有 try/finally：批量签到 500/断网时静默失败，按钮不转了、
+    // 页面也没有任何反馈（axios 拦截器不会替业务错误弹 toast）
+    message.error(e?.response?.data?.error || e?.message || '批量签到失败')
   } finally {
     checkingAll.value = false
   }
@@ -1269,19 +1419,25 @@ async function refreshStatus(a: WebAccount) {
   }
 }
 
+// 抽屉详情也有竞态：先开 A 再开 B 时，A 的慢响应晚到会把 B 的抽屉
+// 写成 A 的签到/抽奖数据。与列表 load() 同款领号判废。
+let detailSeq = 0
 async function openDetail(a: WebAccount) {
+  const seq = ++detailSeq
   detailOpen.value = true
   detailLoading.value = true
   detail.value = null
   detailError.value = ''
   try {
     const { data } = await client.get(`/web-accounts/${a.id}/status`)
+    if (seq !== detailSeq) return
     detail.value = data
     detailError.value = ''
   } catch (e: any) {
+    if (seq !== detailSeq) return
     detailError.value = e?.response?.data?.error || e?.message || '读取详情失败'
   } finally {
-    detailLoading.value = false
+    if (seq === detailSeq) detailLoading.value = false
   }
 }
 
@@ -1293,7 +1449,11 @@ const isDirectView = () => isTw.value || isQw.value || isQd.value || isWb.value
 
 // 浏览器登录等待中切走页面：不清理的话轮询与关弹窗定时器在卸载后继续跑
 onBeforeUnmount(() => {
+  alive = false
   stopPoll()
+  // 卸载也要撤销后端会话（不能 await）：否则监听留在后端，用户下次进页面
+  // 再点「浏览器登录」会被「已有会话」拒绝
+  if (loginSession.value?.status === 'waiting') cancelServerLogin()
   if (addCloseTimer) { clearTimeout(addCloseTimer); addCloseTimer = null }
 })
 

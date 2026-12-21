@@ -10,7 +10,7 @@
 //   ③ 第一跳 200 → 只用一域，不多打第二域
 //   ④ 业务 403（带 code/message）→ 不换域
 //   ⑤ 401 / 5xx / 网络错误 → 不换域（登录态失效与域无关）
-//   ⑥ POST 重试保留原 body（抽奖 request_id 不丢）
+//   ⑥ POST 重试保留原 body（抽奖 request_id / 幂等键不丢）
 //   ⑦ 非生产 base（DUMATE_WEB_BASE 指自建环境）→ 不追加生产域
 //
 // ⑧ 的验证通过子进程带 DUMATE_WEB_BASE 跑本文件 --custom-base 实现。
@@ -124,7 +124,10 @@ async function main() {
   const draw = await web.api.draw('cookie=1', 'req-abc');
   ok(draw.ok && draw.remaining_draws === 3, '抽奖 403 后换域成功');
   ok(reqlog.length === 2 && reqlog[1].method === 'POST', '抽奖换域仍是 POST');
-  ok(reqlog[1].body === JSON.stringify({ request_id: 'req-abc' }), '抽奖换域保留 request_id');
+  const drawBody = JSON.parse(reqlog[1].body);
+  ok(drawBody.request_id === 'req-abc' && drawBody['x-bce-request-id'] === 'req-abc' && drawBody.source === 'pc',
+    '抽奖换域保留 request_id 与幂等键/来源字段');
+  ok(reqlog[1].headers['X-Bce-Request-Id'] === 'req-abc', '抽奖换域保留 X-Bce-Request-Id 头');
   ok(reqlog[1].path === '/api/dumate/activity/growth-plan/draw', '抽奖换域路径不变');
 
   // 抽奖状态也走同一条容灾

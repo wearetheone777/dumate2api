@@ -14,14 +14,16 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { lastErrorFresh, errorWhen, type HasLastError } from '@/utils/lastError'
+import { nowTick } from '@/utils/clock'
 
 const props = defineProps<{
   account: HasLastError
   now?: number
 }>()
 
-const fresh = computed(() => lastErrorFresh(props.account, props.now ?? Date.now()))
-const when = computed(() => errorWhen(props.account.lastErrorAt, props.now ?? Date.now()))
+// nowTick 让「错误超过 30 分钟自动降灰」在页面停留期间也能发生
+const fresh = computed(() => lastErrorFresh(props.account, props.now ?? nowTick.value))
+const when = computed(() => errorWhen(props.account.lastErrorAt, props.now ?? nowTick.value))
 const message = computed(() => props.account.lastError || '')
 </script>
 

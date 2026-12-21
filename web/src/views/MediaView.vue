@@ -62,7 +62,7 @@
       <a-col :xs="24" :lg="12" class="mb-3">
         <a-card :bordered="false" title="语音合成 TTS · 百度搭子" class="h-full">
           <div class="flex flex-col gap-2">
-            <a-textarea v-model:value="ttsForm.text" :rows="3" placeholder="要转成语音的文本"
+            <a-textarea v-model:value="ttsForm.text" aria-label="TTS 待合成文本" :rows="3" placeholder="要转成语音的文本"
               :disabled="ttsBusy" />
             <div class="flex flex-wrap items-center gap-2">
               <LabSelect label="音色" v-model:value="ttsForm.voice" size="small" style="width: 150px"
@@ -132,11 +132,25 @@
       </a-col>
     </a-row>
 
+    <!-- 语音转写（搭子 ASR，P1-4）：16k 单声道 PCM16 WAV ≤60s -->
+    <a-card :bordered="false" title="语音转写 ASR · 百度搭子">
+      <div class="flex flex-col gap-2">
+        <a-alert type="info" show-icon :message="'仅支持 16 kHz 单声道 PCM16 WAV，≤60 秒（上游约束）'" />
+        <div class="flex flex-wrap items-center gap-2">
+          <input type="file" accept=".wav,audio/wav,audio/x-wav" aria-label="选择 WAV 文件" :disabled="asrBusy" @change="onAsrFile" />
+          <a-button size="small" type="primary" :loading="asrBusy" :disabled="!asrAudioB64" @click="runAsr">转写</a-button>
+          <span v-if="asrElapsed" class="text-xs text-slate-400 num">{{ asrElapsed }}</span>
+        </div>
+        <a-alert v-if="asrError" type="error" show-icon :message="asrError" class="mt-1" />
+        <div v-if="asrText" class="text-sm whitespace-pre-wrap break-words">{{ asrText }}</div>
+      </div>
+    </a-card>
+
     <!-- 视频生成：分钟级任务，单独占一整行 -->
     <a-card :bordered="false">
       <template #title>视频生成 · 百度搭子（分钟级任务）</template>
       <div class="flex flex-col gap-2">
-        <a-textarea v-model:value="videoForm.prompt" :rows="2" placeholder="视频描述，如：一台服务器机柜里长出一棵发光的树，赛博朋克风格"
+        <a-textarea v-model:value="videoForm.prompt" aria-label="视频描述提示词" :rows="2" placeholder="视频描述，如：一台服务器机柜里长出一棵发光的树，赛博朋克风格"
           :disabled="videoBusy" />
         <div class="flex flex-wrap items-center gap-2">
           <LabSelect label="视频模型" v-model:value="videoForm.model" size="small" style="width: 170px"
@@ -171,16 +185,80 @@ const metaError = ref('')
 const meta = ref<MediaMeta | null>(null)
 
 const imageForm = reactive({ prompt: '', model: '', size: '1024x1024', n: 1 })
-// 长任务（生图/TTS/视频）用同一个控制器：切走页面时一律 abort，
-// 否则分钟级视频任务结束还会写已卸载组件的 ref，并白占一条连接
-let taskCtl: AbortController | null = null
-onBeforeUnmount(() => { taskCtl?.abort(); taskCtl = null; stopWatch() })
+// 在途请求控制器集合：生图 / TTS / 视频 / ASR / 搜索各自可能并发跑，切走页面时
+// 一律 abort（否则分钟级任务结束还会写已卸载组件的 ref，并白占一条连接）。
+// 用集合而不是单个变量——单变量时后发起的任务会覆盖前一个的句柄，卸载时漏 abort。
+const taskCtls = new Set<AbortController>()
+function newCtl(): AbortController {
+  const c = new AbortController()
+  taskCtls.add(c)
+  return c
+}
+onBeforeUnmount(() => {
+  for (const c of taskCtls) c.abort()
+  taskCtls.clear()
+  stopWatch()
+})
 
 const imageBusy = ref(false)
 const imageError = ref('')
 const imageUrls = ref<string[]>([])
 const imageTaskId = ref('')
 const imageElapsed = ref('')
+
+// 搭子 ASR（P1-4）
+const asrBusy = ref(false)
+const asrAudioB64 = ref('')
+const asrFileName = ref('')
+const asrText = ref('')
+const asrError = ref('')
+const asrElapsed = ref('')
+// 连续选文件时 FileReader 的异步回调可能乱序到达：先读的 A 晚于 B 完成会把
+// B 的内容盖回成 A（界面显示 B 文件名、实际送去转写的是 A）。每次选择领号判废。
+let asrFileSeq = 0
+function onAsrFile(e: Event) {
+  const f = (e.target as HTMLInputElement).files?.[0]
+  const seq = ++asrFileSeq
+  asrError.value = ''
+  asrText.value = ''
+  asrAudioB64.value = ''
+  asrFileName.value = ''
+  if (!f) return
+  asrFileName.value = f.name
+  const reader = new FileReader()
+  reader.onload = () => {
+    if (seq !== asrFileSeq) return // 已有更新的选择，这次结果作废
+    const s = String(reader.result || '')
+    const i = s.indexOf(',')
+    asrAudioB64.value = i >= 0 ? s.slice(i + 1) : s
+  }
+  reader.onerror = () => { if (seq === asrFileSeq) asrError.value = '读取文件失败' }
+  reader.readAsDataURL(f)
+}
+async function runAsr() {
+  if (asrBusy.value) return
+  if (!asrAudioB64.value) return
+  const ctl = newCtl()
+  asrBusy.value = true
+  asrError.value = ''
+  asrText.value = ''
+  // 先清上一次耗时：失败/重跑时旧值不能冒充本次结果
+  asrElapsed.value = ''
+  const t0 = Date.now()
+  const timer = setInterval(() => { asrElapsed.value = ((Date.now() - t0) / 1000).toFixed(1) + 's' }, 200)
+  try {
+    const data = await mediaApi.asr({ audio_base64: asrAudioB64.value }, ctl.signal)
+    if (data?.ok) asrText.value = data.text || ''
+    else asrError.value = data?.error || '转写失败'
+  } catch (e: unknown) {
+    asrError.value = errMsg(e)
+  } finally {
+    clearInterval(timer)
+    asrBusy.value = false
+    asrElapsed.value = ((Date.now() - t0) / 1000).toFixed(1) + 's'
+    taskCtls.delete(ctl)
+  }
+}
 
 const ttsForm = reactive({ text: '', voice: '', format: 'mp3' })
 const ttsBusy = ref(false)
@@ -240,17 +318,27 @@ const sizeOptions = [
 // 原来只有 videoElapsed='…' 且不随时间变，失败后也停在「…」，像假死。
 const imageWaited = ref('')
 const videoWaited = ref('')
-let waitTimer: ReturnType<typeof setInterval> | null = null
+// 两张卡各自独立计时：生图与视频可以同时在跑，共用一个定时器句柄时
+// 后启动的会把前一个的秒表停掉，先结束的那个又会停掉另一个的——两张卡
+// 都定格在一个不动的「已等待 Ns」上，正是秒表想消除的「像假死」。
+const waitTimers = new Map<object, ReturnType<typeof setInterval>>()
 function startWatch(target: { value: string }) {
-  stopWatch()
+  stopWatch(target)
   const t0 = Date.now()
   target.value = '已等待 0s'
-  waitTimer = setInterval(() => {
+  waitTimers.set(target, setInterval(() => {
     target.value = `已等待 ${Math.round((Date.now() - t0) / 1000)}s`
-  }, 1000)
+  }, 1000))
 }
-function stopWatch() {
-  if (waitTimer) { clearInterval(waitTimer); waitTimer = null }
+/** 传 target 只停这一张卡的秒表；不传 = 停全部（卸载） */
+function stopWatch(target?: { value: string }) {
+  if (target) {
+    const t = waitTimers.get(target)
+    if (t) { clearInterval(t); waitTimers.delete(target) }
+    return
+  }
+  for (const t of waitTimers.values()) clearInterval(t)
+  waitTimers.clear()
 }
 
 // 计时器：开始时记 t0，结束调 stop() 拿耗时——显示统一走 fmtMs
@@ -265,6 +353,8 @@ async function loadMeta() {
   try {
     const m = await mediaApi.meta()
     meta.value = m
+    // 成功必须清掉上一次的失败横幅：否则重试成功后仍挂着「读取失败，下拉是空的」
+    metaError.value = ''
     if (!imageForm.model && m.defaultImageModel) imageForm.model = m.defaultImageModel
     if (!videoForm.model && m.defaultVideoModel) videoForm.model = m.defaultVideoModel
     if (!ttsForm.voice && m.voices?.length) {
@@ -280,13 +370,15 @@ async function loadMeta() {
 }
 
 async function runImage() {
-  const ctl = new AbortController()
-  taskCtl = ctl
+  if (imageBusy.value) return
+  const ctl = newCtl()
   imageBusy.value = true
   imageError.value = ''
   imageUrls.value = []
   resetBroken()
   imageTaskId.value = ''
+  // 重跑时先清上一次的耗时：失败后停在旧值会被当成本次结果
+  imageElapsed.value = ''
   const stop = stopwatch()
   startWatch(imageWaited)
   try {
@@ -308,18 +400,20 @@ async function runImage() {
     // 失败时上次任务的 taskId 不能留在界面冒充本次结果
     imageTaskId.value = ''
   } finally {
-    stopWatch()
+    stopWatch(imageWaited)
     imageWaited.value = ''
     imageBusy.value = false
+    taskCtls.delete(ctl)
   }
 }
 
 async function runTts() {
-  const ctl = new AbortController()
-  taskCtl = ctl
+  if (ttsBusy.value) return
+  const ctl = newCtl()
   ttsBusy.value = true
   ttsError.value = ''
   ttsDataUri.value = ''
+  ttsElapsed.value = '' // 同上：重跑/失败时不留上一次耗时
   const stop = stopwatch()
   try {
     const r = await mediaApi.tts({
@@ -337,16 +431,18 @@ async function runTts() {
     ttsError.value = errMsg(e)
   } finally {
     ttsBusy.value = false
+    taskCtls.delete(ctl)
   }
 }
 
 async function runVideo() {
-  const ctl = new AbortController()
-  taskCtl = ctl
+  if (videoBusy.value) return
+  const ctl = newCtl()
   videoBusy.value = true
   videoError.value = ''
   videoUrls.value = []
   videoTaskId.value = ''
+  videoElapsed.value = '' // 重跑/失败时清理上一次耗时（成功分支只在结尾写）
   const stop = stopwatch()
   startWatch(videoWaited)
   try {
@@ -367,14 +463,17 @@ async function runVideo() {
     videoTaskId.value = '' // 失败后不留下次任务的 taskId 冒充本次结果
     videoElapsed.value = ''
   } finally {
-    stopWatch()
+    stopWatch(videoWaited)
     videoWaited.value = ''
     videoBusy.value = false
+    taskCtls.delete(ctl)
   }
 }
 
 async function runSearch() {
+  if (searchBusy.value) return
   if (!searchForm.query.trim()) return
+  const ctl = newCtl()
   searchBusy.value = true
   searchError.value = ''
   searchItems.value = []
@@ -382,7 +481,7 @@ async function runSearch() {
   // 「没有结果」和真实结果会同时出现
   searchDone.value = false
   try {
-    const r = await mediaApi.search({ query: searchForm.query.trim() })
+    const r = await mediaApi.search({ query: searchForm.query.trim() }, ctl.signal)
     if (!r.ok) {
       searchError.value = withActionHint(r.error || '搜索失败')
       return
@@ -393,11 +492,14 @@ async function runSearch() {
     searchError.value = errMsg(e)
   } finally {
     searchBusy.value = false
+    taskCtls.delete(ctl)
   }
 }
 
 async function runImageSearch() {
+  if (imgSearchBusy.value) return
   if (!imgSearchForm.query.trim()) return
+  const ctl = newCtl()
   imgSearchBusy.value = true
   imgSearchError.value = ''
   imgSearchItems.value = []
@@ -407,7 +509,7 @@ async function runImageSearch() {
     const r = await mediaApi.imageSearch({
       query: imgSearchForm.query.trim(),
       count: imgSearchForm.count,
-    })
+    }, ctl.signal)
     if (!r.ok) {
       imgSearchError.value = withActionHint(r.error || '搜索失败')
       return
@@ -418,6 +520,7 @@ async function runImageSearch() {
     imgSearchError.value = errMsg(e)
   } finally {
     imgSearchBusy.value = false
+    taskCtls.delete(ctl)
   }
 }
 

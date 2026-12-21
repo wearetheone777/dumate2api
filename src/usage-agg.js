@@ -496,6 +496,11 @@ function create(opts = {}) {
     if (!from && !to && hours > 0) from = localHourFloor(nowMs) - (hours - 1) * HOUR_MS;
     const channel = dim(opts2.channel);
     const windowed = !!(from || to);
+    // 区域过滤（2026-12）：桶里只有 channel/account，没有 region 字段。
+    // 调用方传 regionOf(channel, account) 把账号映射回区域；无区域概念的
+    // 通道由调用方恒回 'cn'。不传 = 不过滤（保持旧行为）。
+    const region = opts2.region === 'cn' || opts2.region === 'intl' ? opts2.region : '';
+    const regionOf = typeof opts2.regionOf === 'function' ? opts2.regionOf : null;
 
     // 累加器与 mergeInto 是同一套字段。**这里也要跟着加**：快照是另一条
     // 汇总路径（桶 → 分组行），漏一个字段的表现是「桶里有、页面上没有」。
@@ -519,7 +524,11 @@ function create(opts = {}) {
         if (from && ts < from) continue;
         if (to && ts > to) continue;
       }
-      if (channel && b.r !== channel) continue;
+      // 通道筛选与 channels.belongs 同语义：分通道埋点上线前的历史行没有
+// channel 字段（存为 untagged），它们属于搭子——只比 b.r === 'dumate'
+// 会让这些行在搭子视图里整段消失，overview 与 agg 的分母对不上。
+      if (channel && b.r !== channel && !(channel === 'dumate' && b.r === 'untagged')) continue;
+      if (region && regionOf && regionOf(b.r, b.u) !== region) continue;
       matched++;
       add(total, b);
       const push = (m, k) => {

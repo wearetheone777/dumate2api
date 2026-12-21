@@ -67,7 +67,7 @@
       <!-- 三态：加载中（skeleton）/ 读取失败（err 见上方横幅）/ 真没账号 -->
       <a-empty v-if="!rows.length && !loading"
         :description="err ? `读取千问账号失败：${err}` : '还没有千问办公账号'">
-        <a-button type="primary" @click="openLogin">添加第一个账号</a-button>
+        <a-button v-if="!readonly" type="primary" @click="openLogin">添加第一个账号</a-button>
       </a-empty>
 
       <a-skeleton v-if="loading && !rows.length" active :paragraph="{ rows: 4 }" />
@@ -199,7 +199,7 @@
     <!-- 添加账号：两步。与 TRAE 的「粘贴回调地址」不同——
          千问的授权结果记在服务端，浏览器登录后这里轮询即可，
          用户不需要复制任何东西。 -->
-    <a-modal v-model:open="loginOpen" title="添加千问办公账号" :footer="null" width="min(640px, calc(100vw - 32px))">
+    <a-modal v-model:open="loginOpen" title="添加千问办公账号" :footer="null" width="min(640px, calc(100vw - 32px))" @cancel="cancelLogin">
       <a-steps :current="loginStep" size="small" class="mb-4">
         <a-step title="获取登录链接" />
         <a-step title="浏览器登录" />
@@ -273,6 +273,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch, onUnmounted } from 'vue'
+import { isEmptyPoolError } from '@/utils/accountErr'
 import { App } from '@/components/antd'
 import PageHeader from '@/components/PageHeader.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
@@ -320,6 +321,8 @@ const urlHrefFailed = ref(false)
 const waitedMs = ref(0)
 
 let timer: number | null = null
+// 卸载后仍在 await 的那一次轮询不能再弹 toast / 写状态；stopTimer 只清未来 tick
+let alive = true
 // 连续轮询失败计数：瞬时网络错误不终止 device flow，只累计
 let pollFails = 0
 
@@ -361,7 +364,8 @@ async function load() {
     // 空列表是正常态，不是错误——只有后端明确给了 error 才算读取失败。
     // 原实现把 count=0 写成 err='没有千问账号'，顶部横幅与空态都把它说成
     // 「读取千问办公账号失败」，第一次进来的人会以为系统坏了。
-    err.value = data.error || ''
+    // 「尚未添加账号」不是读取失败（见 utils/accountErr）
+    err.value = isEmptyPoolError(data.error) ? '' : (data.error || '')
   } catch (e: any) {
     if (seq !== loadSeq) return
     rows.value = []
@@ -393,6 +397,7 @@ async function toggle(a: QwAccount, v: boolean) {
  * 缺号时才显示）：用户也可能想确认一下当前号是不是还绑着同一个手机。
  */
 async function refreshPhone() {
+  if (phoneLoading.value) return
   phoneLoading.value = true
   try {
     const { data } = await qwenworkApi.refreshPhone()
@@ -422,6 +427,7 @@ async function refreshPhone() {
 }
 
 async function setMain(a: QwAccount) {
+  if (busy[a.id]) return
   busy[a.id] = true
   try {
     await qwenworkApi.patchAccount(a.id, { preferred: true })
@@ -435,6 +441,7 @@ async function setMain(a: QwAccount) {
 }
 
 async function remove(a: QwAccount) {
+  if (busy[a.id]) return
   busy[a.id] = true
   try {
     await qwenworkApi.removeAccount(a.id)
@@ -458,10 +465,17 @@ function openLogin() {
 }
 
 async function genLoginUrl() {
+  if (urlLoading.value) return
   urlLoading.value = true
   loginError.value = ''
   try {
     const { data } = await qwenworkApi.loginStart()
+    // 后端把 startFlow 的异常收成 200 + {ok:false,error}：不判就会带着
+    // undefined 的 url/nonce 进入等待，每轮 poll 都 400，空转满 5 分钟才超时
+    if (data && data.ok === false) {
+      loginError.value = data.error || '生成登录链接失败'
+      return
+    }
     loginUrl.value = data.url
     loginNonce.value = data.nonce
     loginStep.value = 1
@@ -492,6 +506,7 @@ function startPolling() {
   stopTimer()
   const started = Date.now()
   timer = window.setInterval(async () => {
+    if (!alive) return
     waitedMs.value = Date.now() - started
     // 超过 5 分钟：服务端那边也认为这次登录作废了
     if (waitedMs.value > 5 * 60 * 1000) {
@@ -501,6 +516,7 @@ function startPolling() {
     }
     try {
       const { data } = await qwenworkApi.loginPoll(loginNonce.value)
+      if (!alive) return
       pollFails = 0
       const r = data as QwLoginPoll
       if (r.status === 'ok') {
@@ -530,7 +546,7 @@ async function cancelLogin() {
   loginOpen.value = false
 }
 
-onUnmounted(stopTimer)
+onUnmounted(() => { alive = false; stopTimer() })
 
 // 本页只在千问通道下有意义——其余通道由 WebAccountsView 的对应分支渲染
 onMounted(() => { if (isQwenwork()) load() })

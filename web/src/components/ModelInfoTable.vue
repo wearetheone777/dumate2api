@@ -250,6 +250,16 @@
           </div>
           <!-- verified === false 出现在清单条目（桌面配置或云端目录）上：名字存在但本仓没实测过 -->
           <a-tag v-if="record.verified === false" color="orange" class="mt-1">未实测</a-tag>
+          <!-- P1-3 可用性探针结论（只对搭子；7 天 TTL）。探针判 dead/denied 的
+               模型 /v1/models 默认不暴露（管理端照样列出，便于排查） -->
+          <a-tooltip v-if="record.availability && record.availability.status !== 'ok'"
+            :title="`${record.availability.message || record.availability.status}（${relTime(record.availability.checked_at)}）`">
+            <a-tag v-if="record.availability.status === 'dead'" color="red" class="mt-1">探针：不存在</a-tag>
+            <a-tag v-else-if="record.availability.status === 'denied'" color="orange" class="mt-1">探针：无权限</a-tag>
+            <a-tag v-else-if="record.availability.status === 'required_headers'" color="orange" class="mt-1">探针：需官方头</a-tag>
+            <a-tag v-else color="default" class="mt-1">探针：其他错误</a-tag>
+          </a-tooltip>
+          <a-tag v-else-if="record.availability && record.availability.status === 'ok'" color="green" class="mt-1">探针：可用</a-tag>
         </template>
 
         <template v-else-if="column.key === 'prefixed'">
@@ -389,7 +399,10 @@ const displayRows = computed(() => {
   return out
 })
 
+// 领号判废：channel/preloaded 变化会重入，旧通道的慢响应晚到不能写新视图
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq
   // 已预载就直接用（模型页按通道拉过一份，不必再打一次）
   if (props.preloaded && props.preloaded.length) {
     rows.value = props.preloaded
@@ -397,15 +410,18 @@ async function load() {
     return
   }
   loading.value = true
+  const ch = props.channel
   try {
-    const { data } = await client.get('/models/info', { params: { channel: props.channel } })
+    const { data } = await client.get('/models/info', { params: { channel: ch } })
+    if (seq !== loadSeq || ch !== props.channel) return
     rows.value = data.rows || []
     error.value = data.error || ''
   } catch (e: any) {
+    if (seq !== loadSeq || ch !== props.channel) return
     rows.value = []
     error.value = e?.response?.data?.error || e?.message || '取模型信息失败'
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

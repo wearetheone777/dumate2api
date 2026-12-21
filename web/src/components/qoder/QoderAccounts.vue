@@ -31,6 +31,8 @@
 
     <a-alert v-if="err" type="warning" show-icon class="mt-4" :message="err"
       description="可点右上「刷新」重试；若提示凭证失效/token 过期，删除该账号后重新走 device flow 登录。" />
+    <a-alert v-if="creditErr" type="warning" show-icon class="mt-4"
+      :message="`部分额度数据读取失败，余额列可能显示为 —：${creditErr}`" />
     <a-alert v-if="proQueryErr" type="warning" show-icon class="mt-4" :message="proQueryErr" />
 
     <a-card :bordered="false">
@@ -52,7 +54,7 @@
         :description="err
           ? `读取 Qoder 账号失败：${err}`
           : `还没有${regionStore.current === 'intl' ? '国际版（qoder.sh）' : '国内版（qoder.com.cn）'} Qoder 账号`">
-        <a-button type="primary" @click="openLogin">添加第一个账号</a-button>
+        <a-button v-if="!readonly" type="primary" @click="openLogin">添加第一个账号</a-button>
       </a-empty>
 
       <a-skeleton v-if="loading && !rows.length" active :paragraph="{ rows: 4 }" />
@@ -255,7 +257,7 @@
     </a-alert>
 
     <!-- ============ 添加账号（device flow）============ -->
-    <a-modal v-model:open="loginOpen" title="添加 Qoder 账号" :footer="null" width="min(640px, calc(100vw - 32px))">
+    <a-modal v-model:open="loginOpen" title="添加 Qoder 账号" :footer="null" width="min(640px, calc(100vw - 32px))" @cancel="cancelLogin">
       <a-steps :current="loginStep" size="small" class="mb-4">
         <a-step title="选择区域并生成链接" />
         <a-step title="浏览器登录" />
@@ -318,6 +320,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch, onUnmounted } from 'vue'
+import { isEmptyPoolError } from '@/utils/accountErr'
 import { App } from '@/components/antd'
 import PageHeader from '@/components/PageHeader.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
@@ -340,6 +343,8 @@ const readonly = computed(() => !isAdmin.value)
 
 const rows = ref<QoderAccount[]>([])
 const credits = ref<QoderCreditRow[]>([])
+/** 额度/积分批次查询失败原因（空 = 正常）。单独于账号列表 err：列表成功但额度失败也要说 */
+const creditErr = ref('')
 const grants = ref<QoderGrant[]>([])
 const err = ref('')
 const loading = ref(false)
@@ -473,6 +478,8 @@ const loginError = ref('')
 const urlLoading = ref(false)
 const waitedMs = ref(0)
 let timer: number | null = null
+// 卸载后仍在 await 的那一次轮询不能再弹 toast / 写状态；stopTimer 只清未来 tick
+let alive = true
 // 连续轮询失败计数（瞬时错误不终止流程，只累计供排障/日志）
 let pollFails = 0
 const waitedText = computed(() => {
@@ -490,10 +497,17 @@ function openLogin() {
 }
 
 async function genLoginUrl() {
+  if (urlLoading.value) return
   urlLoading.value = true
   loginError.value = ''
   try {
     const { data } = await qoderApi.loginStart(loginRegion.value)
+    // 200 + {ok:false,error}（startFlow 抛错）必须就地停下：否则会带着空
+    // nonce 进入等待，poll 每轮 400，界面空转 5 分钟
+    if (data && data.ok === false) {
+      loginError.value = data.error || '生成登录链接失败'
+      return
+    }
     loginUrl.value = data.url
     loginNonce.value = data.nonce
     loginStep.value = 1
@@ -516,6 +530,7 @@ function startPolling() {
   stopTimer()
   const started = Date.now()
   timer = window.setInterval(async () => {
+    if (!alive) return
     waitedMs.value = Date.now() - started
     if (waitedMs.value > 5 * 60 * 1000) {
       stopTimer()
@@ -524,6 +539,7 @@ function startPolling() {
     }
     try {
       const { data } = await qoderApi.loginPoll(loginNonce.value)
+      if (!alive) return
       // 成功/后端明确失败才算终态；网络抖动不该一次就打死整个流程
       pollFails = 0
       if (data.status === 'ok') {
@@ -566,8 +582,8 @@ async function load() {
     const r = regionParam() as 'cn' | 'intl' | undefined
     const [s, c, g, p] = await Promise.all([
       qoderApi.status(r),
-      qoderApi.credits(r).catch(() => ({ data: { rows: [] as QoderCreditRow[] } })),
-      qoderApi.grants(365, r).catch(() => ({ data: { rows: [] as QoderGrant[] } })),
+      qoderApi.credits(r).catch((e: any) => ({ data: { rows: [] as QoderCreditRow[], error: e?.response?.data?.error || e?.message || '额度查询失败' } })),
+      qoderApi.grants(365, r).catch((e: any) => ({ data: { rows: [] as QoderGrant[], error: e?.response?.data?.error || e?.message || '积分批次查询失败' } })),
       qoderApi.proEligibility().catch(() => ({
         data: { rows: [], note: '', queryFailed: true },
       })),
@@ -583,7 +599,14 @@ async function load() {
     proEligibility.value = next
     // 资格查询失败时领取按钮完全不显示——不说清楚会被读成「没有这个福利」
     proQueryErr.value = (p.data as any)?.queryFailed ? 'Pro 资格查询失败，暂不显示领取入口' : ''
-    err.value = s.data.error || ''
+    // 额度/批次单独失败时留痕：被吞成空 rows 会让余额列全显示「—」，
+    // 与「确实没有额度数据」无法区分
+    const sideErrs: string[] = []
+    if ((c.data as any)?.error) sideErrs.push(`额度：${(c.data as any).error}`)
+    if ((g.data as any)?.error) sideErrs.push(`积分批次：${(g.data as any).error}`)
+    creditErr.value = sideErrs.join('；')
+    // 「没有国内/国际账号」是正常空池，不是读取失败（见 utils/accountErr）
+    err.value = isEmptyPoolError(s.data.error) ? '' : (s.data.error || '')
   } catch (e: any) {
     if (seq !== loadSeq) return
     rows.value = []
@@ -628,6 +651,7 @@ async function remove(a: QoderAccount) {
 }
 
 async function checkinOne(a: QoderAccount) {
+  if (checkinBusy[a.id]) return
   checkinBusy[a.id] = true
   try {
     const { data } = await qoderApi.checkin(a.id)
@@ -670,6 +694,7 @@ async function checkinOne(a: QoderAccount) {
 }
 
 async function claimPro(a: QoderAccount) {
+  if (proBusy[a.id]) return
   proBusy[a.id] = true
   try {
     const { data } = await qoderApi.proClaim(a.id)
@@ -690,11 +715,12 @@ async function claimPro(a: QoderAccount) {
 }
 
 async function checkinAll() {
+  if (checkinLoading.value) return
   checkinLoading.value = true
   checkinMsg.value = ''
   checkinDetail.value = []
   try {
-    const { data } = await qoderApi.checkin()
+    const { data } = await qoderApi.checkin(undefined, regionStore.current === 'intl' ? 'intl' : 'cn')
     if (data && data.ok === false) {
       checkinMsg.value = data.error || '签到失败'
       checkinMsgType.value = 'error'
@@ -749,7 +775,7 @@ async function checkinAll() {
 }
 
 onMounted(load)
-onUnmounted(stopTimer)
+onUnmounted(() => { alive = false; stopTimer() })
 watch(() => channelStore.current, (v) => { if (isQoder(v)) load() })
 // 切区域重拉：账号列表与额度都按当前区域视图（顶栏国内版/国际版）。
 // 少了这一条，切到国际视图后平台会停在上一区的数据（bsk 真机抓到：

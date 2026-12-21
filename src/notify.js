@@ -44,11 +44,17 @@ function saveConfig(patch) {
 function validate(cfg) {
   const problems = [];
   if (!cfg || typeof cfg !== 'object') return ['配置必须是对象'];
-  if (!TYPES.includes(cfg.type)) problems.push(`type 必须是 ${TYPES.join(' / ')}`);
-  const url = String(cfg.url || '').trim();
-  if (!/^https?:\/\//.test(url)) problems.push('url 必须是 http(s) 地址');
-  if (cfg.type === 'telegram' && !String(cfg.chat_id || '').trim()) {
-    problems.push('telegram 需要 chat_id');
+  // 未启用时允许空地址——「先关掉推送、清空 webhook 再保存」是正常操作；
+  // 原实现在 disabled 时也要求合法 URL，用户被迫留着旧地址才能保存开关。
+  if (cfg.enabled) {
+    if (!TYPES.includes(cfg.type)) problems.push(`type 必须是 ${TYPES.join(' / ')}`);
+    const url = String(cfg.url || '').trim();
+    if (!/^https?:\/\//.test(url)) problems.push('url 必须是 http(s) 地址');
+    if (cfg.type === 'telegram' && !String(cfg.chat_id || '').trim()) {
+      problems.push('telegram 需要 chat_id');
+    }
+  } else if (cfg.type && !TYPES.includes(cfg.type)) {
+    problems.push(`type 必须是 ${TYPES.join(' / ')}`);
   }
   return problems;
 }

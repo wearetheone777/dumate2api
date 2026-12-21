@@ -4,9 +4,11 @@
 > 行为的**实测依据、口径推导、踩坑原文在对应通道文档**（见末尾「细节正文在哪」），本页不重述——
 > 同一事实写两份迟早不一致。
 >
-> 覆盖面提醒：`npm run verify`（`node test/run-all.js`）会自动发现 `test/verify-*.js` 全部脚本，
-> `npm test` 跑顶层 `test/*.test.js` + `test/unit/*.test.js`。所以本页是**定向复测用的索引**，
-> 不是手抄整套回归。全量跑偶有因并发负载/环境串扰失败的，**单跑复核——单跑绿就不是回归**。
+> 覆盖面提醒：`npm run verify`（`node test/run-all.js`）会自动发现并跑
+> `test/unit/*.test.js`、顶层 `test/*.test.js` 与全部 `test/verify-*.js`（顶层测试
+> 2026-12-17 起纳入，此前只在 `npm test` 里跑）；`npm test` 只跑前两组单测。
+> 所以本页是**定向复测用的索引**，不是手抄整套回归。全量跑偶有因并发负载/环境
+> 串扰失败的，**单跑复核——单跑绿就不是回归**。
 
 **通用前提**：下列脚本**全部离线**——不需要起任何服务，多数也不需要账号与网络。
 每个用例自带 `DUMATE_POOL_STATE` 临时文件隔离；读 livecfg 的模块在测试里必须钉住
@@ -28,6 +30,29 @@
 | `node test/verify-stream-error-termination.js` | 直连通道失败必须让翻译器收尾而非裸 `res.end()`（崩溃级，11 项）。`FAKE_QODER_MODE=post\|pre` 两种错误形态：`post` 先吐一帧再报错（与 `err.sent` 同形），`pre` 一帧都不吐就报错（模拟额度耗尽） |
 | `node test/verify-display-name.js` | 搭子账号显示名解析：占位名识别、优先级、空值边界 |
 | `node test/verify-session-key-logging.js` | 四个协议入口都必须把会话键落进请求日志（12 项，起子进程网关 + 假后端）。锁两件事：**漏一个入口不会报错**，只会让那条通道的行恒空（2026-12-16 实测搭子占日志七成全是空键）；**跨协议同口径**——同一段对话经 OpenAI chat / Responses / Anthropic / Google 进来必须得到同一个键。另带两个反向对照：换 system 要换键、取不到首条 user 要留空 |
+| `node test/verify-server-p0.js` | 搭子 P0 融合（2026-12-17）的 server 接线（36 项，打桩 fallback-web）：四个协议入口都调用 `fixDumateOutbound`（工具 schema 补 type / 消息 name 128 上限 / tool arguments 转字符串 / 纯工具 content null / parallel_tool_calls 移除）；四个协议入口的 429 都以 JSON 错误体 + `Retry-After` + `X-Dumate-Cooldown-Ms` 回给客户端；流式已提交后空闲超时 OpenAI 发 `sse_idle_timeout` 错误帧 + `[DONE]`、Responses 发 `response.failed`、Anthropic `message_stop` 收尾且进程存活 |
+| `node --test test/unit/web-pool-resilience.test.js` | 限流/看门狗纯离线（8 项，劫持 `https.request`）：`guard-retry-after-ms` 优先于 `retry-after` 并钉进软冷却；多账号全 429 → 429 + 最小 retryAfterMs；全池软冷却短路回 429 不取票；200 SSE 仅 keepalive → 504 idleTimeout 且前导心跳不外泄/不置 committed，可换号成功；keepalive 后真数据不误杀且逐字节透传；已提交后超时返回 committed + 504；流式 429 onStatus 带响应头、错误体不进 onChunk 而随结果带出 |
+| `node --test test/unit/fallback-retry.test.js` | fallback-web 伪上游错误面（5 项）：非流式 429 透传上游错误体 + Retry-After（向上取整）+ X-Dumate-Cooldown-Ms；流式 onStatus 4xx 不提前 settle（留出 failover 换号成功的可能）；HTTP 200 + body `user_rate_limit_exceeded` 翻 429 并带守卫头换算；已提交空闲超时 emit `sse_idle_timeout` 且不伪造 end；未提交仅 keepalive 超时回 504 JSON |
+| `node --test test/unit/retry-after.test.js` / `sse-activity.test.js` | 解析与状态机纯函数：guard 毫秒优先 → retry-after 秒/HTTP-date；响应头换算；SSE 注释/空行/空 data 不算正文、`data:` 前缀跨 chunk、空 data 夹在正常帧间不续期 |
+| `node --test test/unit/dumate-body-fix.test.js` / `image-inline.test.js` | P0-3/P0-4 纯模块（14 项）：schema 修形（缺 type/布尔/null/type 数组/required 清洗/$ref 内联/空 tools/扁平工具）、arguments 对象转串、纯工具 content null、消息 name 截断带稳定哈希且不动工具声明名；远程图内联去重/失败保留原 URL/SSRF 私网拒绝（可配放行）/重定向逐跳复检与上限/凭据 URL 拒绝/开关关闭 |
+| `node --test test/unit/dumate-checkin.test.js` | 搭子签到严格回读 + 并发单飞（6 项）：claim 成功后回读 `has_issued=true` 且积分正差额才 ok/写账本/记 claimed；`has_issued=false`、0 差额、回读接口失败一律 ok:false 不写账本；首查已签不打 claim；同账号并发签到只打一次 claimLoginBonus 且两调用拿同一结果 |
+| `node --test test/unit/cookie-utils.test.js` | 引号感知 Cookie 工具（9 项，P1-2）：`;`/`=` 在引号内不拆、值首才认引号、只剥成对引号（`O'Brien` 不误伤）、同名首份生效、`buildCookieHeader` 域过滤+特殊字符加引号、`normalizeCookie` 去前缀/换行且幂等、`mergeSetCookies` 替换/追加/Max-Age<=0 与过期 Expires 删除/多份同名清旧/引号值、`extractCsrfToken`、过期与主机过滤 |
+| `node --test test/unit/task-caps.test.js` / `dumate-web-tasks.test.js` | 任务/抽奖协议与日上限纯函数（10 项，P1-6）：北京日界（UTC 15:59/16:00 翻日）与跨日归零、LIMITS complete10/query3/draw3 与 consume 持久化、旧日条目清理；`strictCount`（null/布尔/对象不当 0）、`pageOpen`（显式 enabled/growth_plan_enable=false 才关闭）、`bizOutcome`（字符串码/`code:null+文案` 不当成功/410121 带出）；`draw` 的 `X-Bce-Request-Id` 头与 body `x-bce-request-id`/`request_id`/`source:pc`；`completeTask` 1000+NotInCurrentWindow 标记与 source |
+| `node --test test/unit/client-shape.test.js` / `web-pool-client-shape.test.js` | 请求头形状开关与每账号虚拟设备（10 项，P1-1 离线）：默认 web 头逐字段不变（sessionKey 不外泄）；official 的官方 UA/账号头/请求 ID/Traceparent/设备头/会话归并；`deriveDeviceIdFromGuid` HMAC 向量与 `1|windows.<64hex>` 形状；设备按账号生成、落盘 `web-accounts.json`、不同账号不共享；会话 id 客户端头优先且非法/过长哈希截断；web-pool `callModel`/流式 `streamOnce` 接入同一构造点、401 强刷后 request-id/trace 换新而设备/会话不变 |
+| `node --test test/unit/dumate-availability.test.js` / `think-scrub.test.js` | P1-3 可用性探针结果与 P1-5 think 剥离纯模块：探针四态分类（ok/required_headers/dead/error，429/5xx 不判死）、落盘合并与 7 天 TTL 过期、只隐藏明确不可用、损坏文件从容起步；think 跨分片标签（含恰好停在 `</think>` 的边界）、大小写/属性/落单闭合/未闭合到流尾、只改 delta.content 保留 usage 与帧分隔、非流式 JSON `message.content`、`isTargetModel` 只认 gpt-6-1-sol/gpt-6-2-astra |
+
+| `node --test test/unit/body-slim.test.js` / `model-info-availability.test.js` | P2-4 请求体无损去重（默认关）：相邻逐字节相同消息/连续 system 折叠、tool/function/带 tool_calls 的 assistant 豁免、稳定序列化区分 Infinity/-0/NaN；P1-3 接线：`dumateRows` 行带 `availability`（未探针 null），`rowsFor({visibleOnly:true})` 排除 dead/denied/required_headers（cc-switch/agent-setup 自动档位不选死模型），管理端全量仍列出 |
+
+| `node --test test/unit/rate-limit-check.test.js` | 只读限流诊断（P2-4）：`web.api.rateLimitCheck` 只发 GET `/api/dumate/user/rate_limit/check?clientType=desktop&enableTimer=true` 并解析 `modelThrottleInfo.throttled`（缺字段=false 不冒充 0）；`GET /:id/rate-limit` 合并本仓池软冷却并带语义说明、不写账号状态；上游失败 502 / 不存在 404 |
+
+| `node --test test/unit/upstream-errors-403-model.test.js` | 403 `model_access_denied`（含中文「无权访问/无权限」）归 `kind:model`（换模型即可用、不罚账号不进熔断）；裸 403 仍走 breaker |
+| `node --test test/unit/dumate-audio.test.js` | 搭子 ASR 协议模块（9 项，P1-4）：`validateWav` 合法/非 WAV/立体声/非 16k/非 PCM16/超 60s/空数据；`bceDate` 固定 UTC；`bceAuthorization` 固定向量独立复算（BCE V1 规范）；`presignedGetQuery`/`buildPresignedGetUrl`（/v1/<key> 非对称路径）；`pickBosSession`/`pickGatewayResult`（result 数组拼接）；`transcribe` 注入 http 端到端三步形状（sessionToken 桌面头 → BOS PUT 签名头 → topspeed Bearer+账号头）与错误面（415/401/502） |
+| `node test/verify-server-asr.js` | `/v1/audio/transcriptions` 双通道分派（6 项，P1-4，起子进程网关）：`dumate-asr` 非法 WAV→415 `wav_too_short`；合法 WAV 无网页账号→503 搭子选号失败；缺省 `whisper-1` 仍走 WorkBuddy（不回搭子选号错误）；未带 key→401；鉴权段 multipart 预读不破坏请求 |
+
+| `node test/probe-dumate-asr.js --yes [--step=session\|upload\|presign]` | 搭子 ASR 真机探针（**消耗少量额度，需授权**）：分步验证 sessionToken → BOS 上传 → 预签名 GET → topspeed 识别；已实测确认 result 平铺形状与预签名只签 host |
+| `node --test test/unit/task-runner-hardening.test.js` / `draw-all-hardening.test.js` | 任务/抽奖动作面加固（6+4 项，P1-6，全打桩）：活动页关闭显式跳过/查询失败不盲跑、complete 与 query 日上限（跳过不计失败、不占另一类额度）、NotInCurrentWindow 不计失败、410121 幂等已完成；draw-all 的日上限 3 次、`remaining_draws:null` 按日上限而非 0 提前停抽、服务端次数更小时早停、实物/权益奖无 contact 跳过且不伪造、显式 contact 才调 claimPrize |
+| `node --test test/unit/auth-import-profiles.test.js` | 桌面多 profile 导入 + 账号防串号（6 项，P1-2）：逐 profile 解密/跳过非 bce/坏密文隔离/过滤过期与统计域、激活 profile 回退顶层 cookies、旧版单账号、错误面、create 落 uid 与 uid 优先判重（退 BDUSS 尾）、update 换 cookie 的 uid 冲突拒绝/同 uid 轮换放行/撞他人 cookie 拒绝、`/import-desktop` 的 `all`/`profileId`/默认单号兼容与二次导入按 uid skip |
+| `node --test test/unit/dumate-web-rotation.test.js` / `web-pool-token-cookie-rotation.test.js` | 302 会话失效 + Set-Cookie 轮换（P1-2）：`normalizeResult` 3xx→expired/redirect 不算换域；GET 302+Set-Cookie 合并后同域重试一次并返回轮换 cookie；302 无 Set-Cookie/重试仍 302/POST 302/等价 cookie 不重试；userInfo 的 uid 优先 `bceAccountId`；`token/get` 302+Set-Cookie 同域重试并写回账号记录 |
 
 ## 千问
 

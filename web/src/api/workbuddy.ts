@@ -492,7 +492,11 @@ export const workbuddyApi = {
       '/auto-checkin/balance-refresh',
       payload,
     ),
-  runBalanceRefresh: () => client.post<Record<string, unknown>>('/auto-checkin/balance-refresh/run-now'),
+  // 后端同步跑完一整轮（每账号限速 + 上游查询），几十秒到几分钟；默认 30s
+  // 会提前判超时，界面报「巡检失败」而后端仍在跑
+  runBalanceRefresh: () => client.post<Record<string, unknown>>(
+    '/auto-checkin/balance-refresh/run-now', {}, { timeout: 300000 },
+  ),
   dashboard: (region?: 'cn' | 'intl') =>
     client.get<{
       accounts: WorkBuddyDashAccount[]
@@ -599,8 +603,9 @@ export const workbuddyApi = {
       /** FEFO 快照新鲜度（expiring.info()）：at 为空 = 没有快照；fresh=false = 超 TTL */
       fefo?: { at: number | null; fresh: boolean; accounts: number; windowDays: number }
     }>(`/workbuddy/credits${buildQuery({ region, uids })}`),
-  checkin: (id?: number, group?: string) =>
-    client.post('/workbuddy/checkin', id ? { id } : group ? { group } : {}),
+  checkin: (id?: number, group?: string, region?: 'cn' | 'intl') =>
+    client.post('/workbuddy/checkin',
+      id ? { id } : { ...(group ? { group } : {}), ...(region ? { region } : {}) }),
   /** 计费自检：最低倍率的付费模型发一条小请求，按套餐剩余额差值实测扣费 */
   billingCheck: (model: string, region?: 'cn' | 'intl') =>
     client.get<WorkBuddyBillingCheck>(
