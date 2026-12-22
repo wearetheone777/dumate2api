@@ -77,7 +77,7 @@
         <a-space v-if="selectedIds.length" size="6" wrap>
           <span class="text-xs text-slate-400">已选 {{ selectedIds.length }} 个</span>
           <a-button v-if="!readonly" size="small" :loading="batchBusy" @click="runBatch('checkin')">批量签到</a-button>
-          <a-button size="small" :loading="batchBusy" @click="runBatch('probe')">探活</a-button>
+          <a-button size="small" :loading="batchBusy" :disabled="batchBusy" @click="runBatch('probe')">探活</a-button>
           <a-popconfirm
             v-if="!readonly"
             :title="`暂停选中的 ${selectedIds.length} 个账号？暂停后停止签到 / 额度查询 / 请求调度，可再点「恢复」`"
@@ -86,7 +86,7 @@
             <a-button size="small" :loading="batchBusy">暂停</a-button>
           </a-popconfirm>
           <a-button v-if="!readonly" size="small" :loading="batchBusy" @click="runBatch('resume')">恢复</a-button>
-          <a-button size="small" :loading="batchBusy" @click="runBatch('export')">导出</a-button>
+          <a-button size="small" :loading="batchBusy" :disabled="batchBusy" @click="runBatch('export')">导出</a-button>
           <a-button size="small" type="link" @click="selectedIds = []">取消选择</a-button>
         </a-space>
       </div>

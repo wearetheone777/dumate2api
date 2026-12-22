@@ -28,7 +28,7 @@
     <a-card :bordered="false" title="自动签到（P0-1）">
       <template #extra>
         <a-space>
-          <a-button size="small" class="ghost-btn" :loading="autoBusy" @click="runAuto">立即跑一轮</a-button>
+          <a-button v-if="isAdmin" size="small" class="ghost-btn" :loading="autoBusy" :disabled="autoBusy" @click="runAuto">立即跑一轮</a-button>
           <a-button size="small" class="ghost-btn" :loading="loading" @click="loadAuto">刷新结果</a-button>
         </a-space>
       </template>
@@ -804,7 +804,7 @@ async function toggleAuto(enabled?: boolean, includeIntl?: boolean) {
 let autoRefreshTimer: ReturnType<typeof setTimeout> | null = null
 
 async function runAuto() {
-  if (autoBusy.value) return
+  if (!isAdmin.value || autoBusy.value) return
   autoBusy.value = true
   try {
     await qoderApi.runAutocheckin()

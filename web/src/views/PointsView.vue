@@ -2141,7 +2141,7 @@ async function loadWbWindows() {
 }
 
 async function runWbWindowProbe() {
-  if (wbProbeRunning.value) return
+  if (!isAdmin.value || wbProbeRunning.value) return
   wbProbeRunning.value = true
   wbProbeNote.value = ''
   try {
