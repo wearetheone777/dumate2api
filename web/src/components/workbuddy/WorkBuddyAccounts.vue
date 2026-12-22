@@ -1188,7 +1188,7 @@ async function loadAutomation() {
 }
 
 async function saveAutock(patch: { enabled?: boolean; hour?: number; minute?: number; jitter_minutes?: number }) {
-  if (autockSaving.value) return
+  if (readonly.value || autockSaving.value) return
   autockSaving.value = true
   try {
     const { data } = await workbuddyApi.saveAutocheckin(patch)
@@ -1208,7 +1208,7 @@ async function saveAutock(patch: { enabled?: boolean; hour?: number; minute?: nu
 let alive = true
 
 async function runAutock() {
-  if (autockRunning.value) return
+  if (readonly.value || autockRunning.value) return
   autockRunning.value = true
   try {
     await workbuddyApi.runAutocheckin()
@@ -1227,7 +1227,7 @@ async function runAutock() {
 }
 
 async function saveGuard(patch: { enabled?: boolean; threshold?: number; creditFloor?: number }) {
-  if (guardSaving.value) return
+  if (readonly.value || guardSaving.value) return
   guardSaving.value = true
   try {
     const { data } = await workbuddyApi.saveGuard(patch)
@@ -1246,7 +1246,7 @@ async function saveGuard(patch: { enabled?: boolean; threshold?: number; creditF
 }
 
 async function saveRestr(patch: Partial<WorkBuddyRestrictionConfig>) {
-  if (restrSaving.value) return
+  if (readonly.value || restrSaving.value) return
   restrSaving.value = true
   try {
     const { data } = await workbuddyApi.saveRestrictionConfig(patch)
@@ -1265,7 +1265,7 @@ async function saveRestr(patch: Partial<WorkBuddyRestrictionConfig>) {
 // 接口在 /auto-checkin 前缀下（与搭子网页池共用），前端放在这里只是因为它
 // 从 WorkBuddy 账号页操作。**开关/间隔/跑一轮**三件事，与后端 snapshot() 一一对应。
 async function saveBref(patch: { enabled?: boolean; minutes?: number }) {
-  if (brefSaving.value) return
+  if (readonly.value || brefSaving.value) return
   brefSaving.value = true
   try {
     const { data } = await workbuddyApi.saveBalanceRefresh(patch)
@@ -1281,7 +1281,7 @@ async function saveBref(patch: { enabled?: boolean; minutes?: number }) {
 }
 
 async function runBref() {
-  if (brefRunning.value) return
+  if (readonly.value || brefRunning.value) return
   brefRunning.value = true
   try {
     const { data } = await workbuddyApi.runBalanceRefresh()
@@ -1531,7 +1531,7 @@ function reportCheckin(list: any[]) {
 // （tasks.enterpriseBlocked），结果里如实带出，别读成失败。
 const tasksSweepLoading = ref(false)
 async function sweepTasks() {
-  if (tasksSweepLoading.value) return
+  if (readonly.value || tasksSweepLoading.value) return
   tasksSweepLoading.value = true
   sweepMsg.value = ''
   sweepDetail.value = []
