@@ -139,6 +139,7 @@
         :cached="twInfoMeta.cached"
         :merged="twInfoMeta.merged"
         :clear-cache-loading="twCacheClearing"
+        :can-clear="!readonly"
         class="mt-3"
         @clear-cache="clearTwModelCache"
       />
@@ -1771,6 +1772,7 @@ const twInfoMeta = ref<{
 /** 清 TRAE 模型表缓存后重取（换了会员等级 / 新加账号时不必等 TTL） */
 const twCacheClearing = ref(false)
 async function clearTwModelCache() {
+  if (readonly.value) return
   if (twCacheClearing.value) return
   twCacheClearing.value = true
   try {
@@ -1801,6 +1803,7 @@ async function loadQwOverrides() {
 }
 
 async function toggleQwModel(model: string, disabled: boolean) {
+  if (readonly.value) return
   try {
     await qwenworkApi.setModelDisabled(model, disabled)
     await Promise.all([load(), loadQwOverrides()])
@@ -1808,6 +1811,7 @@ async function toggleQwModel(model: string, disabled: boolean) {
 }
 
 async function saveQwOverride(model: string, field: 'context' | 'vision' | 'reasoning', value: unknown) {
+  if (readonly.value) return
   try {
     await qwenworkApi.setModelOverride(model, field, value)
     await loadQwOverrides()
@@ -1816,6 +1820,7 @@ async function saveQwOverride(model: string, field: 'context' | 'vision' | 'reas
 }
 
 async function clearQwOverride(model: string) {
+  if (readonly.value) return
   try {
     await qwenworkApi.clearModelOverride(model)
     await loadQwOverrides()

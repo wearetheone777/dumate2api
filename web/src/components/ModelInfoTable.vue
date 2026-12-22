@@ -48,7 +48,7 @@
           <a-switch v-model:checked="visibleOnly" size="small" aria-label="只看已启用模型" />
         </label>
         <!-- 清缓存重取：换了会员等级 / 新加账号后不必等 TTL 到期 -->
-        <a-button v-if="channel === 'traework'" size="small" :loading="clearCacheLoading" :disabled="clearCacheLoading" @click="emit('clear-cache')">
+        <a-button v-if="channel === 'traework' && canClear !== false" size="small" :loading="clearCacheLoading" :disabled="clearCacheLoading" @click="emit('clear-cache')">
           清缓存重取
         </a-button>
         <!-- 排序：只要有倍率数据就给下拉。早先写死「TRAE / Qoder 才有」，
@@ -307,6 +307,8 @@ const props = defineProps<{
   merged?: boolean
   /** 清缓存请求在途：父组件传入，防重复点击 */
   clearCacheLoading?: boolean
+  /** 清缓存是写操作（POST）：viewer 只读时隐藏按钮 */
+  canClear?: boolean
 }>()
 
 const emit = defineEmits<{ (e: 'clear-cache'): void }>()

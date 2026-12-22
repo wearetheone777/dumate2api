@@ -728,6 +728,7 @@ function tokenRefreshText(a: QoderAccount) {
 }
 
 async function saveRuntime() {
+  if (!isAdmin.value) return
   // 三个保存动作共用一个 saving 标记：一个在途时再点另一个会让两次写请求
   // 与后续 load 交错，表单留在混合态
   if (saving.value) return
@@ -751,6 +752,7 @@ async function saveRuntime() {
 }
 
 async function resetRuntime() {
+  if (!isAdmin.value) return
   if (saving.value) return
   saving.value = true
   try {
@@ -765,6 +767,7 @@ async function resetRuntime() {
 }
 
 async function saveAuto() {
+  if (!isAdmin.value) return
   if (saving.value) return
   saving.value = true
   try {
@@ -782,6 +785,7 @@ async function saveAuto() {
 
 /** 开关切换：打开时后端会立即跑一轮（用户点了就想看到结果） */
 async function toggleAuto(enabled?: boolean, includeIntl?: boolean) {
+  if (!isAdmin.value) return
   if (togglingAuto.value || saving.value) return
   togglingAuto.value = true
   try {

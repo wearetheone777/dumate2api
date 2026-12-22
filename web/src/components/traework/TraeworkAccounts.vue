@@ -109,6 +109,7 @@
               <div class="min-w-0 flex items-start gap-2">
                 <!-- 批量选择（P2-14）：勾上后页头出现批量操作条 -->
                 <a-checkbox
+                  v-if="!readonly"
                   :aria-label="`选择账号 ${a.nickname || a.uid || a.id}`"
                   :checked="selectedIds.includes(a.id)"
                   class="mt-0.5 shrink-0"
@@ -417,6 +418,7 @@ const phoneLoading = ref(false)
  * 那是正确结果，不是失败。
  */
 async function refreshPhone() {
+  if (readonly.value) return
   phoneLoading.value = true
   try {
     const { data } = await traeworkApi.refreshPhone()
@@ -453,6 +455,7 @@ function toggleSelect(id: number, checked: boolean) {
  */
 const BATCH_LABEL: Record<string, string> = { checkin: '批量签到', probe: '探活', pause: '暂停', resume: '恢复', export: '导出' }
 async function runBatch(action: 'checkin' | 'probe' | 'pause' | 'resume' | 'export') {
+  if (readonly.value && action !== 'probe' && action !== 'export') return
   if (batchBusy.value) return
   if (!selectedIds.value.length) return
   batchBusy.value = true
@@ -628,6 +631,7 @@ async function load() {
 }
 
 async function toggle(a: TraeworkAccount, v: boolean) {
+  if (readonly.value) return
   // 在途防重：连续拨动开关的两次 patch 乱序到达，最终态会是先发后到的那个，
   // 而不是用户拨到的终态（别的通道同款守卫）
   if (busy[a.id]) return
@@ -646,6 +650,7 @@ async function toggle(a: TraeworkAccount, v: boolean) {
 
 /** 模型请求开关（P0-4）：与总闸分开，关闭后账号仍能签到领积分 */
 async function toggleModel(a: TraeworkAccount, v: boolean) {
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   try {
@@ -661,6 +666,7 @@ async function toggleModel(a: TraeworkAccount, v: boolean) {
 
 /** 单账号人工恢复：清冷却/熔断/401 计数并清掉 lastError 牌子 */
 async function recover(a: TraeworkAccount) {
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   try {
@@ -675,6 +681,7 @@ async function recover(a: TraeworkAccount) {
 }
 
 async function remove(a: TraeworkAccount) {
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   try {
@@ -689,6 +696,7 @@ async function remove(a: TraeworkAccount) {
 }
 
 async function checkin(a: TraeworkAccount) {
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   // 失败前先清掉上一轮的签到结果：否则一次失败后旧横幅仍挂着，读成
@@ -707,6 +715,7 @@ async function checkin(a: TraeworkAccount) {
 }
 
 async function checkinAll() {
+  if (readonly.value) return
   if (loading.value) return
   loading.value = true
   // 同上：重跑前清旧横幅，失败时界面是「本轮没结果」而不是上一轮的结果
@@ -855,6 +864,7 @@ async function cancelLogin() {
 }
 
 async function genLoginUrl() {
+  if (readonly.value) return
   if (urlLoading.value) return
   urlLoading.value = true
   loginError.value = ''
@@ -905,6 +915,7 @@ async function genLoginUrl() {
 }
 
 async function submitCallback() {
+  if (readonly.value) return
   if (submitting.value) return
   if (!callbackText.value.trim()) {
     loginError.value = '请粘贴回调地址'

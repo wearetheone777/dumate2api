@@ -311,6 +311,7 @@ function setPanel(channel: string, knob: string, v: any) {
 let lastMaxEdge = 0
 
 async function clearImageCache() {
+  if (!isAdmin.value) return
   if (clearingCache.value) return
   clearingCache.value = true
   try {
@@ -383,6 +384,7 @@ function maxEdgeLooksWrong(v: number | null): boolean {
 }
 
 async function save() {
+  if (!isAdmin.value) return
   if (saving.value) return
   if (!loaded.value) {
     message.warning('风控参数尚未读取成功，不能保存内置默认值——先点右上角「刷新」重试')

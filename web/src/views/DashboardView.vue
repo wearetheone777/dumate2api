@@ -1816,6 +1816,7 @@ async function loadWbRestriction() {
 }
 
 async function clearWbHold() {
+  if (!isAdmin.value) return
   if (wbClearing.value) return
   wbClearing.value = true
   try {
@@ -2568,6 +2569,7 @@ async function openSchedModal() {
 }
 
 async function saveSched() {
+  if (!isAdmin.value) return
   if (schedSaving.value) return
   schedSaving.value = true
   try {
@@ -2584,6 +2586,7 @@ async function saveSched() {
 
 // 触发式：POST 只负责点火（一轮可能跑几十秒），跑完的结果在横幅/明细里刷新可见
 async function onRunKeepalive() {
+  if (!isAdmin.value) return
   if (kaRunning.value) return
   kaRunning.value = true
   try {
@@ -2616,6 +2619,7 @@ const notifyTesting = ref(false)
 const notifyForm = reactive<NotifyConfig>({ enabled: false, type: 'feishu', url: '', chat_id: '' })
 
 async function saveNotify() {
+  if (!isAdmin.value) return
   if (notifySaving.value) return
   notifySaving.value = true
   try {
@@ -2629,6 +2633,7 @@ async function saveNotify() {
 }
 
 async function onTestNotify() {
+  if (!isAdmin.value) return
   if (notifyTesting.value) return
   notifyTesting.value = true
   try {

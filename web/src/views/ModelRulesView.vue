@@ -333,6 +333,7 @@ const form = reactive<{ id?: string; name: string; mode: 'deny' | 'allow'; model
 })
 
 function openCreate() {
+  if (!isAdmin.value) return
   editing.value = null
   form.id = undefined
   form.name = ''
@@ -354,6 +355,7 @@ function openEdit(r: WorkBuddyModelRule) {
 }
 
 async function saveRule() {
+  if (!isAdmin.value) return
   if (saving.value) return
   if (!form.name.trim()) {
     message.error('规则名不能为空')
@@ -406,6 +408,7 @@ function openAssign(a: WorkBuddyAccount) {
 }
 
 async function saveAssign() {
+  if (!isAdmin.value) return
   if (saving.value) return
   if (!assignTarget.value) return
   saving.value = true
@@ -441,6 +444,7 @@ function openApply(r: WorkBuddyModelRule) {
 }
 
 async function saveApply(assigned: boolean) {
+  if (!isAdmin.value) return
   if (saving.value) return
   if (!applyTarget.value) return
   saving.value = true

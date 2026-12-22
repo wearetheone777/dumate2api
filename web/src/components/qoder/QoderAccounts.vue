@@ -498,6 +498,7 @@ function openLogin() {
 }
 
 async function genLoginUrl() {
+  if (readonly.value) return
   if (urlLoading.value) return
   urlLoading.value = true
   loginError.value = ''
@@ -622,6 +623,7 @@ async function load() {
 }
 
 async function toggle(a: QoderAccount, v: boolean) {
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   try {
@@ -636,6 +638,7 @@ async function toggle(a: QoderAccount, v: boolean) {
 }
 
 async function setMain(a: QoderAccount) {
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   try { await qoderApi.patchAccount(a.id, { preferred: true }); await load(); message.success('已设为主账号') }
@@ -644,6 +647,7 @@ async function setMain(a: QoderAccount) {
 }
 
 async function remove(a: QoderAccount) {
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   try { await qoderApi.removeAccount(a.id); await load(); message.success('已移入回收站（30 天内可恢复）') }
@@ -652,6 +656,7 @@ async function remove(a: QoderAccount) {
 }
 
 async function checkinOne(a: QoderAccount) {
+  if (readonly.value) return
   if (checkinBusy[a.id]) return
   checkinBusy[a.id] = true
   try {
@@ -695,6 +700,7 @@ async function checkinOne(a: QoderAccount) {
 }
 
 async function claimPro(a: QoderAccount) {
+  if (readonly.value) return
   if (proBusy[a.id]) return
   proBusy[a.id] = true
   try {
@@ -716,6 +722,7 @@ async function claimPro(a: QoderAccount) {
 }
 
 async function checkinAll() {
+  if (readonly.value) return
   if (checkinLoading.value) return
   checkinLoading.value = true
   checkinMsg.value = ''

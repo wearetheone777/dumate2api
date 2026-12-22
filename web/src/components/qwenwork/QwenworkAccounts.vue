@@ -373,6 +373,7 @@ async function load() {
 }
 
 async function toggle(a: QwAccount, v: boolean) {
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   try {
@@ -394,6 +395,7 @@ async function toggle(a: QwAccount, v: boolean) {
  * 缺号时才显示）：用户也可能想确认一下当前号是不是还绑着同一个手机。
  */
 async function refreshPhone() {
+  if (readonly.value) return
   if (phoneLoading.value) return
   phoneLoading.value = true
   try {
@@ -424,6 +426,7 @@ async function refreshPhone() {
 }
 
 async function setMain(a: QwAccount) {
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   try {
@@ -438,6 +441,7 @@ async function setMain(a: QwAccount) {
 }
 
 async function remove(a: QwAccount) {
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   try {
@@ -462,6 +466,7 @@ function openLogin() {
 }
 
 async function genLoginUrl() {
+  if (readonly.value) return
   if (urlLoading.value) return
   urlLoading.value = true
   loginError.value = ''

@@ -952,6 +952,7 @@ async function loadTasks() {
 }
 
 async function toggleSchedule(v: boolean) {
+  if (!readonly.value) return
   if (schedSaving.value) return
   schedSaving.value = true
   try {
@@ -1342,6 +1343,7 @@ async function importDesktop() {
 }
 
 async function toggle(a: WebAccount, v: boolean) {
+  if (!readonly.value) return
   if (toggling[a.id]) return
   toggling[a.id] = true
   try {

@@ -313,6 +313,7 @@ function refresh() {
 }
 
 async function save() {
+  if (!isAdmin.value) return
   if (saving.value) return
   if (!loaded.value) {
     // 首次读取失败时 form 还是硬编码默认值；写回会把服务端配置重置成默认

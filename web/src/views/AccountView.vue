@@ -428,6 +428,7 @@ const qwImportForm = reactive({ access: '', refresh: '', uid: '' })
 const qwAccounts = computed(() => (qw.value as any)?.accounts || [])
 
 async function submitQwImport() {
+  if (!isAdmin.value) return
   if (qwImporting.value) return
   qwImporting.value = true
   try {
@@ -447,6 +448,7 @@ async function submitQwImport() {
 }
 
 async function rotateQwFingerprint(id: string | number | undefined) {
+  if (!isAdmin.value) return
   if (!id || qwRotating.value) return
   qwRotating.value = true
   try {

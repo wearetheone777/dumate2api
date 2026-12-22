@@ -660,6 +660,7 @@ async function save() {
 }
 
 async function toggle(k: ApiKey, v: boolean) {
+  if (!isAdmin.value) return
   if (keyBusy.value[k.id]) return
   keyBusy.value[k.id] = true
   try {

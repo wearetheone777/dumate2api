@@ -138,16 +138,17 @@
                   <a-tag
                     v-if="a.group"
                     color="geekblue"
-                    class="ml-1 cursor-pointer"
-                    role="button"
-                    tabindex="0"
-                    :title="`查看分组「${a.group}」`"
+                    class="ml-1"
+                    :class="readonly ? '' : 'cursor-pointer'"
+                    :role="readonly ? undefined : 'button'"
+                    :tabindex="readonly ? undefined : 0"
+                    :title="readonly ? undefined : `查看分组「${a.group}」`"
                     @click="openGroup(a)"
                     @keydown.enter.prevent="openGroup(a)"
                     @keydown.space.prevent="openGroup(a)"
                   >{{ a.group }}</a-tag>
                   <!-- 改名：后端 PATCH 支持 nickname，此前一直没有入口 -->
-                  <a-button type="text" size="small" class="ml-1 wb-icon-btn" aria-label="改名" title="改名" @click="openRename(a)">
+                  <a-button v-if="!readonly" type="text" size="small" class="ml-1 wb-icon-btn" aria-label="改名" title="改名" @click="openRename(a)">
                     <EditOutlined />
                   </a-button>
                 </div>
@@ -222,7 +223,7 @@
                 <span class="font-mono">{{ a.proxy }}</span>
               </a-tag>
               <span v-else class="text-slate-400">直连</span>
-              <a-button type="text" size="small" class="wb-icon-btn" aria-label="配置代理" title="配置代理" @click="openProxy(a)">
+              <a-button v-if="!readonly" type="text" size="small" class="wb-icon-btn" aria-label="配置代理" title="配置代理" @click="openProxy(a)">
                 <GlobalOutlined />
               </a-button>
             </div>
@@ -231,7 +232,7 @@
               <span class="text-slate-400">分组</span>
               <span v-if="a.group" class="text-slate-500">{{ a.group }}</span>
               <span v-else class="text-slate-400">未分组</span>
-              <a-button type="text" size="small" class="wb-icon-btn" aria-label="配置分组" title="配置分组" @click="openGroup(a)">
+              <a-button v-if="!readonly" type="text" size="small" class="wb-icon-btn" aria-label="配置分组" title="配置分组" @click="openGroup(a)">
                 <TagsOutlined />
               </a-button>
             </div>
@@ -421,22 +422,22 @@
               <span class="text-xs" :class="autock.enabled ? 'text-green-700' : 'text-slate-400'">
                 {{ autock.enabled ? '已开启' : '已关闭' }}
               </span>
-              <a-switch size="small" aria-label="启用每日自动签到" :checked="autock.enabled" :loading="autockSaving"
+              <a-switch size="small" aria-label="启用每日自动签到" :checked="autock.enabled" :loading="autockSaving" :disabled="readonly || autockSaving"
                 @change="(v: boolean) => saveAutock({ enabled: v })" />
             </label>
           </div>
           <div class="mt-2 flex items-center gap-2 flex-wrap text-xs">
             <span class="text-slate-500">每日</span>
             <a-input-number size="small" aria-label="自动签到时点（时）" :min="0" :max="23" :value="autock.hour" style="width: 68px"
-              :disabled="autockSaving" @change="(v: any) => v != null && saveAutock({ hour: Number(v) })" />
+              :disabled="readonly || autockSaving" @change="(v: any) => v != null && saveAutock({ hour: Number(v) })" />
             <span class="text-slate-500">:</span>
             <a-input-number size="small" aria-label="自动签到时点（分）" :min="0" :max="59" :value="autock.minute" style="width: 68px"
-              :disabled="autockSaving" @change="(v: any) => v != null && saveAutock({ minute: Number(v) })" />
+              :disabled="readonly || autockSaving" @change="(v: any) => v != null && saveAutock({ minute: Number(v) })" />
             <span class="text-slate-500">+ 随机后延</span>
             <a-input-number size="small" aria-label="随机后延（分钟）" :min="0" :max="120" :value="autock.jitter_minutes" style="width: 72px"
-              :disabled="autockSaving" @change="(v: any) => v != null && saveAutock({ jitter_minutes: Number(v) })" />
+              :disabled="readonly || autockSaving" @change="(v: any) => v != null && saveAutock({ jitter_minutes: Number(v) })" />
             <span class="text-slate-500">分钟</span>
-            <a-button size="small" :loading="autockRunning" @click="runAutock">立即跑一轮</a-button>
+            <a-button v-if="!readonly" size="small" :loading="autockRunning" @click="runAutock">立即跑一轮</a-button>
           </div>
           <div class="mt-2 text-xs text-slate-500">
             <template v-if="autock.next_run_at">下次触发 {{ dateText(autock.next_run_at) }}</template>
@@ -484,14 +485,14 @@
               <span class="text-xs" :class="guard.enabled ? 'text-green-700' : 'text-slate-400'">
                 {{ guard.enabled ? '已开启' : '已关闭' }}
               </span>
-              <a-switch size="small" aria-label="启用选号护栏" :checked="guard.enabled" :loading="guardSaving"
+              <a-switch size="small" aria-label="启用选号护栏" :checked="guard.enabled" :loading="guardSaving" :disabled="readonly || guardSaving"
                 @change="(v: boolean) => saveGuard({ enabled: v })" />
             </label>
           </div>
           <div class="mt-2 flex items-center gap-2 text-xs">
             <span class="text-slate-500">阈值</span>
             <a-input-number size="small" aria-label="选号阈值（积分）" :min="0.01" :step="0.5" :value="guard.threshold" style="width: 96px"
-              :disabled="guardSaving" @change="(v: any) => v != null && saveGuard({ threshold: Number(v) })" />
+              :disabled="readonly || guardSaving" @change="(v: any) => v != null && saveGuard({ threshold: Number(v) })" />
             <span class="text-slate-500">积分（低于它即跳过）</span>
           </div>
           <!-- 保留积分下限：与上面的 threshold 不是一回事。
@@ -502,7 +503,7 @@
           <div class="mt-2 flex items-center gap-2 text-xs">
             <span class="text-slate-500">保底线</span>
             <a-input-number size="small" aria-label="池层保留积分下限" :min="0" :step="10" :value="guard.creditFloor ?? 0" style="width: 96px"
-              :disabled="guardSaving" @change="(v: any) => v != null && saveGuard({ creditFloor: Number(v) })" />
+              :disabled="readonly || guardSaving" @change="(v: any) => v != null && saveGuard({ creditFloor: Number(v) })" />
             <span class="text-slate-500">积分（0 = 关闭）</span>
             <span
               v-if="guardPoolFloor != null && (guard.creditFloor ?? 0) !== guardPoolFloor"
@@ -530,24 +531,24 @@
             <label class="flex items-center gap-1">
               <span class="text-slate-500 w-20 shrink-0">触发账号数</span>
               <a-input-number size="small" aria-label="触发账号数" :min="1" :max="50" :value="restr.waveMin"
-                :disabled="restrSaving" @change="(v: any) => v != null && saveRestr({ waveMin: Number(v) })" />
+                :disabled="readonly || restrSaving" @change="(v: any) => v != null && saveRestr({ waveMin: Number(v) })" />
             </label>
             <label class="flex items-center gap-1">
               <span class="text-slate-500 w-20 shrink-0">判定窗口</span>
               <a-input-number size="small" aria-label="判定窗口（秒）" :min="0" :max="86400" :value="restr.waveWindowSec"
-                :disabled="restrSaving" @change="(v: any) => v != null && saveRestr({ waveWindowSec: Number(v) })" />
+                :disabled="readonly || restrSaving" @change="(v: any) => v != null && saveRestr({ waveWindowSec: Number(v) })" />
               <span class="text-slate-400">秒</span>
             </label>
             <label class="flex items-center gap-1">
               <span class="text-slate-500 w-20 shrink-0">暂停时长</span>
               <a-input-number size="small" aria-label="暂停时长（秒）" :min="0" :max="86400" :value="restr.holdSeconds"
-                :disabled="restrSaving" @change="(v: any) => v != null && saveRestr({ holdSeconds: Number(v) })" />
+                :disabled="readonly || restrSaving" @change="(v: any) => v != null && saveRestr({ holdSeconds: Number(v) })" />
               <span class="text-slate-400">秒</span>
             </label>
             <label class="flex items-center gap-1">
               <span class="text-slate-500 w-20 shrink-0">受限换号数</span>
               <a-input-number size="small" aria-label="受限换号数" :min="0" :max="20" :value="restr.restrictedRotateMax"
-                :disabled="restrSaving" @change="(v: any) => v != null && saveRestr({ restrictedRotateMax: Number(v) })" />
+                :disabled="readonly || restrSaving" @change="(v: any) => v != null && saveRestr({ restrictedRotateMax: Number(v) })" />
             </label>
           </div>
           <div class="mt-2 text-xs text-slate-500">
@@ -574,16 +575,16 @@
               <span class="text-xs" :class="bref.enabled ? 'text-green-700' : 'text-slate-400'">
                 {{ bref.enabled ? '已开启' : '已关闭' }}
               </span>
-              <a-switch size="small" aria-label="启用余额巡检" :checked="bref.enabled" :loading="brefSaving"
+              <a-switch size="small" aria-label="启用余额巡检" :checked="bref.enabled" :loading="brefSaving" :disabled="readonly || brefSaving"
                 @change="(v: boolean) => saveBref({ enabled: v })" />
             </label>
           </div>
           <div class="mt-2 flex items-center gap-2 flex-wrap text-xs">
             <span class="text-slate-500">每</span>
             <a-input-number size="small" aria-label="余额巡检间隔（分钟）" :min="0" :max="1440" :value="bref.minutes" style="width: 84px"
-              :disabled="brefSaving" @change="(v: any) => v != null && saveBref({ minutes: Number(v) })" />
+              :disabled="readonly || brefSaving" @change="(v: any) => v != null && saveBref({ minutes: Number(v) })" />
             <span class="text-slate-500">分钟</span>
-            <a-button size="small" :loading="brefRunning" @click="runBref">立即巡检一轮</a-button>
+            <a-button v-if="!readonly" size="small" :loading="brefRunning" @click="runBref">立即巡检一轮</a-button>
           </div>
           <div class="mt-2 text-xs text-slate-500">
             <template v-if="!bref.enabled">未启用（间隔设 0 也等于关闭）</template>
@@ -958,11 +959,13 @@ const renameLoading = ref(false)
 const renameValue = ref('')
 let renameId: number | null = null
 function openRename(a: WorkBuddyAccount) {
+  if (readonly.value) return
   renameId = a.id
   renameValue.value = a.nickname || ''
   renameOpen.value = true
 }
 async function doRename() {
+  if (readonly.value) return
   if (renameLoading.value) return
   if (renameId == null) return
   renameLoading.value = true
@@ -984,11 +987,13 @@ const proxyLoading = ref(false)
 const proxyValue = ref('')
 const proxyRow = ref<WorkBuddyAccount | null>(null)
 function openProxy(a: WorkBuddyAccount) {
+  if (readonly.value) return
   proxyRow.value = a
   proxyValue.value = '' // 安全：不回填原始 URL（前端根本没有它，只有脱敏形态）
   proxyOpen.value = true
 }
 async function doSaveProxy() {
+  if (readonly.value) return
   if (proxyLoading.value) return
   if (proxyRow.value == null) return
   proxyLoading.value = true
@@ -1010,11 +1015,13 @@ const groupLoading = ref(false)
 const groupValue = ref('')
 const groupRow = ref<WorkBuddyAccount | null>(null)
 function openGroup(a: WorkBuddyAccount) {
+  if (readonly.value) return
   groupRow.value = a
   groupValue.value = a.group || ''
   groupOpen.value = true
 }
 async function doSaveGroup() {
+  if (readonly.value) return
   if (groupLoading.value) return
   if (groupRow.value == null) return
   groupLoading.value = true
@@ -1411,6 +1418,7 @@ async function load(opts: { silent?: boolean; credits?: boolean } = {}) {
 }
 
 async function toggle(a: WorkBuddyAccount, v: boolean) {
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   try {
@@ -1427,6 +1435,7 @@ async function toggle(a: WorkBuddyAccount, v: boolean) {
 }
 
 async function remove(a: WorkBuddyAccount) {
+  if (readonly.value) return
   // 在途防重：连点删除会发两次请求，第二次对已删除的账号只会报一个假错误
   if (busy[a.id]) return
   busy[a.id] = true
@@ -1442,6 +1451,7 @@ async function remove(a: WorkBuddyAccount) {
 }
 
 async function checkin(a: WorkBuddyAccount) {
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   try {
@@ -1466,6 +1476,7 @@ async function checkin(a: WorkBuddyAccount) {
 }
 
 async function checkinAll() {
+  if (readonly.value) return
   if (loading.value) return
   loading.value = true
   // 重跑前清旧横幅：一次失败后旧「全部完成」仍挂着，会被读成本轮也成功
@@ -1588,6 +1599,7 @@ async function sweepTasks() {
 }
 
 async function doImportClient() {
+  if (readonly.value) return
   if (importLoading.value) return
   importLoading.value = true
   importError.value = ''
@@ -1608,6 +1620,7 @@ async function doImportClient() {
 }
 
 async function doImportToken() {
+  if (readonly.value) return
   if (tokenLoading.value) return
   if (!tokenForm.accessToken.trim() || !tokenForm.refreshToken.trim()) {
     importError.value = '请粘贴完整的 accessToken 与 refreshToken'
@@ -1664,6 +1677,7 @@ function stopOauth(err = '') {
 }
 
 async function startOauthLogin() {
+  if (readonly.value) return
   if (oauthPolling.value) return
   oauthLoading.value = true
   const region = regionStore.current

@@ -625,6 +625,7 @@ function onEnter(e: KeyboardEvent) {
 }
 
 function clearChat() {
+  if (!isAdmin.value) return
   // 流式在途时清空会留下孤儿流：SSE 继续写已清空的列表，且 sending 卡在 true
   // （发送键和输入框被永久禁用）。先 abort 并复位 in-flight 标志，再清列表。
   if (streamCtl) {

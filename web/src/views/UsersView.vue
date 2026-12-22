@@ -594,6 +594,7 @@ async function downloadBackup() {
  * 服务端恢复前自动备份当前配置，界面把备份文件名摊出来——这是可回退依据。
  */
 async function restoreBackup(file: File) {
+  if (!isAdmin.value) return false
   if (opsBusy.restore) return false
   let payload: any
   try {

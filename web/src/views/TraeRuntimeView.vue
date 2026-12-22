@@ -368,6 +368,7 @@ function removeReasoningRow(i: number) {
 
 /** @returns true = 已保存；false = 失败（调用方可据此回滚本地状态） */
 async function save(): Promise<boolean> {
+  if (!isAdmin.value) return false
   if (saving.value) return false
   saving.value = true
   try {
@@ -384,6 +385,7 @@ async function save(): Promise<boolean> {
 }
 
 async function pauseNow() {
+  if (!isAdmin.value) return
   if (saving.value) return
   const prev = form.gatewayPaused
   // 先翻转再保存：失败必须回滚，否则界面显示「已暂停」而服务端没暂停，
@@ -417,6 +419,7 @@ async function detect() {
 }
 
 async function applyMax() {
+  if (!isAdmin.value) return
   if (applying.value) return
   const reg = regionParam()
   applying.value = true
