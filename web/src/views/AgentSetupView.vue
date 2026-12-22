@@ -295,6 +295,7 @@ async function loadKeys() {
 }
 
 function openApply(c: SetupClient) {
+  if (!isAdmin.value) return
   dlgClient.value = c
   applyError.value = ''
   // 换了客户端/重开弹窗，在途的旧预览作废
@@ -314,7 +315,7 @@ function openApply(c: SetupClient) {
 
 /** 只算差异、不写文件；与 apply 同一份后端计算 */
 async function doPreview() {
-  if (previewing.value) return
+  if (!isAdmin.value || previewing.value) return
   if (!dlgClient.value) return
   const seq = ++previewSeq
   const clientId = dlgClient.value.id
@@ -350,7 +351,7 @@ async function doPreview() {
 }
 
 async function doApply() {
-  if (saving.value) return
+  if (!isAdmin.value || saving.value) return
   if (!dlgClient.value) return
   applyError.value = ''
   // 参数变了，之前的预览就不再是「将写入的内容」
@@ -377,7 +378,7 @@ async function doApply() {
 }
 
 async function doRestore(c: SetupClient) {
-  if (restoringId.value) return
+  if (!isAdmin.value || restoringId.value) return
   restoringId.value = c.id
   try {
     const { data } = await agentSetupApi.restore(c.id)
