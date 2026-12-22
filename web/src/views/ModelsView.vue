@@ -1778,7 +1778,7 @@ async function clearTwModelCache() {
     await loadTwModels(true)
     message.success('模型表缓存已清除并重取')
   } catch (e: any) {
-    message.warning(`清缓存失败：${e?.message || e}`)
+    message.warning(`清缓存失败：${errText(e, '未知原因')}`)
     await loadTwModels(true)
   } finally {
     twCacheClearing.value = false
@@ -2146,7 +2146,7 @@ async function load(force = false) {
       // 模型表、积分状态、积分池、近 7 天使用、统一模型信息——五份并行拉
       const [models, status, credits, usage, info] = await Promise.all([
         qwenworkApi.models().catch((e: any) => ({ data: { models: [], error: errText(e, '取模型列表失败') } })),
-        qwenworkApi.status().catch((e: any) => ({ data: { ready: false, error: e?.message, account: '', tier: '', planId: '', refreshExpired: false, tokenExpired: false, acpMode: null } })),
+        qwenworkApi.status().catch((e: any) => ({ data: { ready: false, error: errText(e, '状态读取失败'), account: '', tier: '', planId: '', refreshExpired: false, tokenExpired: false, acpMode: null } })),
         qwenworkApi.credits().catch((e: any) => ({ data: { ok: false, error: errText(e, '取不到千问积分') } })),
         client.get('/reqlogs?days=7&status=all&channel=qwenwork&limit=200&offset=0')
           .catch(() => ({ data: { rows: [] } })),
