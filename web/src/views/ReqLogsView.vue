@@ -436,6 +436,13 @@
           <div class="detail-label">映射模型</div>
           <div class="detail-value font-mono text-xs">{{ detail.mapped_model || '—' }}</div>
 
+          <!-- 上游真实模型：云端网关回传 X-Dumate-Gw-Realmodel，上游静默改路由
+               时只有它能揭开；桌面链路拿不到该头，如实显示「—」 -->
+          <template v-if="detail.real_model">
+            <div class="detail-label">真实后端</div>
+            <div class="detail-value font-mono text-xs">{{ detail.real_model }}</div>
+          </template>
+
           <!-- 上游指纹（P1-3）：Qoder 的响应 model 恒为 auto，只有
                system_fingerprint 能区分真实后端。它是哈希不是名字，如实标「指纹」。 -->
           <template v-if="detail.upstream_fingerprint">
