@@ -319,6 +319,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { computed, onMounted, reactive, ref, watch, onUnmounted } from 'vue'
 import { isEmptyPoolError } from '@/utils/accountErr'
 import { App } from '@/components/antd'
@@ -512,7 +513,7 @@ async function genLoginUrl() {
     loginNonce.value = data.nonce
     loginStep.value = 1
   } catch (e: any) {
-    loginError.value = e?.response?.data?.error || '生成登录链接失败'
+    loginError.value = errText(e, '生成登录链接失败')
   } finally {
     urlLoading.value = false
   }
@@ -582,8 +583,8 @@ async function load() {
     const r = regionParam() as 'cn' | 'intl' | undefined
     const [s, c, g, p] = await Promise.all([
       qoderApi.status(r),
-      qoderApi.credits(r).catch((e: any) => ({ data: { rows: [] as QoderCreditRow[], error: e?.response?.data?.error || e?.message || '额度查询失败' } })),
-      qoderApi.grants(365, r).catch((e: any) => ({ data: { rows: [] as QoderGrant[], error: e?.response?.data?.error || e?.message || '积分批次查询失败' } })),
+      qoderApi.credits(r).catch((e: any) => ({ data: { rows: [] as QoderCreditRow[], error: errText(e, '额度查询失败') } })),
+      qoderApi.grants(365, r).catch((e: any) => ({ data: { rows: [] as QoderGrant[], error: errText(e, '积分批次查询失败') } })),
       qoderApi.proEligibility().catch(() => ({
         data: { rows: [], note: '', queryFailed: true },
       })),
@@ -614,7 +615,7 @@ async function load() {
     grants.value = []
     proEligibility.value = {}
     proQueryErr.value = ''
-    err.value = e?.response?.data?.error || e?.message || '读取 Qoder 账号失败'
+    err.value = errText(e, '读取 Qoder 账号失败')
   } finally {
     if (seq === loadSeq) loading.value = false
   }
@@ -628,7 +629,7 @@ async function toggle(a: QoderAccount, v: boolean) {
     message.success(v ? '已启用' : '已停用')
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '更新失败')
+    message.error(errText(e, '更新失败'))
     // 失败要回弹到服务端状态，否则开关停在用户点的位置就成了假状态
     await load()
   } finally { busy[a.id] = false }
@@ -638,7 +639,7 @@ async function setMain(a: QoderAccount) {
   if (busy[a.id]) return
   busy[a.id] = true
   try { await qoderApi.patchAccount(a.id, { preferred: true }); await load(); message.success('已设为主账号') }
-  catch (e: any) { message.error(e?.response?.data?.error || '设置失败') }
+  catch (e: any) { message.error(errText(e, '设置失败')) }
   finally { busy[a.id] = false }
 }
 
@@ -646,7 +647,7 @@ async function remove(a: QoderAccount) {
   if (busy[a.id]) return
   busy[a.id] = true
   try { await qoderApi.removeAccount(a.id); await load(); message.success('已移入回收站（30 天内可恢复）') }
-  catch (e: any) { message.error(e?.response?.data?.error || '删除失败') }
+  catch (e: any) { message.error(errText(e, '删除失败')) }
   finally { busy[a.id] = false }
 }
 
@@ -687,7 +688,7 @@ async function checkinOne(a: QoderAccount) {
     }
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '签到失败')
+    message.error(errText(e, '签到失败'))
   } finally {
     checkinBusy[a.id] = false
   }
@@ -708,7 +709,7 @@ async function claimPro(a: QoderAccount) {
     } else message.error(r.error || '领取失败')
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '领取失败')
+    message.error(errText(e, '领取失败'))
   } finally {
     proBusy[a.id] = false
   }
@@ -768,7 +769,7 @@ async function checkinAll() {
     }
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '签到失败')
+    message.error(errText(e, '签到失败'))
   } finally {
     checkinLoading.value = false
   }

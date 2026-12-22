@@ -20,9 +20,9 @@
     <template #introMessage>凭证由本项目持有，可自动续期</template>
     <template #introDescription>
       <div>
-        千问办公的登录态在官方客户端的 <code>auth-v2.dat</code> 里，我们只能读；
         TRAE Work 的凭证存在 <code>data/traework-accounts.json</code>，是我们自己
-        走 OAuth 换来的。
+        走 OAuth 换来的（千问办公也已改为自持凭证 <code>data/qwenwork-accounts.json</code>，
+        不再读官方客户端的 auth-v2.dat）。
       </div>
       <div class="mt-1">
         所以 access token 到期时网关会用 refresh token 自动换新，
@@ -73,6 +73,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { tableSize } from '@/stores/table'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -138,9 +139,9 @@ async function load() {
     loadErr.value = ''
   } catch (e: any) {
     if (seq !== loadSeq) return
-    loadErr.value = e?.response?.data?.error || e?.message || '读取失败'
+    loadErr.value = errText(e, '读取失败')
     status.value = {
-      ready: false, error: e?.message || '读取失败', accounts: 0,
+      ready: false, error: errText(e, '读取失败'), accounts: 0,
       cnAccounts: 0, intlAccounts: 0,
       mode: 'multi', modeNote: '', rows: [],
     }

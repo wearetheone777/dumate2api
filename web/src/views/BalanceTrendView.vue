@@ -152,6 +152,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -210,6 +211,7 @@ const observeFailedOpen = ref(false)
 // 立即观测一轮：逐账号限速的慢动作（可能十几秒以上），按钮 loading 全程按住；
 // 失败账号逐个如实报出，不让部分失败被「observed/total」总数掩盖
 async function observeNow() {
+  if (observing.value) return
   observing.value = true
   // 先清掉上一轮的结论：本次失败（!ok 或抛错）时若保留旧清单，页面会
   // 把上一轮的部分失败继续标成「最近一轮观测」，像是本次的结果。
@@ -229,7 +231,7 @@ async function observeNow() {
     }
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '观测请求失败')
+    message.error(errText(e, '观测请求失败'))
   } finally {
     observing.value = false
   }
@@ -438,14 +440,16 @@ async function load() {
     await nextTick()
     renderChart()
   } catch (e: any) {
+    if (seq !== balSeq) return // 旧窗口的慢失败不能盖到新窗口的横幅上
     // load() 挂在 useAutoRefresh 上：连续失败只弹第一次（10s 档坏接口 =
     // 每分钟 6 条同样的 toast），成功后复位。手动观测的报错不走这里。
     // 横幅另记一份：quietError 只弹一次，之后失败没有可见面，
     // 空态会把「读取失败」读成「窗口内没有观测」
-    loadErr.value = e?.response?.data?.error || e?.message || '读取余额流水失败'
+    loadErr.value = errText(e, '读取余额流水失败')
     quietError(message.error, 'balance-trend', loadErr.value)
   } finally {
-    loading.value = false
+    // 序号守卫：旧窗口的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
+    if (seq === balSeq) loading.value = false
   }
 }
 

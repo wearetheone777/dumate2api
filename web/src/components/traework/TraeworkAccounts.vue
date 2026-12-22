@@ -346,6 +346,7 @@
         </a-alert>
         <a-textarea
           v-model:value="callbackText"
+          aria-label="回调地址"
           :rows="4"
           placeholder="把浏览器地址栏的完整 URL 粘在这里"
         />
@@ -368,6 +369,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { isEmptyPoolError } from '@/utils/accountErr'
 import { App } from '@/components/antd'
@@ -426,7 +428,7 @@ async function refreshPhone() {
       message.warning('没能从昵称取到手机号——TRAE 侧无官方手机号接口')
     }
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '回填失败')
+    message.error(errText(e, '回填失败'))
   } finally {
     phoneLoading.value = false
   }
@@ -489,7 +491,7 @@ async function runBatch(action: 'checkin' | 'probe' | 'pause' | 'resume' | 'expo
     }
     if (action !== 'export' && action !== 'probe') await load()
   } catch (e: any) {
-    batchNote.value = e?.response?.data?.error || '批量操作失败'
+    batchNote.value = errText(e, '批量操作失败')
     batchNoteType.value = 'error'
     message.error(batchNote.value)
   } finally {
@@ -609,19 +611,17 @@ async function load() {
     const r = regionParam() as 'cn' | 'intl' | undefined
     const [s, c] = await Promise.all([
       traeworkApi.status(r).catch((e: any) => ({
-        data: { ready: false, error: e?.message || '读取失败', accounts: 0, mode: 'multi', modeNote: '', rows: [] },
+        data: { ready: false, error: errText(e, '读取失败'), accounts: 0, mode: 'multi', modeNote: '', rows: [] },
       })),
-      traeworkApi.credits(r).catch((e: any) => {
-        creditsErr.value = e?.response?.data?.error || e?.message || '额度查询失败'
-        return { data: { count: 0, rows: [] } }
-      }),
+      traeworkApi.credits(r).catch((e: any) => ({
+        data: { count: 0, rows: [], _err: errText(e, '额度查询失败') },
+      })),
     ])
     if (seq !== loadSeq) return
     status.value = s.data as TraeworkStatus
     credits.value = c.data
     // 后端也可能 200 + {error}（上游查询失败但账号表可读）
-    if ((c.data as any)?.error) creditsErr.value = (c.data as any).error
-    else creditsErr.value = ''
+    creditsErr.value = (c.data as any)._err || (c.data as any).error || ''
   } finally {
     if (seq === loadSeq) loading.value = false
   }
@@ -637,7 +637,7 @@ async function toggle(a: TraeworkAccount, v: boolean) {
     await load()
   } catch (e: any) {
     // 失败要让开关回弹到真实状态（load 拿服务端数据覆盖）并说明原因
-    message.error(e?.response?.data?.error || e?.message || '切换失败')
+    message.error(errText(e, '切换失败'))
     await load()
   } finally {
     busy[a.id] = false
@@ -652,7 +652,7 @@ async function toggleModel(a: TraeworkAccount, v: boolean) {
     await traeworkApi.patchAccount(a.id, { modelEnabled: v })
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '切换失败')
+    message.error(errText(e, '切换失败'))
     await load()
   } finally {
     busy[a.id] = false
@@ -668,7 +668,7 @@ async function recover(a: TraeworkAccount) {
     message.success(data.revived ? '已恢复（冷却/熔断/计数已清）' : '已恢复（本来就没有冷却）')
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '恢复失败')
+    message.error(errText(e, '恢复失败'))
   } finally {
     busy[a.id] = false
   }
@@ -682,7 +682,7 @@ async function remove(a: TraeworkAccount) {
     message.success('已移入回收站（30 天内可恢复）')
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '删除失败')
+    message.error(errText(e, '删除失败'))
   } finally {
     busy[a.id] = false
   }
@@ -700,7 +700,7 @@ async function checkin(a: TraeworkAccount) {
     reportCheckin(data)
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '签到失败')
+    message.error(errText(e, '签到失败'))
   } finally {
     busy[a.id] = false
   }
@@ -717,7 +717,7 @@ async function checkinAll() {
     reportCheckin(data)
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '签到失败')
+    message.error(errText(e, '签到失败'))
   } finally {
     loading.value = false
   }
@@ -855,6 +855,7 @@ async function cancelLogin() {
 }
 
 async function genLoginUrl() {
+  if (urlLoading.value) return
   urlLoading.value = true
   loginError.value = ''
   try {
@@ -879,7 +880,7 @@ async function genLoginUrl() {
     scheduleLoginPoll()
   } catch (e: any) {
     const status = e?.response?.status
-    const msg = e?.response?.data?.error || ''
+    const msg = errText(e, '')
     if (status === 503) {
       // 回环起不来（多半是端口被占用）：退回老路径，并把原因写在弹窗里
       try {
@@ -933,7 +934,7 @@ async function submitCallback() {
     loginSessionId.value = ''
     await load()
   } catch (e: any) {
-    loginError.value = e?.response?.data?.error || '添加失败'
+    loginError.value = errText(e, '添加失败')
   } finally {
     submitting.value = false
   }

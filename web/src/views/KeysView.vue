@@ -64,6 +64,8 @@
           <span class="hint-text ml-2">近 {{ data?.days ?? 30 }} 天用量</span>
           <a-tag v-if="isQw" color="cyan" class="ml-2">千问办公</a-tag>
           <a-tag v-else-if="isTw" color="purple" class="ml-2">TRAE Work</a-tag>
+          <a-tag v-else-if="isQd" color="geekblue" class="ml-2">Qoder</a-tag>
+          <a-tag v-else-if="isWb" color="magenta" class="ml-2">WorkBuddy</a-tag>
         </div>
         <a-space v-if="isAdmin">
           <a-button size="small" @click="ccDlg?.openDialog()">配置到 cc-switch</a-button>
@@ -219,7 +221,7 @@
       <a-form ref="keyFormRef" :model="form" layout="vertical">
         <a-form-item label="名称" name="name" required
           :rules="[{ required: true, message: '请填名称' }]">
-          <a-input v-model:value="form.name" placeholder="例如 生产环境" />
+          <a-input v-model:value="form.name" aria-label="名称" placeholder="例如 生产环境" />
         </a-form-item>
         <a-form-item label="IP 白名单">
           <a-textarea
@@ -543,7 +545,7 @@ async function load() {
     loadErr.value = ''
   } catch (e: any) {
     // 失败保留旧列表；横幅说明原因，避免空表被读成「还没有 key」
-    loadErr.value = e?.response?.data?.error || e?.message || '读取 API Key 失败'
+    loadErr.value = errText(e, '读取 API Key 失败')
   } finally {
     loading.value = false
   }
@@ -650,7 +652,7 @@ async function save() {
     modalOpen.value = false
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(errText(e, '保存失败'))
   } finally {
     saving.value = false
   }
@@ -665,7 +667,7 @@ async function toggle(k: ApiKey, v: boolean) {
     await load()
   } catch (e: any) {
     // 失败要让开关回滚到真实状态（load 会拿服务端数据覆盖），并说明原因
-    message.error(e?.response?.data?.error || '切换失败')
+    message.error(errText(e, '切换失败'))
     await load()
   } finally {
     keyBusy.value[k.id] = false
@@ -680,7 +682,7 @@ async function remove(k: ApiKey) {
     message.success('已删除')
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '删除失败')
+    message.error(errText(e, '删除失败'))
   } finally {
     keyBusy.value[k.id] = false
   }

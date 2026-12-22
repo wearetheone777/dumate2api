@@ -459,6 +459,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
@@ -597,7 +598,7 @@ async function loadLocks() {
     err.value = ''
   } catch (e: any) {
     if (seq !== locksSeq) return
-    locksErr.value = e?.response?.data?.error || '读取模型锁池失败'
+    locksErr.value = errText(e, '读取模型锁池失败')
     locksLoaded.value = false
     err.value = locksErr.value
   } finally { if (seq === locksSeq) locksLoading.value = false }
@@ -671,7 +672,7 @@ async function loadRuntime() {
     copyConfig(data.config)
     err.value = ''
   } catch (e: any) {
-    err.value = e?.response?.data?.error || '读取运行配置失败'
+    err.value = errText(e, '读取运行配置失败')
   }
 }
 
@@ -683,7 +684,7 @@ async function loadAuto() {
     // 再保存就是拿空表单静默覆盖排程配置——失败时保留旧表单只挂横幅
     if (data.ok !== false) copyAuto(data)
   } catch (e: any) {
-    err.value = e?.response?.data?.error || '读取自动签到状态失败'
+    err.value = errText(e, '读取自动签到状态失败')
   }
 }
 
@@ -700,7 +701,7 @@ async function loadCredentials() {
     err.value = ''
   } catch (e: any) {
     if (seq !== credSeq) return
-    err.value = e?.response?.data?.error || '读取凭证健康状态失败'
+    err.value = errText(e, '读取凭证健康状态失败')
   } finally {
     if (seq === credSeq) credentialsLoading.value = false
   }
@@ -745,7 +746,7 @@ async function saveRuntime() {
     message.success('已保存，网关下一次判定即生效')
   } catch (e: any) {
     // 未知键/越界值后端 400，原样显示——不吞成「保存失败」
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(errText(e, '保存失败'))
   } finally { saving.value = false }
 }
 
@@ -757,7 +758,7 @@ async function resetRuntime() {
     await loadRuntime()
     message.success(data.removed ? '已删除面板配置，回落到 env 默认值' : '面板配置本来就不存在，当前即 env 默认值')
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '回落失败')
+    message.error(errText(e, '回落失败'))
   } finally {
     saving.value = false
   }
@@ -775,7 +776,7 @@ async function saveAuto() {
     copyAuto(data)
     message.success('签到配置已保存')
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(errText(e, '保存失败'))
   } finally { saving.value = false }
 }
 
@@ -793,7 +794,7 @@ async function toggleAuto(enabled?: boolean, includeIntl?: boolean) {
     if (enabled === true) message.success('已启用，正在跑一轮（结果稍后刷新）')
     else if (enabled === false) message.success('已关闭自动签到')
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(errText(e, '保存失败'))
   } finally {
     togglingAuto.value = false
   }
@@ -811,7 +812,7 @@ async function runAuto() {
     // 一轮要打上游若干次，给一点时间再回读
     autoRefreshTimer = setTimeout(loadAuto, 4000)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '触发失败')
+    message.error(errText(e, '触发失败'))
   } finally { autoBusy.value = false }
 }
 

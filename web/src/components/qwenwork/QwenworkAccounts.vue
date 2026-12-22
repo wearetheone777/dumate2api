@@ -268,6 +268,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { computed, onMounted, reactive, ref, watch, onUnmounted } from 'vue'
 import { isEmptyPoolError } from '@/utils/accountErr'
 import { App } from '@/components/antd'
@@ -365,7 +366,7 @@ async function load() {
   } catch (e: any) {
     if (seq !== loadSeq) return
     rows.value = []
-    err.value = e?.response?.data?.error || e?.message || '读取千问账号失败'
+    err.value = errText(e, '读取千问账号失败')
   } finally {
     if (seq === loadSeq) loading.value = false
   }
@@ -379,7 +380,7 @@ async function toggle(a: QwAccount, v: boolean) {
     message.success(v ? '已启用' : '已停用')
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '更新失败')
+    message.error(errText(e, '更新失败'))
     await load()
   } finally {
     busy[a.id] = false
@@ -416,7 +417,7 @@ async function refreshPhone() {
     }
     if (ok) await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '回填失败')
+    message.error(errText(e, '回填失败'))
   } finally {
     phoneLoading.value = false
   }
@@ -430,7 +431,7 @@ async function setMain(a: QwAccount) {
     message.success(`已设为主账号：${a.name || a.id}`)
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '设置失败')
+    message.error(errText(e, '设置失败'))
   } finally {
     busy[a.id] = false
   }
@@ -444,7 +445,7 @@ async function remove(a: QwAccount) {
     message.success('已移入回收站（30 天内可恢复）')
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '删除失败')
+    message.error(errText(e, '删除失败'))
   } finally {
     busy[a.id] = false
   }
@@ -476,7 +477,7 @@ async function genLoginUrl() {
     loginNonce.value = data.nonce
     loginStep.value = 1
   } catch (e: any) {
-    loginError.value = e?.response?.data?.error || '生成登录链接失败'
+    loginError.value = errText(e, '生成登录链接失败')
     urlHrefFailed.value = true
   } finally {
     urlLoading.value = false

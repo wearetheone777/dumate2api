@@ -102,6 +102,7 @@
             <span class="text-xs text-slate-400">单张上限（MB，0 = 不限）</span>
             <a-input-number
               v-model:value="imageForm.maxMb"
+              aria-label="单张上限（MB）"
               :min="0"
               :step="1"
               :disabled="!isAdmin"
@@ -113,6 +114,7 @@
             <span class="text-xs text-slate-400">长边上限（px，0 = 不缩，建议 ≥ 256）</span>
             <a-input-number
               v-model:value="imageForm.maxEdge"
+              aria-label="长边上限（px）"
               :min="0"
               :step="128"
               :disabled="!isAdmin"
@@ -124,6 +126,7 @@
             <span class="text-xs text-slate-400">单请求合计上限（MB，0 = 不限）</span>
             <a-input-number
               v-model:value="imageForm.totalMb"
+              aria-label="单请求合计上限（MB）"
               :min="0"
               :step="1"
               :disabled="!isAdmin"
@@ -163,6 +166,7 @@
         <div class="flex items-center gap-3 flex-wrap">
           <a-input-number
             v-model:value="throttleMaxMsPanel"
+            aria-label="限流冷却上限（毫秒）"
             :min="0"
             :step="10000"
             :disabled="!isAdmin"
@@ -190,6 +194,7 @@
 // 为什么要有「来源」这一列：同一个旋钮有面板 / 环境变量 / 内置默认三个来源，
 // 只在界面上显示一个数字时，「我明明填了 2 怎么还是 4」无从归因。这里每一行
 // 都显示生效值与来源，并有「重置」回到 env/默认。
+import { errText } from '@/utils/errText'
 import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, defineComponent, h, onMounted, reactive, ref } from 'vue'
@@ -306,13 +311,14 @@ function setPanel(channel: string, knob: string, v: any) {
 let lastMaxEdge = 0
 
 async function clearImageCache() {
+  if (clearingCache.value) return
   clearingCache.value = true
   try {
     const { data } = await throttleApi.clearImageCache()
     message.success(`已清 ${data.cleared} 条压缩缓存`)
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '清缓存失败')
+    message.error(errText(e, '清缓存失败'))
   } finally { clearingCache.value = false }
 }
 
@@ -365,7 +371,7 @@ async function load() {
     loaded.value = true
   } catch (e: any) {
     if (seq !== loadSeq) return // 旧请求的慢失败不能盖到新结果上
-    loadErr.value = e?.response?.data?.error || '读取风控参数失败'
+    loadErr.value = errText(e, '读取风控参数失败')
   } finally {
     if (seq === loadSeq) loading.value = false
   }
@@ -412,20 +418,21 @@ async function save() {
     message.success('已保存，即时生效（网关按 mtime 重读，无需重启）')
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(errText(e, '保存失败'))
   } finally {
     saving.value = false
   }
 }
 
 async function revive(channel: string) {
+  if (reviving.value) return
   reviving.value = channel
   try {
     const { data } = await throttleApi.revive(channel)
     if (data.sick === 0) message.info(`${data.label}：没有需要复位的账号（共 ${data.total} 个）`)
     else message.success(`${data.label}：已复位 ${data.revived}/${data.sick} 个账号`)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '复位失败')
+    message.error(errText(e, '复位失败'))
   } finally {
     reviving.value = ''
   }

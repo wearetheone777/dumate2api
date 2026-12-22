@@ -48,11 +48,11 @@
           </span>
         </div>
         <a-space>
-          <a-button size="small" :loading="mkLoading" @click="previewMakeup">检查缺口</a-button>
+          <a-button v-if="isAdmin" size="small" :loading="mkLoading" :disabled="mkLoading || mkRunning" @click="previewMakeup">检查缺口</a-button>
           <a-button
             size="small"
             type="primary"
-            :disabled="!mk || !mk.due.length"
+            :disabled="!isAdmin || !mk || !mk.due.length || mkLoading || mkRunning"
             :loading="mkRunning"
             @click="runMakeup"
           >
@@ -151,7 +151,9 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { computed, onMounted, ref, watch } from 'vue'
+import { isAdmin } from '@/stores/auth'
 import LabSelect from '@/components/LabSelect.vue'
 import client from '@/api/client'
 import { channelStore, isQwenwork } from '@/stores/channel'
@@ -183,6 +185,7 @@ let mkSeq = 0
 
 /** 只问「今天还差谁」，不动手（默认 dryRun） */
 async function previewMakeup() {
+  if (!isAdmin.value || mkLoading.value || mkRunning.value) return
   const seq = ++mkSeq
   mkLoading.value = true
   mkError.value = ''
@@ -205,7 +208,7 @@ async function previewMakeup() {
     }
   } catch (e: any) {
     if (seq !== mkSeq) return
-    mkError.value = e?.response?.data?.error || '检查失败'
+    mkError.value = errText(e, '检查失败')
   } finally {
     if (seq === mkSeq) mkLoading.value = false
   }
@@ -213,6 +216,7 @@ async function previewMakeup() {
 
 /** 真的去补（只补缺口账号；账号之间由后端留间隔） */
 async function runMakeup() {
+  if (!isAdmin.value || mkLoading.value || mkRunning.value) return
   const seq = ++mkSeq
   mkRunning.value = true
   mkError.value = ''
@@ -220,7 +224,8 @@ async function runMakeup() {
   try {
     const { data } = await traeworkApi.checkinMakeup({ dryRun: false, region: regionStore.current })
     if (seq !== mkSeq) return
-    mk.value = data
+    // 执行补签返回的是旧的待补名单（p.due），不是补签后的结果；把它写进
+    // mk 会让「待补 N 个」和「执行补签（N）」在补完后继续挂着，看起来像没生效
     mkRan.value = data.ran || []
     const s = data.summary
     if (s) {
@@ -243,11 +248,12 @@ async function runMakeup() {
       mkNote.value = `补签完成：尝试 ${ran.length} 个 · 失败 ${failed}`
       mkNoteType.value = failed ? 'warning' : 'success'
     }
-    // 补完刷新日历，让「今日已签」立刻反映出来
+    // 补完刷新日历，让「今日已签」立刻反映出来；菜单上的「待补 N」也作废
+    mk.value = null
     await load()
   } catch (e: any) {
     if (seq !== mkSeq) return
-    mkError.value = e?.response?.data?.error || '补签失败'
+    mkError.value = errText(e, '补签失败')
   } finally {
     if (seq === mkSeq) mkRunning.value = false
   }
@@ -350,7 +356,7 @@ async function load() {
     if (seq !== loadSeq) return
     // 拉取失败与「这个月没签到」必须分开：后者是正常空态，
     // 折成空态等于把一次故障断言成「确实没签过」。
-    error.value = e?.response?.data?.error || e?.message || '签到详情加载失败'
+    error.value = errText(e, '签到详情加载失败')
     data.value = null
   } finally {
     if (seq === loadSeq) loading.value = false

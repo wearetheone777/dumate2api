@@ -637,6 +637,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
@@ -1017,7 +1018,7 @@ async function load() {
     if (seq !== reqlogSeq) return // 旧条件的慢失败不能盖到新结果的横幅
     // load() 挂在 useAutoRefresh 上：连续失败只弹第一次 + 顶横幅明示
     // （原实现没有 catch，失败变成游离 rejection 只留 console）
-    loadError.value = e?.response?.data?.error || '读取请求日志失败'
+    loadError.value = errText(e, '读取请求日志失败')
     quietError(message.error, 'reqlogs', loadError.value)
   } finally {
     // 序号守卫：旧条件的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
@@ -1048,7 +1049,7 @@ async function loadPoints() {
     pointsError.value = ''
   } catch (e: any) {
     if (seq !== pointsSeq) return
-    pointsError.value = e?.response?.data?.error || '读取积分消费明细失败'
+    pointsError.value = errText(e, '读取积分消费明细失败')
     quietError(message.error, 'reqlogs-points', pointsError.value)
   } finally {
     // 序号守卫：旧条件的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
@@ -1073,7 +1074,7 @@ async function loadSessions() {
     sessionsError.value = ''
   } catch (e: any) {
     if (seq !== sessionsSeq) return
-    sessionsError.value = e?.response?.data?.error || '读取会话分组失败'
+    sessionsError.value = errText(e, '读取会话分组失败')
     quietError(message.error, 'reqlogs-sessions', sessionsError.value)
   } finally {
     if (seq === sessionsSeq) sessionsLoading.value = false

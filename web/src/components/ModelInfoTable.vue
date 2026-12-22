@@ -280,6 +280,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { tableSize } from '@/stores/table'
 import { computed, onMounted, ref, watch } from 'vue'
 import client from '@/api/client'
@@ -419,7 +420,7 @@ async function load() {
   } catch (e: any) {
     if (seq !== loadSeq || ch !== props.channel) return
     rows.value = []
-    error.value = e?.response?.data?.error || e?.message || '取模型信息失败'
+    error.value = errText(e, '取模型信息失败')
   } finally {
     if (seq === loadSeq) loading.value = false
   }

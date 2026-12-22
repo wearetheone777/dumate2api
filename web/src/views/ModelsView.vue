@@ -4,7 +4,8 @@
       ? 'TRAE Work 的模型表由上游下发，本地不可编辑'
       : isQd ? 'Qoder 的模型表由上游下发，带倍率（price_factor）'
         : isQw ? '千问办公的模型表由上游下发，本地不可编辑'
-          : '客户端传来的模型名 → 上游实际使用的 ID'">
+          : isWb ? 'WorkBuddy 的模型表由上游下发（双区域只读目录，带 credits 倍率）'
+            : '客户端传来的模型名 → 上游实际使用的 ID'">
       <template #actions>
         <TableDensitySwitch />
       </template>
@@ -502,7 +503,7 @@
         <!-- 输出上限探测（P2-20）：模型表声称的上限普遍虚高（实测 16 个模型
              8 个被静默钳制，最狠声称 1M 实际 32K）。这是**显式运维动作**，
              一次要跑 4 档长输出——不在页面加载时自动跑。 -->
-        <a-button v-if="!readonly" size="small" class="ghost-btn mr-2" :loading="probeRunning" @click="runOutputProbe">输出上限探测</a-button>
+        <a-button v-if="!readonly" size="small" class="ghost-btn mr-2" :loading="probeRunning" :disabled="probeRunning" @click="runOutputProbe">输出上限探测</a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="loadQd(true)">刷新</a-button>
       </template>
 
@@ -1017,7 +1018,7 @@
           <a-button size="small" :loading="probing" @click="probeAll">探测上游</a-button>
           <a-button size="small" @click="addAlias">新增别名</a-button>
           <a-popconfirm title="恢复为默认映射？当前改动会丢失" @confirm="reset">
-            <a-button size="small" danger>恢复默认</a-button>
+            <a-button size="small" danger :loading="saving" :disabled="saving">恢复默认</a-button>
           </a-popconfirm>
           <a-button type="primary" size="small" :loading="saving" @click="save">保存</a-button>
         </a-space>
@@ -1116,7 +1117,7 @@
       <div>
         <div class="flex items-center justify-between mb-2">
           <span class="text-sm font-medium">回落映射（本地名 → 云端名）</span>
-          <a-button size="small" @click="addCloudAlias">新增映射</a-button>
+          <a-button v-if="!readonly" size="small" @click="addCloudAlias">新增映射</a-button>
         </div>
         <a-table
           :size="tableSize()"
@@ -1127,7 +1128,7 @@
         >
           <template #bodyCell="{ column, record, index }">
             <template v-if="column.key === 'from'">
-              <a-input v-model:value="record.from" aria-label="本地模型名" size="small" placeholder="本地模型名，如 glm-5" />
+              <a-input v-model:value="record.from" aria-label="本地模型名" size="small" placeholder="本地模型名，如 glm-5" :disabled="readonly" />
             </template>
             <template v-else-if="column.key === 'to'">
               <a-select
@@ -1136,10 +1137,11 @@
                 size="small"
                 style="width: 100%"
                 :options="cloudTargetOptions"
+                :disabled="readonly"
               />
             </template>
             <template v-else-if="column.key === 'action'">
-              <a-button type="link" size="small" danger @click="removeCloudAliasRow(index)">删除</a-button>
+              <a-button v-if="!readonly" type="link" size="small" danger @click="removeCloudAliasRow(index)">删除</a-button>
             </template>
           </template>
         </a-table>
@@ -1254,7 +1256,7 @@ import { modelInfoApi, type ModelInfoRow } from '@/api/modelinfo'
 import ModelInfoTable from '@/components/ModelInfoTable.vue'
 import { isAdmin } from '@/stores/auth'
 import { fmtTimeShort, fmtQw, fmtInt } from '@/utils/format'
-import { withActionHint } from '@/utils/errText'
+import { errText, withActionHint } from '@/utils/errText'
 
 // viewer 只读：计费自检 / 输出上限探测 / 测免费模型都是 POST 且真实消耗积分，
 // 映射编辑整个是运维配置——对 viewer 一律不给入口（服务端本就 403）
@@ -1292,7 +1294,7 @@ async function loadRouteGroups() {
     if (status === 403 || status === 404) {
       rgGroups.value = []
     } else {
-      rgError.value = e?.response?.data?.error || e?.message || '读取路由组失败'
+      rgError.value = errText(e, '读取路由组失败')
     }
   } finally { rgLoading.value = false }
 }
@@ -1367,7 +1369,7 @@ async function runWbBillingCheck() {
     wbBillingResult.value = {
       ok: false, model: target, account: null, accountId: null, expected: null,
       billed: null, ratio: null, delta: null, tokens: null, charged: [],
-      singleAccount: false, elapsedMs: 0, error: e?.response?.data?.error || e?.message || '请求失败',
+      singleAccount: false, elapsedMs: 0, error: errText(e, '请求失败'),
     }
   } finally {
     wbBillingChecking.value = false
@@ -1382,11 +1384,11 @@ async function loadWb(force = false) {
   try {
     const [m, c, s] = await Promise.all([
       workbuddyApi.models({ refresh: force, region: r }).catch((e: any) => ({
-        data: { models: [], total: 0, error: e?.message || '取模型列表失败', fetchedAt: 0, rateNote: '' },
+        data: { models: [], total: 0, error: errText(e, '取模型列表失败'), fetchedAt: 0, rateNote: '' },
       })),
-      workbuddyApi.credits(r).catch((e: any) => ({ data: { count: 0, rows: [], error: e?.response?.data?.error || e?.message || '查询失败' } })),
+      workbuddyApi.credits(r).catch((e: any) => ({ data: { count: 0, rows: [], error: errText(e, '查询失败') } })),
       // 状态读取失败时账号数未知（null → 界面显示 —），不能补 0 冒充「零个账号」
-      workbuddyApi.status(r).catch((e: any) => ({ data: { ready: false, accounts: null, rows: [], error: e?.message || '状态读取失败' } })),
+      workbuddyApi.status(r).catch((e: any) => ({ data: { ready: false, accounts: null, rows: [], error: errText(e, '状态读取失败') } })),
     ])
     if (seq !== modelsSeq) return // 旧区域的慢响应，作废
     wbModels.value = m.data.models || []
@@ -1400,8 +1402,8 @@ async function loadWb(force = false) {
   } catch (e: any) {
     if (seq !== modelsSeq) return // 旧区域的慢失败不能清掉新区域刚落的表
     wbModels.value = []
-    wbError.value = e?.message || '读取 WorkBuddy 模型失败'
-    wbCreditsError.value = e?.response?.data?.error || e?.message || '读取 WorkBuddy 额度失败'
+    wbError.value = errText(e, '读取 WorkBuddy 模型失败')
+    wbCreditsError.value = errText(e, '读取 WorkBuddy 额度失败')
     wbCreditsLoaded.value = false
   } finally {
     if (seq === modelsSeq) loading.value = false
@@ -1441,7 +1443,7 @@ async function runBillingCheck() {
     const r = await qoderApi.billingCheck(target, qdRegion.value)
     billingResult.value = r.data
   } catch (e: any) {
-    billingResult.value = { ok: false, model: target, account: null, expected: null, billed: null, ratio: null, credits: null, error: e?.message || '请求失败' }
+    billingResult.value = { ok: false, model: target, account: null, expected: null, billed: null, ratio: null, credits: null, error: errText(e, '请求失败') }
   } finally {
     billingChecking.value = false
   }
@@ -1486,6 +1488,7 @@ function stopProbePolling() {
 }
 
 async function runOutputProbe() {
+  if (probeRunning.value) return
   // 选最低倍率的模型：探测会真烧额度（**单档就 3~4 分钟**），挑最省的
   const ranked = [...qdModels.value]
     .filter((m) => m.key)
@@ -1550,7 +1553,7 @@ async function runOutputProbe() {
       }
     }, 10000)
   } catch (e: any) {
-    probeResult.value = { ok: false, model: target, error: e?.response?.data?.error || e?.message || '请求失败' }
+    probeResult.value = { ok: false, model: target, error: errText(e, '请求失败') }
     probeRunning.value = false
   }
 }
@@ -1589,10 +1592,10 @@ async function loadQd(force = false) {
     // 就永远停在转圈（模板是 !loaded && !error 才画 spin）。
     const [m, info, c] = await Promise.all([
       qoderApi.models({ refresh: force, region: qdRegion.value })
-        .catch((e: any) => ({ data: { models: [], error: e?.response?.data?.error || e?.message || '取模型列表失败' } })),
+        .catch((e: any) => ({ data: { models: [], error: errText(e, '取模型列表失败') } })),
       modelInfoApi.list({ channel: 'qoder', refresh: force, region: qdRegion.value })
-        .catch((e: any) => ({ data: { rows: [] as ModelInfoRow[], error: e?.response?.data?.error || e?.message || '模型目录拉取失败' } })),
-      qoderApi.credits(regionStore.current).catch((e: any) => ({ data: { rows: [] as QoderCreditRow[], error: e?.response?.data?.error || e?.message || '查询失败' } })),
+        .catch((e: any) => ({ data: { rows: [] as ModelInfoRow[], error: errText(e, '模型目录拉取失败') } })),
+      qoderApi.credits(regionStore.current).catch((e: any) => ({ data: { rows: [] as QoderCreditRow[], error: errText(e, '查询失败') } })),
     ])
     if (seq !== modelsSeq) return // 旧区域的慢响应，作废
     qdModels.value = (m.data.models || []).slice().sort((a, b) => (a.rate ?? 99) - (b.rate ?? 99))
@@ -1613,7 +1616,7 @@ async function loadQd(force = false) {
     qdInfoRows.value = []
     qdCreditsLoaded.value = false
     // 兜底失败也要留下原因，否则额度卡会一直转圈而不是显示「读取失败」
-    qdCreditsError.value = e?.response?.data?.error || e?.message || '读取 Qoder 模型失败'
+    qdCreditsError.value = errText(e, '读取 Qoder 模型失败')
     qdError.value = qdCreditsError.value
   } finally {
     if (seq === modelsSeq) loading.value = false
@@ -1702,7 +1705,7 @@ async function runTwBillingCheck() {
     twBillingResult.value = {
       ok: false, model: target, account: null, accountId: null, expected: null,
       billed: null, ratio: null, delta: null, tokens: null, charged: [],
-      singleAccount: false, elapsedMs: 0, error: e?.message || '请求失败',
+      singleAccount: false, elapsedMs: 0, error: errText(e, '请求失败'),
     }
   } finally {
     twBillingChecking.value = false
@@ -1801,7 +1804,7 @@ async function toggleQwModel(model: string, disabled: boolean) {
   try {
     await qwenworkApi.setModelDisabled(model, disabled)
     await Promise.all([load(), loadQwOverrides()])
-  } catch (e: any) { message.error(e?.message || '切换失败') }
+  } catch (e: any) { message.error(errText(e, '切换失败')) }
 }
 
 async function saveQwOverride(model: string, field: 'context' | 'vision' | 'reasoning', value: unknown) {
@@ -1809,7 +1812,7 @@ async function saveQwOverride(model: string, field: 'context' | 'vision' | 'reas
     await qwenworkApi.setModelOverride(model, field, value)
     await loadQwOverrides()
     message.success('已保存（跟随目录可撤回）')
-  } catch (e: any) { message.error(e?.message || '保存失败') }
+  } catch (e: any) { message.error(errText(e, '保存失败')) }
 }
 
 async function clearQwOverride(model: string) {
@@ -1817,7 +1820,7 @@ async function clearQwOverride(model: string) {
     await qwenworkApi.clearModelOverride(model)
     await loadQwOverrides()
     message.success('已恢复跟随目录')
-  } catch (e: any) { message.error(e?.message || '恢复失败') }
+  } catch (e: any) { message.error(errText(e, '恢复失败')) }
 }
 
 const TIER_COLORS: Record<string, string> = {
@@ -1835,7 +1838,7 @@ async function testQwModels(model?: string) {
     if (!r.data.ok && r.data.error) message.error(r.data.error)
     qwTestResults.value = r.data.results || []
   } catch (e: any) {
-    message.error(e?.message || '测试失败')
+    message.error(errText(e, '测试失败'))
   } finally {
     qwTesting.value = false
   }
@@ -1872,7 +1875,7 @@ async function runQwBillingCheck() {
     qwBillingResult.value = {
       ok: false, model: target, account: null, accountId: null, expected: null,
       billed: null, ratio: null, cost: null, pools: null, tokens: null,
-      charged: [], singleAccount: false, elapsedMs: 0, error: e?.message || '请求失败',
+      charged: [], singleAccount: false, elapsedMs: 0, error: errText(e, '请求失败'),
     }
   } finally {
     qwBillingChecking.value = false
@@ -1882,13 +1885,14 @@ async function runQwBillingCheck() {
 /** 搭子计费自检：数数小请求 + 网页余额前后差（chatlab 同一份 costOf 实现）。
  *  默认打 model-text（上游默认档）；没有标称倍率可比，只报实测。 */
 async function runDmBillingCheck() {
+  if (dmBillingChecking.value) return
   const target = 'deepseek-v4.1-flash-low-latency'
   dmBillingChecking.value = true
   try {
     const r = await client.get<DmBillingResult>(`/dumate/billing-check?model=${target}`, { timeout: 180000 })
     dmBillingResult.value = r.data
   } catch (e: any) {
-    dmBillingResult.value = { ok: false, model: target, mapped: '', account: null, expected: null, cost: null, costState: null, tokens: null, billed: null, elapsedMs: 0, error: e?.message || '请求失败' }
+    dmBillingResult.value = { ok: false, model: target, mapped: '', account: null, expected: null, cost: null, costState: null, tokens: null, billed: null, elapsedMs: 0, error: errText(e, '请求失败') }
   } finally {
     dmBillingChecking.value = false
   }
@@ -2078,13 +2082,13 @@ async function loadTwModels(force = false) {
   try {
   const [m, credits, usage, info, links] = await Promise.all([
     traeworkApi.models({ refresh: force, region: twRegion.value })
-      .catch((e: any) => ({ data: { models: [], total: 0, error: e?.message || '取模型列表失败', fetchedAt: 0, rateNote: '' } })),
+      .catch((e: any) => ({ data: { models: [], total: 0, error: errText(e, '取模型列表失败'), fetchedAt: 0, rateNote: '' } })),
     // 额度也要带区域：不带时后端返回全量账号，cn/intl 的剩余额度会加在一起
-    traeworkApi.credits(twRegion.value).catch((e: any) => ({ data: { count: 0, rows: [], error: e?.response?.data?.error || e?.message || '查询失败' } })),
+    traeworkApi.credits(twRegion.value).catch((e: any) => ({ data: { count: 0, rows: [], error: errText(e, '查询失败') } })),
     client.get('/reqlogs?days=7&status=all&channel=traework&limit=200&offset=0')
       .catch(() => ({ data: { rows: [] } })),
     modelInfoApi.list({ channel: 'traework', refresh: force, all: twShowAll.value, region: twRegion.value })
-      .catch((e: any) => ({ data: { rows: [], error: e?.response?.data?.error || e?.message || '模型目录拉取失败' } })),
+      .catch((e: any) => ({ data: { rows: [], error: errText(e, '模型目录拉取失败') } })),
     traeworkApi.links().catch(() => ({ data: null as TraeworkLinks | null })),
   ])
   if (seq !== modelsSeq) return // 旧区域的慢响应，作废
@@ -2141,12 +2145,12 @@ async function load(force = false) {
       qwError.value = ''
       // 模型表、积分状态、积分池、近 7 天使用、统一模型信息——五份并行拉
       const [models, status, credits, usage, info] = await Promise.all([
-        qwenworkApi.models().catch((e: any) => ({ data: { models: [], error: e?.message || '取模型列表失败' } })),
+        qwenworkApi.models().catch((e: any) => ({ data: { models: [], error: errText(e, '取模型列表失败') } })),
         qwenworkApi.status().catch((e: any) => ({ data: { ready: false, error: e?.message, account: '', tier: '', planId: '', refreshExpired: false, tokenExpired: false, acpMode: null } })),
-        qwenworkApi.credits().catch((e: any) => ({ data: { ok: false, error: e?.message || '取不到千问积分' } })),
+        qwenworkApi.credits().catch((e: any) => ({ data: { ok: false, error: errText(e, '取不到千问积分') } })),
         client.get('/reqlogs?days=7&status=all&channel=qwenwork&limit=200&offset=0')
           .catch(() => ({ data: { rows: [] } })),
-        modelInfoApi.list({ channel: 'qwenwork', refresh: force }).catch((e: any) => ({ data: { rows: [], error: e?.response?.data?.error || e?.message || '模型目录拉取失败' } })),
+        modelInfoApi.list({ channel: 'qwenwork', refresh: force }).catch((e: any) => ({ data: { rows: [], error: errText(e, '模型目录拉取失败') } })),
       ])
       if (seq !== modelsSeq) return
       qwModels.value = models.data.models || []
@@ -2167,9 +2171,9 @@ async function load(force = false) {
       // Promise.all 里已经成功的模型信息/积分/用量一起丢掉，页面只剩
       // 全局 toast，别名表停在旧数据上。
       client.get('/models/map').catch((e: any) => ({ data: null, error: e })),
-      modelInfoApi.list({ channel: 'dumate', refresh: force }).catch((e: any) => ({ data: { rows: [], error: e?.response?.data?.error || e?.message || '模型目录拉取失败' } })),
+      modelInfoApi.list({ channel: 'dumate', refresh: force }).catch((e: any) => ({ data: { rows: [], error: errText(e, '模型目录拉取失败') } })),
       client.get('/system/status').catch(() => ({ data: null })),
-      client.get('/points/points').catch((e: any) => ({ data: null, error: e?.response?.data?.error || e?.message || '积分读取失败' })),
+      client.get('/points/points').catch((e: any) => ({ data: null, error: errText(e, '积分读取失败') })),
       client.get('/usage/overview?days=1&channel=dumate').catch(() => ({ data: null })),
     ])
     if (seq !== modelsSeq) return
@@ -2190,7 +2194,7 @@ async function load(force = false) {
     if (!data) {
       // 映射表读不到：如实留痕；上面四份已照常落库
       const e = (mapRes as any).error
-      dmMapErr.value = e?.response?.data?.error || e?.message || '读取模型映射失败——点「刷新」重试'
+      dmMapErr.value = errText(e, '读取模型映射失败——点「刷新」重试')
       return
     }
     dmMapErr.value = ''
@@ -2225,7 +2229,7 @@ async function loadGateway() {
   } catch (e: any) {
     // 原实现无 catch：失败变成游离 rejection。列表是 API Key 页的信息卡，
     // 失败原因写进表格空态，不打断页面其余部分
-    gatewayError.value = e?.response?.data?.error || '读取网关列表失败——点「刷新」重试'
+    gatewayError.value = errText(e, '读取网关列表失败——点「刷新」重试')
     gatewayList.value = []
   } finally {
     loadingGateway.value = false
@@ -2274,7 +2278,7 @@ async function save() {
     await load()
     await loadGateway()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(errText(e, '保存失败'))
   } finally {
     saving.value = false
   }
@@ -2305,17 +2309,25 @@ async function probeAll() {
       message.success(`已探测 ${data.results.length} 个模型，全部可用`)
     }
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '探测失败')
+    message.error(errText(e, '探测失败'))
   } finally {
     probing.value = false
   }
 }
 
 async function reset() {
-  await client.post('/models/map/reset')
-  message.success('已恢复默认映射')
-  await load()
-  await loadGateway()
+  if (saving.value) return
+  saving.value = true
+  try {
+    await client.post('/models/map/reset')
+    message.success('已恢复默认映射')
+    await load()
+    await loadGateway()
+  } catch (e: any) {
+    message.error(errText(e, '恢复默认失败'))
+  } finally {
+    saving.value = false
+  }
 }
 
 onMounted(async () => {

@@ -765,6 +765,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { isEmptyPoolError } from '@/utils/accountErr'
 import { App } from '@/components/antd'
@@ -971,7 +972,7 @@ async function doRename() {
     renameOpen.value = false
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '改名失败')
+    message.error(errText(e, '改名失败'))
   } finally {
     renameLoading.value = false
   }
@@ -997,7 +998,7 @@ async function doSaveProxy() {
     proxyOpen.value = false
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '代理保存失败')
+    message.error(errText(e, '代理保存失败'))
   } finally {
     proxyLoading.value = false
   }
@@ -1023,7 +1024,7 @@ async function doSaveGroup() {
     groupOpen.value = false
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '分组保存失败')
+    message.error(errText(e, '分组保存失败'))
   } finally {
     groupLoading.value = false
   }
@@ -1108,7 +1109,7 @@ async function loadGrowth() {
     growth.value = {
       ok: false, region: 'cn', streak: null, heatmap: null, tasks: null,
       energy: null, buddyQuota: null, errors: {},
-      error: e?.response?.data?.error || e?.message || '查询失败',
+      error: errText(e, '查询失败'),
       note: '', at: Date.now(),
     }
   } finally {
@@ -1132,7 +1133,7 @@ async function loadBusy(explicit = false) {
     busyInfo.value = {
       ok: false, region: 'cn', models: [], levels: {}, crowded: [],
       unsupported: false, guardEnabled: false,
-      error: e?.response?.data?.error || e?.message || '探测失败', note: '', at: Date.now(),
+      error: errText(e, '探测失败'), note: '', at: Date.now(),
     }
   } finally {
     if (seq === busySeq) busyLoading.value = false
@@ -1197,7 +1198,7 @@ async function saveAutock(patch: { enabled?: boolean; hour?: number; minute?: nu
       : patch.enabled === false ? '已关闭自动签到（取消排程）' : '已保存')
     await loadAutomation()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(errText(e, '保存失败'))
   } finally {
     autockSaving.value = false
   }
@@ -1207,6 +1208,7 @@ async function saveAutock(patch: { enabled?: boolean; hour?: number; minute?: nu
 let alive = true
 
 async function runAutock() {
+  if (autockRunning.value) return
   autockRunning.value = true
   try {
     await workbuddyApi.runAutocheckin()
@@ -1218,7 +1220,7 @@ async function runAutock() {
       if (!autock.running) break
     }
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '触发失败')
+    message.error(errText(e, '触发失败'))
   } finally {
     autockRunning.value = false
   }
@@ -1237,7 +1239,7 @@ async function saveGuard(patch: { enabled?: boolean; threshold?: number; creditF
       ? '保底线已保存（需重启网关才生效）' : '已保存')
     await loadAutomation()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(errText(e, '保存失败'))
   } finally {
     guardSaving.value = false
   }
@@ -1253,7 +1255,7 @@ async function saveRestr(patch: Partial<WorkBuddyRestrictionConfig>) {
     message.success(patch.holdSeconds !== undefined
       ? '已保存（改短立即截断现有倒计时）' : '已保存')
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(errText(e, '保存失败'))
   } finally {
     restrSaving.value = false
   }
@@ -1272,13 +1274,14 @@ async function saveBref(patch: { enabled?: boolean; minutes?: number }) {
       : patch.enabled === false ? '已关闭余额巡检' : '已保存')
     await loadAutomation()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(errText(e, '保存失败'))
   } finally {
     brefSaving.value = false
   }
 }
 
 async function runBref() {
+  if (brefRunning.value) return
   brefRunning.value = true
   try {
     const { data } = await workbuddyApi.runBalanceRefresh()
@@ -1297,7 +1300,7 @@ async function runBref() {
     }
     await loadAutomation()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '巡检失败')
+    message.error(errText(e, '巡检失败'))
   } finally {
     brefRunning.value = false
   }
@@ -1370,7 +1373,7 @@ async function load(opts: { silent?: boolean; credits?: boolean } = {}) {
       ? workbuddyApi.credits(r).catch((e: any) => ({ data: { count: 0, rows: [] }, __err: e }))
       : null
     const s = await workbuddyApi.status(r).catch((e: any) => ({
-      data: { ready: false, error: e?.message || '读取失败', accounts: 0, mode: 'multi' as const, modeNote: '', rows: [] },
+      data: { ready: false, error: errText(e, '读取失败'), accounts: 0, mode: 'multi' as const, modeNote: '', rows: [] },
     }))
     if (seq !== loadSeq) return // 已有更新的请求发出，这次结果作废
     // 签名没变就不赋值：Vue 的依赖链整个不触发，DOM 一个节点都不动
@@ -1386,7 +1389,7 @@ async function load(opts: { silent?: boolean; credits?: boolean } = {}) {
       // 查询失败：不推进 creditsAt（否则页头会说「额度更新于 刚刚」），
       // 把原因显式留在页面上
       const e = (c as any).__err
-      creditsErr.value = e?.response?.data?.error || e?.message || '额度查询失败'
+      creditsErr.value = errText(e, '额度查询失败')
     } else if (c) {
       creditsErr.value = ''
       if (!sameSig(c.data, lastCreditsSnap.value)) {
@@ -1416,7 +1419,7 @@ async function toggle(a: WorkBuddyAccount, v: boolean) {
     await load()
   } catch (e: any) {
     // 失败要让开关回弹到真实状态（load 拿服务端数据覆盖）并说明原因
-    message.error(e?.response?.data?.error || e?.message || '切换失败')
+    message.error(errText(e, '切换失败'))
     await load()
   } finally {
     busy[a.id] = false
@@ -1432,7 +1435,7 @@ async function remove(a: WorkBuddyAccount) {
     message.success('已移入回收站（30 天内可恢复）')
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '删除失败')
+    message.error(errText(e, '删除失败'))
   } finally {
     busy[a.id] = false
   }
@@ -1456,7 +1459,7 @@ async function checkin(a: WorkBuddyAccount) {
     reportCheckin(data?.results || [])
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '签到失败')
+    message.error(errText(e, '签到失败'))
   } finally {
     busy[a.id] = false
   }
@@ -1488,7 +1491,7 @@ async function checkinAll() {
     reportCheckin(data?.results || [])
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '签到失败')
+    message.error(errText(e, '签到失败'))
   } finally {
     loading.value = false
   }
@@ -1528,6 +1531,7 @@ function reportCheckin(list: any[]) {
 // （tasks.enterpriseBlocked），结果里如实带出，别读成失败。
 const tasksSweepLoading = ref(false)
 async function sweepTasks() {
+  if (tasksSweepLoading.value) return
   tasksSweepLoading.value = true
   sweepMsg.value = ''
   sweepDetail.value = []
@@ -1575,7 +1579,7 @@ async function sweepTasks() {
     else if (bad) message.warning(`${sweepMsg.value}`)
     else message.success(`${sweepMsg.value}`)
   } catch (e: any) {
-    sweepMsg.value = e?.response?.data?.error || '补领失败'
+    sweepMsg.value = errText(e, '补领失败')
     sweepMsgType.value = 'error'
     message.error(sweepMsg.value)
   } finally {
@@ -1597,7 +1601,7 @@ async function doImportClient() {
     importOpen.value = false
     await load()
   } catch (e: any) {
-    importError.value = e?.response?.data?.error || '导入失败'
+    importError.value = errText(e, '导入失败')
   } finally {
     importLoading.value = false
   }
@@ -1631,7 +1635,7 @@ async function doImportToken() {
     tokenForm.nickname = ''
     await load()
   } catch (e: any) {
-    importError.value = e?.response?.data?.error || '导入失败'
+    importError.value = errText(e, '导入失败')
   } finally {
     tokenLoading.value = false
   }
@@ -1702,7 +1706,7 @@ async function startOauthLogin() {
       } catch (e) { /* 网络抖动忽略，下一轮继续 */ }
     }, 2000)
   } catch (e: any) {
-    if (alive) message.error(e?.response?.data?.error || '生成授权链接失败')
+    if (alive) message.error(errText(e, '生成授权链接失败'))
   } finally {
     oauthLoading.value = false
   }

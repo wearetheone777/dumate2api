@@ -676,6 +676,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { CheckCircleOutlined, ClockCircleOutlined } from '@ant-design/icons-vue'
@@ -906,7 +907,7 @@ async function load() {
     loadError.value = ''
   } catch (e: any) {
     if (seq !== loadSeq) return
-    loadError.value = e?.response?.data?.error || '读取账号列表失败——点「刷新」重试'
+    loadError.value = errText(e, '读取账号列表失败——点「刷新」重试')
     quietError(message.error, 'web-accounts', loadError.value)
   } finally {
     if (seq === loadSeq) loading.value = false
@@ -921,7 +922,7 @@ async function load() {
     }
   } catch (e: any) {
     // 不能把「读不到」渲染成「网关未启动」——那是凭空断言一个运行状态
-    if (seq === loadSeq) poolErr.value = e?.response?.data?.error || e?.message || '读取失败'
+    if (seq === loadSeq) poolErr.value = errText(e, '读取失败')
   }
   if (seq === loadSeq) await loadTasks()
 }
@@ -940,7 +941,7 @@ async function loadTasks() {
   } catch (e: any) {
     if (seq !== tasksSeq) return
     // 失败必须留痕：刷新按钮的成功提示不能盖过一次真实失败
-    tasksErr.value = e?.response?.data?.error || e?.message || '读取任务状态失败'
+    tasksErr.value = errText(e, '读取任务状态失败')
   }
   try {
     const { data: sc } = await client.get('/web-accounts/tasks/schedule')
@@ -951,6 +952,7 @@ async function loadTasks() {
 }
 
 async function toggleSchedule(v: boolean) {
+  if (schedSaving.value) return
   schedSaving.value = true
   try {
     const { data } = await client.post('/web-accounts/tasks/schedule', {
@@ -960,7 +962,7 @@ async function toggleSchedule(v: boolean) {
     sched.value = data
     message.success(v ? `已开启，间隔 ${data.minutes} 分钟` : '已关闭')
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '设置失败')
+    message.error(errText(e, '设置失败'))
   } finally {
     schedSaving.value = false
   }
@@ -978,6 +980,7 @@ function notAutoReason(t: any) {
 // 只重新拉取任务状态，不执行任何动作。
 // 与「跑任务」区分开：想看最新状态时不该被迫触发一次任务执行。
 async function refreshTasks() {
+  if (loadingTasks.value) return
   loadingTasks.value = true
   try {
     await loadTasks()
@@ -989,6 +992,7 @@ async function refreshTasks() {
 }
 
 async function runTasks() {
+  if (runningTasks.value) return
   runningTasks.value = true
   lastRun.value = ''
   try {
@@ -1025,13 +1029,14 @@ async function runTasks() {
     // 用户切过去时会重新拉取，不必在本页维护第二份。
     await loadTasks()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '跑任务失败')
+    message.error(errText(e, '跑任务失败'))
   } finally {
     runningTasks.value = false
   }
 }
 
 async function drawAll() {
+  if (drawing.value) return
   drawing.value = true
   lastRun.value = ''
   try {
@@ -1050,7 +1055,7 @@ async function drawAll() {
     }
     await loadTasks()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '抽奖失败')
+    message.error(errText(e, '抽奖失败'))
   } finally {
     drawing.value = false
   }
@@ -1071,20 +1076,21 @@ async function checkRateLimit(a: PoolAccount) {
       message.success(`「${a.name ?? a.id}」上游未报告模型降级；本仓池${data.cooling ? '软冷却中' : '正常'}`)
     }
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '限流诊断失败')
+    message.error(errText(e, '限流诊断失败'))
   } finally {
     rateChecking[a.id] = false
   }
 }
 
 async function probeModel(a: PoolAccount) {
+  if (probing[a.id]) return
   probing[a.id] = true
   try {
     const { data } = await client.post(`/web-accounts/${a.id}/probe-model`)
     if (data.ok) message.success(`${a.name} 可以跑模型（${data.model}）`)
     else message.error(`${a.name} 调用失败：${data.error}`)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '探测失败')
+    message.error(errText(e, '探测失败'))
   } finally {
     probing[a.id] = false
   }
@@ -1107,7 +1113,7 @@ async function loadLoginInfo() {
     addMode.value = 'manual'
     loginUrl.value = ''
     loginSteps.value = []
-    loginInfoErr.value = e?.response?.data?.error || e?.message || '浏览器登录器状态读取失败'
+    loginInfoErr.value = errText(e, '浏览器登录器状态读取失败')
   }
 }
 
@@ -1143,6 +1149,7 @@ function onAddClose() {
 }
 
 async function startBrowserLogin() {
+  if (loginSession.value?.status === 'waiting') return
   try {
     const { data } = await client.post('/web-accounts/login/start', { name: form.name })
     loginSession.value = data
@@ -1152,7 +1159,7 @@ async function startBrowserLogin() {
     stopPoll()
     pollTimer = setInterval(pollLogin, 1500)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '无法打开登录窗口')
+    message.error(errText(e, '无法打开登录窗口'))
   }
 }
 
@@ -1195,7 +1202,7 @@ async function pollLogin() {
       // 复位状态：loginSession 还停在 waiting 会让主按钮保持 disabled、文案仍是
       // 「等待登录中…」，与 toast 里「可重新点登录」矛盾——用户点不了。
       loginSession.value = { status: 'timed_out', message: '轮询登录状态失败，请重新发起登录' }
-      message.error(e?.response?.data?.error || '轮询登录状态失败，已停止（可重新点「浏览器登录」）')
+      message.error(errText(e, '轮询登录状态失败，已停止（可重新点「浏览器登录」）'))
     }
   }
 }
@@ -1211,7 +1218,7 @@ async function cancelBrowserLogin() {
   } catch (e: any) {
     // 取消失败时把轮询接回来并保留会话：否则弹窗卡在「等待登录中」，
     // 唯一出路是关掉重开
-    message.error(e?.response?.data?.error || e?.message || '取消失败')
+    message.error(errText(e, '取消失败'))
     if (loginSession.value?.status === 'waiting') {
       stopPoll()
       pollTimer = setInterval(pollLogin, 1500)
@@ -1222,6 +1229,7 @@ async function cancelBrowserLogin() {
 }
 
 async function saveManual() {
+  if (saving.value) return
   if (!form.cookie.trim()) {
     message.error('请粘贴 Cookie')
     return
@@ -1265,6 +1273,7 @@ function openProxy(a: WebAccount) {
 }
 
 async function saveProxy() {
+  if (proxySaving.value) return
   if (!proxyTarget.value) return
   proxySaving.value = true
   try {
@@ -1275,7 +1284,7 @@ async function saveProxy() {
     proxyOpen.value = false
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(errText(e, '保存失败'))
   } finally {
     proxySaving.value = false
   }
@@ -1288,6 +1297,7 @@ const desktopImportAll = ref(false)
 const desktopImportResult = ref<{ ok: boolean; text: string } | null>(null)
 
 async function importDesktop() {
+  if (desktopImporting.value) return
   desktopImporting.value = true
   desktopImportResult.value = null
   try {
@@ -1314,7 +1324,7 @@ async function importDesktop() {
     }
     await load()
   } catch (e: any) {
-    const msg = e?.response?.data?.error || e?.message || '导入失败'
+    const msg = errText(e, '导入失败')
     desktopImportResult.value = { ok: false, text: msg }
     message.error(msg)
   } finally {
@@ -1332,7 +1342,7 @@ async function toggle(a: WebAccount, v: boolean) {
   } catch (e: any) {
     // 失败必须回滚开关：它停在用户点的位置就与服务端不一致了，
     // 而界面毫无提示会被读成「已经生效」
-    message.error(e?.response?.data?.error || e?.message || '切换失败')
+    message.error(errText(e, '切换失败'))
     await load()
   } finally {
     toggling[a.id] = false
@@ -1340,16 +1350,21 @@ async function toggle(a: WebAccount, v: boolean) {
 }
 
 async function remove(a: WebAccount) {
+  if (busy[a.id]) return
+  busy[a.id] = true
   try {
     await client.delete(`/web-accounts/${a.id}`)
     message.success('已移入回收站（30 天内可恢复）')
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '删除失败')
+    message.error(errText(e, '删除失败'))
+  } finally {
+    busy[a.id] = false
   }
 }
 
 async function checkin(a: WebAccount) {
+  if (busy[a.id]) return
   busy[a.id] = true
   try {
     const { data } = await client.post(`/web-accounts/${a.id}/checkin`)
@@ -1358,13 +1373,14 @@ async function checkin(a: WebAccount) {
     await load()
   } catch (e: any) {
     // 网络断/接口 500 也要有回执，不能只在按钮转圈结束后什么都没发生
-    message.error(`${a.name} 签到失败：${e?.response?.data?.error || e?.message || '请求失败'}`)
+    message.error(`${a.name} 签到失败：${errText(e, '请求失败')}`)
   } finally {
     busy[a.id] = false
   }
 }
 
 async function checkinAll() {
+  if (checkingAll.value) return
   checkingAll.value = true
   try {
     const { data } = await client.post('/web-accounts/checkin-all')
@@ -1385,13 +1401,14 @@ async function checkinAll() {
   } catch (e: any) {
     // 原来只有 try/finally：批量签到 500/断网时静默失败，按钮不转了、
     // 页面也没有任何反馈（axios 拦截器不会替业务错误弹 toast）
-    message.error(e?.response?.data?.error || e?.message || '批量签到失败')
+    message.error(errText(e, '批量签到失败'))
   } finally {
     checkingAll.value = false
   }
 }
 
 async function draw(a: WebAccount) {
+  if (busy[a.id]) return
   busy[a.id] = true
   try {
     const { data } = await client.post(`/web-accounts/${a.id}/draw`, { times: 1 })
@@ -1400,20 +1417,21 @@ async function draw(a: WebAccount) {
     else message.error(r?.error || '抽奖失败')
     await load()
   } catch (e: any) {
-    message.error(`抽奖失败：${e?.response?.data?.error || e?.message || '请求失败'}`)
+    message.error(`抽奖失败：${errText(e, '请求失败')}`)
   } finally {
     busy[a.id] = false
   }
 }
 
 async function refreshStatus(a: WebAccount) {
+  if (busy[a.id]) return
   busy[a.id] = true
   try {
     await client.get(`/web-accounts/${a.id}/status`)
     message.success('已刷新')
     await load()
   } catch (e: any) {
-    message.error(`刷新失败：${e?.response?.data?.error || e?.message || '请求失败'}`)
+    message.error(`刷新失败：${errText(e, '请求失败')}`)
   } finally {
     busy[a.id] = false
   }
@@ -1435,7 +1453,7 @@ async function openDetail(a: WebAccount) {
     detailError.value = ''
   } catch (e: any) {
     if (seq !== detailSeq) return
-    detailError.value = e?.response?.data?.error || e?.message || '读取详情失败'
+    detailError.value = errText(e, '读取详情失败')
   } finally {
     if (seq === detailSeq) detailLoading.value = false
   }

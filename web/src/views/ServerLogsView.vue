@@ -77,6 +77,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import LabSelect from '@/components/LabSelect.vue'
@@ -159,7 +160,7 @@ async function load() {
     rows.value = data.rows
     capacity.value = data.capacity
   } catch (e: any) {
-    if (seq === logSeq) message.error(e?.response?.data?.error || '读取日志失败')
+    if (seq === logSeq) message.error(errText(e, '读取日志失败'))
   } finally {
     // 序号守卫：旧筛选的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
     if (seq === logSeq) loading.value = false
@@ -172,21 +173,32 @@ function connect() {
   source = null
   connected.value = false
   if (!follow.value) return
+  // 判废：断流重连期间若又触发 connect()/切筛选/关跟随，旧连接的
+  // onopen/onmessage 不能再写页面状态（尤其不能把「SSE 已连接」挂到
+  // 已暂停的开关上，或把旧频道的日志补进新视图）
   try {
-    source = new EventSource(logsApi.streamUrl(level.value, keyword.value, channel.value))
-    source.onopen = () => { connected.value = true; retryDelay = 2000 }
-    source.onerror = () => {
+    const src = new EventSource(logsApi.streamUrl(level.value, keyword.value, channel.value))
+    const isCurrent = () => follow.value && source === src
+    source = src
+    src.onopen = () => {
+      if (!isCurrent()) { src.close(); return }
+      connected.value = true
+      retryDelay = 2000
+    }
+    src.onerror = () => {
+      if (!isCurrent()) return
       connected.value = false
       // 瞬断（服务重启/网络抖动）浏览器原生会自动重连，不抢它的活；
       // 只有 readyState 到 CLOSED 的致命失败（会话过期/端点变更——原生
       // 遇 4xx 停止重试）才自己退避重连，否则流会永远死在「未连接」上。
       // 重试判据读的是当前 source：期间若筛选变化已重开新连接，则不再补发。
-      if (source && source.readyState === EventSource.CLOSED) {
+      if (src.readyState === EventSource.CLOSED) {
         retryTimer = setTimeout(() => { retryTimer = null; connect() }, retryDelay)
         retryDelay = Math.min(retryDelay * 2, 15000)
       }
     }
-    source.onmessage = (ev) => {
+    src.onmessage = (ev) => {
+      if (!isCurrent()) return
       try {
         const e = JSON.parse(ev.data) as ServerLogRow
         // SSE 帧按 seq 递增到达是常态（归档回放/重连补帧才会插队）。
@@ -205,7 +217,7 @@ function connect() {
       } catch { /* 非法帧跳过 */ }
     }
   } catch (e: any) {
-    message.error(e?.message || 'SSE 连接失败')
+    message.error(errText(e, 'SSE 连接失败'))
   }
 }
 

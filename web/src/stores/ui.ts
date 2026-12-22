@@ -14,7 +14,7 @@
 //   - 同一个回调**单飞**：上一次还没回来就跳过这一轮，避免慢接口堆积成雪崩。
 //   - 回调抛错**只记不炸**：自动刷新是附加能力，一个页面的接口坏了不能让
 //     整个定时器停摆（否则「刷新按钮还在转」这种假象更难查）。
-import { onUnmounted, ref, watch } from 'vue'
+import { getCurrentInstance, onUnmounted, ref, watch } from 'vue'
 
 /** 可选间隔（毫秒）。0 = 关闭。列表做成常量，界面与存储共用一份。 */
 export const REFRESH_OPTIONS = [
@@ -54,7 +54,11 @@ watch(autoRefreshMs, (v) => { writeStr(LS_REFRESH, String(v)); restart() })
 watch(readingMode, (v) => { writeStr(LS_READING, v ? '1' : '0') })
 
 type RefreshFn = () => unknown
-const subs = new Set<RefreshFn>()
+type HostResolver = () => Element | null
+// 值是可选的宿主解析器：聚合页把多个 tab 子页同时挂载（未激活的用 display:none
+// 藏着），组件没卸载 → 订阅还在。tick 时如果宿主可见区域为 0 就跳过，
+// 否则切到「请求明细」时隐藏的「聚合统计」照样在打接口。
+const subs = new Map<RefreshFn, HostResolver | null>()
 const pending = new WeakSet<object>()
 let timer: ReturnType<typeof setInterval> | null = null
 
@@ -64,7 +68,12 @@ function stop() {
 
 function tick() {
   if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-  for (const fn of subs) {
+  for (const [fn, hostOf] of subs) {
+    if (hostOf) {
+      const host = hostOf()
+      // 宿主解析不到元素（片段根/尚未挂载）时不拦；能拿到且已离屏或不可见就跳过
+      if (host && (!host.isConnected || host.getClientRects().length === 0)) continue;
+    }
     // 单飞：同一个回调上一轮还没结束就跳过（慢接口不该堆成雪崩）
     if (pending.has(fn as unknown as object)) continue;
     pending.add(fn as unknown as object);
@@ -95,8 +104,8 @@ function restart() {
 }
 
 /** 页面注册自己的刷新函数；返回取消注册的句柄（组件卸载时调） */
-export function registerRefresh(fn: RefreshFn): () => void {
-  subs.add(fn);
+export function registerRefresh(fn: RefreshFn, hostOf: HostResolver | null = null): () => void {
+  subs.set(fn, hostOf);
   restart();          // 第一个订阅者出现时启动定时器
   return () => {
     subs.delete(fn);
@@ -116,7 +125,13 @@ export function _autoRefreshState() {
  * 定时器还在打接口**那个坑的解法，手写注册很容易忘掉注销。
  */
 export function useAutoRefresh(fn: RefreshFn): () => void {
-  const off = registerRefresh(fn);
+  const inst = getCurrentInstance();
+  // 懒取根元素：setup 期 $el 还没有，首次 tick 时组件已挂载
+  const hostOf: HostResolver | null = inst ? () => {
+    const el = inst.proxy?.$el;
+    return el instanceof Element ? el : null;
+  } : null;
+  const off = registerRefresh(fn, hostOf);
   onUnmounted(off);
   return off;
 }
