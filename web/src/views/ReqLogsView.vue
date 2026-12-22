@@ -619,7 +619,7 @@
             <template v-else-if="detail.upstream">
               <a-tag>{{ detail.upstream }}</a-tag>
             </template>
-            <span v-else class="text-slate-400">桌面后端（9080 / 9082）</span>
+            <span v-else class="text-slate-400">桌面后端（旧日志未记录链路来源）</span>
           </div>
 
           <div class="detail-label">流式</div>
