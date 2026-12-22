@@ -1258,8 +1258,9 @@ async function saveManual() {
     await load()
   } catch (e: any) {
     const err = e?.response?.data
-    verifyResult.value = { ok: false, error: err?.error || e.message }
-    message.error(err?.error || '添加失败')
+    const msg = err?.error || errText(e, '添加失败')
+    verifyResult.value = { ok: false, error: msg }
+    message.error(msg)
   } finally {
     saving.value = false
   }
