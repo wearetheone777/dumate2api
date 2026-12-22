@@ -357,6 +357,7 @@ async function evaluate(withNotify: boolean) {
 }
 
 async function peekMetrics() {
+  if (metricsLoading.value) return
   metricsLoading.value = true
   try {
     // 走管理端路径（有会话），根路径在配了 token 时会 401

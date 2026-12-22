@@ -384,7 +384,42 @@ const trashChannelRoutes: MockRoute[] = (Object.keys(CH_TRASH) as Array<keyof ty
   },
 ])
 
+// 运行日志（进程 console 缓冲 + SSE）：与真实 /api/admin/logs 同形状，
+// 让 dev:mock 下 /ops?tab=logs 也能看到三频道、级别/关键字筛选与跟随切换
+const LOG_TEMPLATES: Array<{ ch: 'chat' | 'task' | 'sys'; level: 'log' | 'warn' | 'error'; text: string }> = [
+  { ch: 'chat', level: 'log', text: 'POST /v1/chat/completions 200 1843ms model=model-text in=8123 out=1902' },
+  { ch: 'chat', level: 'warn', text: '上游 429：请求过于频繁，已切到备用账号 搭子-小号②（3/5）' },
+  { ch: 'chat', level: 'error', text: '上游 502 Bad Gateway：dumate 网关在 30.0s 内没有返回首帧，已 failover' },
+  { ch: 'task', level: 'log', text: '自动签到：账号「这是一个特别特别长的昵称用来测试日志换行与省略号是否正常工作的小号」签到成功，积分 +50，当前余额 12,345' },
+  { ch: 'task', level: 'warn', text: '余额刷新跳过：账号 搭子-测试⑨ 处于冷却期（剩余 4 分 12 秒），下一次自动重试在 03:15:00 🕒' },
+  { ch: 'sys', level: 'log', text: '服务器已启动：网关 9080，管理端 9081，通道 dumate（国内版）' },
+  { ch: 'sys', level: 'warn', text: '检测到 livecfg.json 在运行期被外部修改，已热加载 3 个字段（throttle.qoder.maxConcurrency 等）' },
+]
+const LOG_ROWS = LOG_TEMPLATES.map((t, i) => ({
+  seq: 1000 + i,
+  ts: NOW - (LOG_TEMPLATES.length - i) * 60_000,
+  level: t.level,
+  ch: t.ch,
+  text: `[${new Date(NOW - (LOG_TEMPLATES.length - i) * 60_000).toISOString()}] ${t.text}`,
+}))
+
+function filterLogs(req: MockRequest) {
+  const level = String(req.query.get('level') || '')
+  const ch = String(req.query.get('channel') || '')
+  const kw = String(req.query.get('keyword') || '').toLowerCase()
+  return LOG_ROWS.filter((r) =>
+    (!level || r.level === level) &&
+    (!ch || r.ch === ch) &&
+    (!kw || r.text.toLowerCase().includes(kw)))
+}
+
 export default [
+  { method: 'GET', path: '/logs', handler: (req: MockRequest) => ({
+      rows: filterLogs(req),
+      total: LOG_ROWS.length,
+      byChannel: { chat: LOG_ROWS.filter((r) => r.ch === 'chat').length, task: LOG_ROWS.filter((r) => r.ch === 'task').length, sys: LOG_ROWS.filter((r) => r.ch === 'sys').length },
+      capacity: 500,
+    }) },
   // ================= 系统热配置 / 风控 / 运维动作 =================
   {
     method: 'GET',
