@@ -109,13 +109,9 @@
             <ErrorBanner v-if="a.lastError" :type="errType(a)"
               :message="errMessage(a)" cls="mt-2" alert-style="padding: 4px 8px" />
 
-            <!-- 三个积分池。千问按「每日免费 / 月度 / 长期」分开计量，
-                 与 TRAE 的单一 credits 不同，不要合并显示。 -->
-            <div v-if="a.wallets" class="mt-3 grid grid-cols-2 sm:grid-cols-3 gap-2">
-              <div class="qw-pool">
-                <div class="qw-pool-label">每日免费</div>
-                <div class="qw-pool-value num text-cyan-700">{{ fmt(a.wallets.daily) }}</div>
-              </div>
+            <!-- 两个积分池：月度（订阅/刷新）/ 长期（充值赠送）。上游 2026-11-01 起
+                 停止发放每日免费额度，daily 池已整体移除（留一张恒 0 的卡会被读成用光了）。 -->
+            <div v-if="a.wallets" class="mt-3 grid grid-cols-2 gap-2">
               <div class="qw-pool">
                 <div class="qw-pool-label">月度积分</div>
                 <div class="qw-pool-value num">{{ fmt(a.wallets.monthly) }}</div>

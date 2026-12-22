@@ -175,6 +175,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
+import LabSelect from '@/components/LabSelect.vue'
 import { mediaApi } from '@/api/media'
 import type { MediaMeta, MediaSearchItem, MediaImageSearchItem } from '@/api/media'
 import { fmtMs } from '@/utils/format'

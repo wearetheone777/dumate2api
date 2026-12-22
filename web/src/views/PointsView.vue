@@ -287,7 +287,7 @@
               —— 只统计经过本网关转发的请求，按 req_id 逐条实测（前后余额差值）。
             </div>
             <div class="text-slate-400">
-              在千问客户端 / 网页里直接对话的消耗**不经过本网关**，这里看不到。
+              在千问客户端 / 网页里直接对话的消耗<b>不经过本网关</b>，这里看不到。
               上游已停止发放每日免费额度（2026-11-01 起 daily 池恒 0），
               因此也无法再用「上限 − 余额」推算全天消耗。
             </div>
@@ -433,7 +433,7 @@
               （计费 {{ qdPeriod.billedRequests }} 次<template v-if="qdPeriod.avgPerBilledRequest != null">，
               均价 {{ fmtQw(qdPeriod.avgPerBilledRequest) }}/次</template>）
               <template v-if="qdPeriod.bounded === false">
-                <span class="text-slate-500">· 部分账号未观察到周期边界，此为**全量累计**口径</span>
+                <span class="text-slate-500">· 部分账号未观察到周期边界，此为<b>全量累计</b>口径</span>
               </template>
             </div>
           </template>
@@ -835,6 +835,9 @@
           </span>
         </template>
         <div v-if="!wbWindows" class="text-xs text-slate-400">尚未读取</div>
+        <a-alert v-else-if="wbWindows.error" type="error" show-icon
+          :message="`窗口表读取失败：${wbWindows.error}`"
+          description="窗口表是本地 JSON 读数，读取失败不代表没有窗口；可点「刷新」重试。" />
         <div v-else-if="!wbWindows.windows.length" class="text-xs text-slate-400">
           没有已登记的窗口——只有撞过 6004 model_cap 的 账号+模型 组合才会登记，空表是正常态不是故障
         </div>
@@ -1255,7 +1258,7 @@
       <template v-else>还没有添加网页账号。到「账号管理」里添加后，可与本地后端账号一起切换查看。</template>
     </div>
 
-    <ErrorBanner type="warning" :message="`积分获取失败：${currentError}`" />
+    <ErrorBanner v-if="currentError" type="warning" :message="`积分获取失败：${currentError}`" />
 
     <!-- 明细区按账号 key 化：切换时整块重新挂载并淡入，视觉上能确认「换了一份数据」 -->
     <div :key="selectedId" class="detail-block">
@@ -1560,6 +1563,7 @@ import { throttle } from '@/utils/debounce'
 import { remainText } from '@/utils/remain'
 import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
+import LabSelect from '@/components/LabSelect.vue'
 import { exportRowsCsv } from '@/utils/exportCsv'
 import { withActionHint } from '@/utils/errText'
 
@@ -2024,7 +2028,7 @@ const wbProbeNote = ref('')
 // 窗口探针逐条结果：sent 计数把限流/失败也算进去，必须逐条展示
 const wbProbeResults = ref<Array<{ label: string; detail: string; ok: boolean }>>([])
 const wbWindowColumns = [
-  { title: '账号', key: 'accountId', width: 70 },
+  { title: '账号', dataIndex: 'accountId', key: 'accountId', width: 70 },
   { title: '区域', dataIndex: 'region', width: 70 },
   { title: '模型', dataIndex: 'model' },
   { title: '尝试次数', dataIndex: 'attempts', width: 90 },
@@ -2119,7 +2123,12 @@ async function loadWbWindows() {
   try {
     const { data } = await workbuddyApi.windows()
     if (seq !== subCardSeq.WbWindows) return
-    wbWindows.value = data
+    // 行键：后端窗口记录没有 rowKey 字段，表格原来 row-key="rowKey" 全为 undefined；
+    // 用 (账号, 模型, 区域, 序号) 稳定拼一个，避免表格复用错行。
+    wbWindows.value = {
+      ...data,
+      windows: (data.windows || []).map((w, i) => ({ ...w, rowKey: `${w.accountId}-${w.model}-${w.region}-${i}` })),
+    }
   } catch (e: any) {
     if (seq !== subCardSeq.WbWindows) return
     wbWindows.value = {
@@ -2476,11 +2485,13 @@ const dateTimeText = (ts: number | null) => fmtTime(ts)
 // 每日发放与消耗。两个序列同量纲（积分），共用一个 Y 轴与图例。
 function renderGrantChart() {
   if (!grantChartEl.value) return
+  const rows = recentDaily.value
+  // 先判数据与尺寸再 init：容器在 v-else 里，空数据/隐藏时宽高为 0，
+  // 先 ensureChart 会触发 ECharts 零宽告警并留下无效实例
+  if (!rows.length || !grantChartEl.value.clientWidth || !grantChartEl.value.clientHeight) return
   // 局部变量接住实例：模块级 let 被卸载回调赋值过，TS 不在此窄化
   const chart = ensureChart(grantChart, grantChartEl.value!)
   grantChart = chart
-  const rows = recentDaily.value
-  if (!rows.length) return
 
   chart.setOption({
     grid: { left: 60, right: 12, top: 34, bottom: 26 },

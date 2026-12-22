@@ -83,7 +83,7 @@
       <a-alert type="info" show-icon class="mb-3">
         <template #message>显示全部 Key（跨通道）</template>
         <template #description>
-          网关按**模型名前缀**分流（<code>qwen/</code> → 千问办公、
+          网关按<b>模型名前缀</b>分流（<code>qwen/</code> → 千问办公、
           <code>traework/</code> → TRAE Work，无前缀 → 搭子），而不是按 key 分流。
           所以这里的 key 只要能调对应前缀的模型就可用。
           若把 key 的「通道绑定」设为「仅{{ channelLabel(channelStore.current) }}」，
@@ -229,7 +229,7 @@
             placeholder="每行一条，如 127.0.0.1 或 10.0.0.0/8；留空表示不限制"
           />
           <div class="text-xs text-slate-500 mt-1">
-            写错一条会让这把 key 拒绝**所有**来源（匹配不上任何 IP），保存前会校验
+            写错一条会让这把 key 拒绝<b>所有</b>来源（匹配不上任何 IP），保存前会校验
           </div>
           <a-alert v-if="ipError" type="error" :message="ipError" show-icon class="mt-2" />
         </a-form-item>

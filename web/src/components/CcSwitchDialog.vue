@@ -272,7 +272,7 @@ defineExpose({ openDialog })
         </div>
         <div class="cc-field">
           <span class="cc-field-label">API Key</span>
-          <a-input v-model:value="token" size="small" aria-label="API Key" placeholder="网关未开鉴权可留空" style="width: 220px" @blur="load" />
+          <a-input v-model:value="token" size="small" aria-label="API Key" placeholder="网关已强制鉴权，留空会写入 nokey（401）" style="width: 220px" @blur="load" />
         </div>
       </a-space>
     </div>

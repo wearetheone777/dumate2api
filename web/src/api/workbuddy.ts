@@ -126,6 +126,8 @@ export interface WorkBuddyWindow {
   due: boolean
   /** 距到点毫秒数（>=0） */
   in_ms: number
+  /** 前端拼的稳定行键（后端窗口记录本身没有这个字段） */
+  rowKey?: string
 }
 
 export interface WorkBuddyBusy {

@@ -12,12 +12,12 @@
       <template #message>导出默认脱敏 · 预览零写盘 · 导入按策略合并</template>
       <template #description>
         <div>
-          账号分区的 token/cookie 默认**剥掉**（分区标 redacted）；API Key、管理账户这类
+          账号分区的 token/cookie 默认<b>剥掉</b>（分区标 redacted）；API Key、管理账户这类
           <b>敏感分区</b>不勾「含凭据」直接拒绝导出，勾了还要过一次确认框——明文出网是显式动作。
         </div>
         <div class="mt-1">
           导入先「预览合并」（纯内存、不碰盘），看清 added / overwritten / skipped 再执行；
-          策略：保留本地（默认）/ 覆盖本地 / 保留两者。脱敏备份**覆盖**本地账号时会保留本地凭据字段——
+          策略：保留本地（默认）/ 覆盖本地 / 保留两者。脱敏备份<b>覆盖</b>本地账号时会保留本地凭据字段——
           「备份没带凭据」不等于「账号没有凭据」。
         </div>
       </template>

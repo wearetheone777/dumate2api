@@ -588,7 +588,7 @@
         </template>
         <template #description>
           <span class="text-xs">
-            「۞ 不受 max_tokens」不是「上限很大」，是**上游压根不看这个字段**（真机实测：传 4096 回来 24706，其中 reasoning 23513）。
+            「۞ 不受 max_tokens」不是「上限很大」，是<b>上游压根不看这个字段</b>（真机实测：传 4096 回来 24706，其中 reasoning 23513）。
             所以别再指望靠 max_tokens 钳制 Qoder 的输出量——要控长度只能用提示词。
           </span>
         </template>
@@ -676,6 +676,9 @@
         </span>
       </template>
       <template #extra>
+        <a-button v-if="!readonly" size="small" class="ghost-btn mr-2" :loading="wbBillingChecking" @click="runWbBillingCheck">
+          计费自检
+        </a-button>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="loadWb(true)">刷新</a-button>
       </template>
 
@@ -697,6 +700,32 @@
       </div>
 
       <a-alert v-if="wbError" type="warning" show-icon class="mt-3" :message="withActionHint(wbError)" />
+
+      <!-- 计费自检结果：口径同 TRAE（套餐剩余额前后差值），国际版无 credits 接口时如实报 unsupported -->
+      <a-alert
+        v-if="wbBillingResult"
+        :type="wbBillingResult.ok
+          ? (wbBillingResult.billed == null || wbBillingResult.ratio == null
+            ? 'warning'
+            : (Math.abs(wbBillingResult.ratio - 1) > 0.05 ? 'warning' : 'success'))
+          : (wbBillingResult.unsupported ? 'info' : 'error')"
+        show-icon class="mt-3"
+      >
+        <template #message>
+          <template v-if="wbBillingResult.ok">
+            计费自检 · {{ wbBillingResult.model }}：标称 {{ wbBillingResult.expected ?? '—' }}，
+            实测 {{ wbBillingResult.billed ?? '—' }}，
+            比值 {{ wbBillingResult.ratio ?? '—' }}
+            <span class="text-slate-500">
+              （{{ wbBillingResult.account || '账号未知' }}，Δ {{ wbBillingResult.delta ?? '—' }}，tokens {{ wbBillingResult.tokens?.total ?? '—' }}，{{ wbBillingResult.elapsedMs }}ms）
+            </span>
+          </template>
+          <template v-else>计费自检未完成：{{ withActionHint(wbBillingResult.error) }}</template>
+        </template>
+        <template #description>
+          <span class="text-xs">{{ wbBillingResult.warning || wbBillingResult.note || '' }}</span>
+        </template>
+      </a-alert>
 
       <a-spin v-if="loading && !wbModels.length" size="small" />
       <a-empty v-else-if="!wbModels.length" :description="withActionHint(wbError) || '未取到模型列表——先确认「账号管理」里有该区域的 WorkBuddy 账号'" />
@@ -742,7 +771,7 @@
       </a-table>
       <div class="text-xs text-slate-500 mt-3">
         调用时用前缀名（如 <span class="font-mono">workbuddy/glm-5.3</span>）；不带前缀的名字一律走搭子。
-        credits 倍率是上游标注（x0.00 = 免费）；上下文给的是**上限档**（maxInputTokens），
+        credits 倍率是上游标注（x0.00 = 免费）；上下文给的是<b>上限档</b>（maxInputTokens），
         括号里是上游默认档——两档别混。
       </div>
     </a-card>
@@ -1308,6 +1337,42 @@ const wbColumns = [
   { title: '思考档位', key: 'reasoning', width: '10%' },
   { title: '多模态', key: 'multimodal', width: '8%' },
 ]
+
+// WorkBuddy 计费自检：挑倍率最低的付费对话模型（免费档 billed 恒 0，ratio 恒 null）
+const wbBillingChecking = ref(false)
+const wbBillingResult = ref<Awaited<ReturnType<typeof workbuddyApi.billingCheck>>['data'] | null>(null)
+async function runWbBillingCheck() {
+  const ranked = [...wbModels.value]
+    .filter((m) => m.id)
+    .sort((a, b) => {
+      const ra = a.rate != null && a.rate > 0 ? a.rate : (a.free ? 0 : 99)
+      const rb = b.rate != null && b.rate > 0 ? b.rate : (b.free ? 0 : 99)
+      return ra - rb
+    })
+  const paid = ranked.filter((m) => !m.free && m.rate != null && m.rate > 0)
+  const target = (paid[0] || ranked[0])?.id
+  if (!target) {
+    wbBillingResult.value = {
+      ok: false, model: '', account: null, accountId: null, expected: null,
+      billed: null, ratio: null, delta: null, tokens: null, charged: [],
+      singleAccount: false, elapsedMs: 0, error: '模型表未加载，先刷新',
+    }
+    return
+  }
+  wbBillingChecking.value = true
+  try {
+    const r = await workbuddyApi.billingCheck(target, regionStore.current)
+    wbBillingResult.value = r.data
+  } catch (e: any) {
+    wbBillingResult.value = {
+      ok: false, model: target, account: null, accountId: null, expected: null,
+      billed: null, ratio: null, delta: null, tokens: null, charged: [],
+      singleAccount: false, elapsedMs: 0, error: e?.response?.data?.error || e?.message || '请求失败',
+    }
+  } finally {
+    wbBillingChecking.value = false
+  }
+}
 
 let modelsSeq = 0
 async function loadWb(force = false) {
@@ -2305,6 +2370,7 @@ watch(() => regionStore.current, async () => {
     wbCredits.value = []
     wbCreditsLoaded.value = false
     wbStatus.value = null
+    wbBillingResult.value = null
     await loadWb(false)
   }
 })

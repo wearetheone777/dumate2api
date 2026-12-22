@@ -187,8 +187,7 @@ import {
   type CleanupItem,
   type CleanupRefused,
 } from '@/api/storage'
-import { fmtTime } from '@/utils/format'
-import { fmtBytes } from '@/utils/format'
+import { fmtTime, fmtBytes } from '@/utils/format'
 import { errText } from '@/utils/errText'
 
 const { message } = App.useApp()

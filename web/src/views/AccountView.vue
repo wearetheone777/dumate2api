@@ -345,6 +345,7 @@
           :data-source="data?.install.checks ?? []"
           :columns="checkColumns"
           row-key="key"
+          :locale="{ emptyText: data?.install.platform_note || '当前平台不适用（桌面客户端仅支持 Windows）' }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'exists'">

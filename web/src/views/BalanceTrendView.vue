@@ -477,6 +477,11 @@ let chartInst: ECharts | null = null
 
 function renderChart() {
   if (!chartEl.value) return
+  // 先判有无数据再 init：容器在 v-show="hasData" 里，无数据时 display:none
+  // 宽度为 0，先 ensureChart 会触发 ECharts「Can't get DOM width or height」
+  // 告警并留下一个尺寸为 0 的实例。
+  if (!hasData.value) { chartInst?.clear(); return }
+  if (!chartEl.value.clientWidth || !chartEl.value.clientHeight) return
   // 统一走 ensureChart：将来容器一旦改成 v-if 重建，裸 init 的实例会指向已销毁
   // 的 DOM（切通道后 canvas 永久空白），判据是 inst.getDom() !== el。
   const fresh = !chartInst || chartInst.getDom() !== chartEl.value
@@ -484,7 +489,6 @@ function renderChart() {
   // 容器尺寸对不上就先 resize：首次渲染可能在 v-show 翻转前后发生，
   // init 拿到的尺寸/DPR 与当前不一致时会整幅画不出来（实测踩中）
   if (!fresh && chartInst.getWidth() !== chartEl.value.clientWidth) chartInst.resize()
-  if (!hasData.value) { chartInst.clear(); return }
 
   const now = Date.now()
   const from = now - windowHours.value * 3600000

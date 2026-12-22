@@ -252,7 +252,6 @@ export interface QwAccount {
   /** refresh token 尾 6 位，供人工核对是哪个账号。全量不外传 */
   refreshTail: string
   wallets: {
-    daily: number | null
     monthly: number | null
     longterm: number | null
     total: number | null
