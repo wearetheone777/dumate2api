@@ -330,6 +330,7 @@ function openCreate() {
 }
 
 async function submitCreate() {
+  if (!isAdmin.value) return
   // 前端先校验：空用户名/短密码不该先发请求再回一句后端错误
   try {
     await createFormRef.value?.validate()
@@ -357,6 +358,7 @@ function openPassword(u: AdminUser) {
 }
 
 async function submitPassword() {
+  if (!isAdmin.value) return
   if (!pwdTarget.value) return
   try {
     await pwdFormRef.value?.validate()
@@ -378,6 +380,7 @@ async function submitPassword() {
 }
 
 async function setRole(u: AdminUser, role: 'admin' | 'viewer') {
+  if (!isAdmin.value) return
   const key = `${u.username}:role`
   if (opBusy.value) return
   opBusy.value = key
@@ -393,6 +396,7 @@ async function setRole(u: AdminUser, role: 'admin' | 'viewer') {
 }
 
 async function removeUser(u: AdminUser) {
+  if (!isAdmin.value) return
   const key = `${u.username}:del`
   if (opBusy.value) return
   opBusy.value = key
@@ -503,6 +507,7 @@ async function loadLive() {
 }
 
 async function saveLive() {
+  if (!isAdmin.value) return
   if (liveSaving.value) return
   liveSaving.value = true
   try {
@@ -541,6 +546,7 @@ async function loadVersion() {
 }
 
 async function reviveAll() {
+  if (!isAdmin.value) return
   if (opsBusy.revive) return
   opsBusy.revive = true
   try {
@@ -552,6 +558,7 @@ async function reviveAll() {
 }
 
 async function relaunchUpstream() {
+  if (!isAdmin.value) return
   if (opsBusy.relaunch) return
   opsBusy.relaunch = true
   try {

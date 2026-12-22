@@ -600,6 +600,7 @@ function openEdit(k: ApiKey) {
 }
 
 async function save() {
+  if (!isAdmin.value) return
   if (saving.value) return
   // saving 必须在 validate 之前置位：validate 是异步往返，期间确定按钮
   // 仍可点、save 可重入——新建路径会发出两次 POST /keys，签发两把 key。
@@ -675,6 +676,7 @@ async function toggle(k: ApiKey, v: boolean) {
 }
 
 async function remove(k: ApiKey) {
+  if (!isAdmin.value) return
   if (keyBusy.value[k.id]) return
   keyBusy.value[k.id] = true
   try {
