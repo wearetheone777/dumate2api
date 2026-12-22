@@ -55,7 +55,8 @@
           <template v-else-if="column.key === 'label'">
             <span>{{ record.label }}</span>
             <a-tag v-if="record.sensitive" color="red" style="margin-left: 6px">敏感</a-tag>
-            <a-tag v-else-if="record.kind === 'accounts'" style="margin-left: 6px">账号</a-tag>
+            <!-- 标签只为区分账号/对象分区；label 已以「账号」结尾时不再叠一个（否则「WorkBuddy 账号账号」） -->
+            <a-tag v-else-if="record.kind === 'accounts' && !String(record.label || '').includes('账号')" style="margin-left: 6px">账号</a-tag>
           </template>
           <template v-else-if="column.key === 'count'">
             <template v-if="record.exists">
