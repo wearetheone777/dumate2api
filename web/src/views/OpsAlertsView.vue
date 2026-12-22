@@ -333,6 +333,7 @@ async function save() {
 }
 
 async function evaluate(withNotify: boolean) {
+  if (!isAdmin.value) return
   if (evaluating.value) return
   evaluating.value = true
   try {

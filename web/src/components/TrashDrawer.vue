@@ -163,6 +163,7 @@ function close() {
 }
 
 async function doRestore(record: TrashEntry) {
+  if (!isAdmin.value) return
   if (acting.value) return
   acting.value = true
   try {
@@ -182,6 +183,7 @@ async function doRestore(record: TrashEntry) {
 }
 
 function confirmPurge(record: TrashEntry) {
+  if (!isAdmin.value) return
   modal.confirm({
     title: '永久删除？',
     content: `「${record.name}」及其全部凭据将从回收站立即销毁，此操作不可恢复。`,
@@ -189,6 +191,7 @@ function confirmPurge(record: TrashEntry) {
     okType: 'danger',
     cancelText: '取消',
     onOk: async () => {
+      if (!isAdmin.value) return
       if (acting.value) return
       acting.value = true
       try {
@@ -209,6 +212,7 @@ function confirmPurge(record: TrashEntry) {
 }
 
 async function doClear() {
+  if (!isAdmin.value) return
   if (acting.value) return
   acting.value = true
   try {

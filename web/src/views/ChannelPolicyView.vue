@@ -427,6 +427,7 @@ async function save() {
 }
 
 async function revive(channel: string) {
+  if (!isAdmin.value) return
   if (reviving.value) return
   reviving.value = channel
   try {

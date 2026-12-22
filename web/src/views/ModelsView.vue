@@ -386,6 +386,7 @@
                 <span>上下文</span>
                 <a-select
                   size="small"
+                  :aria-label="`${o.key} 上下文上限`"
                   :value="String(o.effectiveContext ?? '')"
                   :options="[
                     { label: '跟随目录', value: '' },
