@@ -1382,8 +1382,11 @@ function quotaNote(quota) {
 //   - 不裁字段。`realOf`/`dumate`/`metaSource` 这些是本仓给 cc-switch 加的
 //     扩展字段，Google 侧用不到但不冲突，统一在出口映射时丢掉。
 //
-// @param {{apiKeyChannel?:string, dropIds?:Set<string>}} [opts]
-//   `apiKeyChannel` = key 绑定的通道（与对话侧 channel_not_allowed 同口径）
+// @param {{apiKey?:object, apiKeyChannel?:string, dropIds?:Set<string>}} [opts]
+//   `apiKey` = 当前请求的 key（P4 批 B 项）：按它的通道绑定 / model_allowlist /
+//     region 过滤，与 keys.validate 同一判据——受限 key 不该在清单里看到选了必 403
+//     的模型；单模型检索同口径（被过滤的名字取不到，回 404）。
+//   `apiKeyChannel` = 兼容旧调用形态（只传通道）；`apiKey` 里的 channel 优先语义相同
 //   `dropIds` = 显式不列的调用名（用于「本协议入口接不住」的伪模型）
 async function buildModelRows(opts = {}) {
   // 条目来自 modelmap（可经管理端编辑），不再硬编码：
@@ -1673,11 +1676,29 @@ async function buildModelRows(opts = {}) {
   // 列表里选了别的通道的模型，请求时才撞 403，体验割裂。未绑定/未开鉴权
   // 时维持全量（现状）。qianfan/ 的通道归属是 dumate（同一份凭证），所以
   // dumate key 的列表里带 qianfan-raw 分组。
-  const bound = opts.apiKeyChannel || '';
-  if (bound) {
+  const key = opts.apiKey || null;
+  const bound = opts.apiKeyChannel || (key && key.channel) || '';
+  const allowlist = key && Array.isArray(key.model_allowlist)
+    ? key.model_allowlist.map((s) => String(s).trim()).filter(Boolean) : [];
+  const keyRegion = key && (key.region === 'intl' || key.region === 'cn') ? key.region : '';
+  if (bound || allowlist.length || keyRegion) {
+    const channels = require('./channels');
     data = data.filter((m) => {
-      try { return (require('./upstream-router').resolve(m.id).channel || '') === bound; }
-      catch (e) { return false; }
+      let ch = null;
+      try { ch = require('./upstream-router').resolve(m.id).channel || ''; }
+      catch (e) { ch = null; }
+      if (bound && ch !== bound) return false;
+      // 模型白名单：复用 keys.modelMatches（* / ? 通配、大小写不敏感），
+      // 与 validate 同一判据，不在这里再写一份 glob
+      if (allowlist.length && !keysvc.modelMatches(allowlist, m.id)) return false;
+      // 区域绑定：空 regions = 纯国内产品（intl key 用不了），与 validate 的
+      // CN_ONLY_CHANNELS 同源；通道判不出时不按区域误杀（validate 同样跳过）
+      if (keyRegion && ch) {
+        const regs = channels.regionsOf(ch);
+        if (keyRegion === 'intl' && !regs.includes('intl')) return false;
+        if (keyRegion === 'cn' && regs.length && !regs.includes('cn')) return false;
+      }
+      return true;
     });
   }
   // 显式剔除：某些调用名在本协议入口没有对应处理器（见 buildModelRows 调用方）
@@ -1759,7 +1780,7 @@ function sliceAnthropicModels(req, rows) {
 
 async function handleOpenAIModels(req, res) {
   const data = await buildModelRows({
-    apiKeyChannel: (req._apiKey && req._apiKey.channel) || '',
+    apiKey: req._apiKey || null,
   });
   if (!isAnthropicModelsRequest(req)) {
     return sendJSON(res, 200, { object: 'list', data });
@@ -1783,7 +1804,7 @@ async function handleOpenAIRetrieveModel(req, res, rawId) {
     });
   }
   const rows = await buildModelRows({
-    apiKeyChannel: (req._apiKey && req._apiKey.channel) || '',
+    apiKey: req._apiKey || null,
   });
   const hit = rows.find((m) => String(m.id) === id);
   if (!hit) {
@@ -2688,7 +2709,7 @@ async function handleGoogleModels(req, res) {
   // generateContent 接不住，等于给客户端埋一个「选了必失败」的名字——
   // 与「只列调得通的」这条既有纪律（TRAE 宝只列两个实测可通模型）同一个标准。
   const rows = await buildModelRows({
-    apiKeyChannel: (req._apiKey && req._apiKey.channel) || '',
+    apiKey: req._apiKey || null,
     dropIds: new Set([dumatePoints.NAME]),
   });
   const models = rows.map(toGoogleModel);
@@ -2704,7 +2725,7 @@ async function handleGoogleRetrieveModel(req, res, rawName) {
   const id = decodeGoogleModelPath(rawName);
   if (id == null) return sendGoogleInvalidModel(res);
   const rows = await buildModelRows({
-    apiKeyChannel: (req._apiKey && req._apiKey.channel) || '',
+    apiKey: req._apiKey || null,
     dropIds: new Set([dumatePoints.NAME]),
   });
   const hit = rows.find((m) => String(m.id) === id);
