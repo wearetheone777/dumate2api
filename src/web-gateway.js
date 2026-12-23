@@ -19,6 +19,8 @@ const reqlog = require('./reqlog');
 const pointsCursor = require('./points-cursor');
 const modelmap = require('./modelmap');
 const { anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = require('./anthropic');
+// Anthropic 错误封套判据与类型映射（与 9080 同一份，P5 批 C 项）
+const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error');
 const { resolveMaxTokens } = require('./budget');
 // 入站 JSON 统一解析（P1-2）：与 9080 同一份实现（src/inbound-json.js）。
 const { parseJsonBody, invalidJsonMessage } = require('./inbound-json');
@@ -69,8 +71,43 @@ function readBody(req) {
   });
 }
 
-function sendBodyTooLarge(res) {
+function sendBodyTooLarge(res, req, url) {
+  if (req && url && wantsAnthropicErrorShape(req, url)) {
+    return sendJSON(res, 413, {
+      type: 'error',
+      error: { type: anthErrorType(413, 'Request body too large'), message: 'Request body too large' },
+    });
+  }
   return sendJSON(res, 413, { error: { message: 'Request body too large', type: 'invalid_request_error' } });
+}
+
+// 网关自身错误的协议封套（P5 批 C 项，与 9080 sendGatewayError 同判据/同形状）：
+//   - Anthropic 路径（/messages* 与带 anthropic-version 的 /v1/models*）→
+//     { type:'error', error:{ type, message, ...code/extra } }，error.type 走 anthErrorType
+//   - 其余路径 → 原 OpenAI 形状 { error:{ message, type, ...code/extra } }（逐字段不变）
+function sendProtocolError(req, res, url, status, opts = {}) {
+  const message = opts.message;
+  if (wantsAnthropicErrorShape(req, url)) {
+    return sendJSON(res, status, {
+      type: 'error',
+      error: {
+        type: anthErrorType(status, message),
+        message,
+        ...(opts.code ? { code: opts.code } : {}),
+        ...(opts.extra || {}),
+      },
+    });
+  }
+  const oaiType = opts.oaiType
+    || (status === 429 ? 'rate_limit_error' : (status === 401 || status === 403 ? 'authentication_error' : 'api_error'));
+  return sendJSON(res, status, {
+    error: {
+      message,
+      type: oaiType,
+      ...(opts.code ? { code: opts.code } : {}),
+      ...(opts.extra || {}),
+    },
+  });
 }
 
 function logRequest(req, res, startedAt, info, status, usage, extra) {
@@ -220,7 +257,7 @@ function streamOpenAI(r, req, res, startedAt, info) {
 async function handleAnthropicMessages(req, res) {
   const startedAt = Date.now();
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req, '/v1/messages');
   let anthropicReq;
   const pan = parseJsonBody(bodyStr);
   if (pan.err) {
@@ -248,9 +285,11 @@ async function handleAnthropicMessages(req, res) {
 
   if (!r.ok) {
     logRequest(req, res, startedAt, info, r.status, null, { error: r.error });
+    // 上游失败按状态码映射 error.type（429→rate_limit_error、排队/超时→overloaded_error…），
+    // 不再一律 api_error：客户端靠它决定要不要退避重试
     return sendJSON(res, r.status, {
       type: 'error',
-      error: { type: 'api_error', message: r.error },
+      error: { type: anthErrorType(r.status, r.error), message: r.error },
     });
   }
 
@@ -465,7 +504,7 @@ const server = http.createServer(async (req, res) => {
 
   const fail = (err) => {
     log('Error:', err.message);
-    if (!res.headersSent) sendJSON(res, 500, { error: { message: err.message, type: 'api_error' } });
+    if (!res.headersSent) sendProtocolError(req, res, url, 500, { message: err.message });
     else res.end();
   };
 
@@ -503,21 +542,15 @@ const server = http.createServer(async (req, res) => {
       if (!verdict.ok) {
         // 配额超限 429 化（与 9080 同口径）：客户端对 429 自动退避重试
         if (verdict.reason === 'quota_exceeded') {
-          return sendJSON(res, 429, {
-            error: {
-              message: `Daily quota exceeded: ${verdict.detail}`,
-              type: 'rate_limit_error',
-              code: 'quota_exceeded',
-              reset_at: verdict.reset_at,
-            },
+          return sendProtocolError(req, res, url, 429, {
+            message: `Daily quota exceeded: ${verdict.detail}`,
+            code: 'quota_exceeded',
+            extra: { reset_at: verdict.reset_at },
           });
         }
-        return sendJSON(res, key ? 403 : 401, {
-          error: {
-            message: verdict.reason === 'unknown_key' ? 'Invalid or missing API key' : `API key rejected: ${verdict.reason}`,
-            type: 'authentication_error',
-            code: verdict.reason,
-          },
+        return sendProtocolError(req, res, url, key ? 403 : 401, {
+          message: verdict.reason === 'unknown_key' ? 'Invalid or missing API key' : `API key rejected: ${verdict.reason}`,
+          code: verdict.reason,
         });
       }
       req._apiKey = key;
@@ -535,7 +568,7 @@ const server = http.createServer(async (req, res) => {
       return await handleAnthropicMessages(req, res);
     }
 
-    sendJSON(res, 404, { error: { message: `Not found: ${url}`, type: 'invalid_request_error' } });
+    sendProtocolError(req, res, url, 404, { message: `Not found: ${url}`, oaiType: 'invalid_request_error' });
   } catch (err) {
     fail(err);
   }

@@ -2,6 +2,7 @@
 const http = require('http');
 const { discoverPort, verifyPort } = require('./discovery');
 const { mapModel, anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = require('./anthropic');
+const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error');
 const { googleToOpenAI, openAIToGoogle, translateStreamToGoogle, estimateGoogleTokens,
   normalizeEmbedModel, parseGoogleEmbedRequest, openAIEmbedToGoogle } = require('./google');
 const { responsesToOpenAI, openAIToResponse, translateStreamToResponses } = require('./responses');
@@ -3465,38 +3466,7 @@ function translateStreamToAnthropic(upstreamRes, res, originalModel, onDone) {
   });
 }
 
-/**
- * Anthropic SSE 错误事件的 `type`。取值来自 Anthropic 的错误类型枚举——
- * 客户端（Anthropic SDK / Claude Code）按它决定是否重试：`rate_limit_error`
- * 与 `overloaded_error` 会退避重试，`invalid_request_error` 不会。
- */
-function anthErrorType(status, message) {
-  const n = Number(status) || 0;
-  if (n === 429) return 'rate_limit_error';
-  if (n === 401) return 'authentication_error';
-  if (n === 403) return 'permission_error';
-  if (n === 404) return 'not_found_error';
-  if (n === 400 || n === 422) return 'invalid_request_error';
-  if (n === 529) return 'overloaded_error';
-  // 上游排队挂起（自造的串）也是「稍后再来」，按过载处理让客户端重试
-  if (/queued|read idle|timeout/i.test(String(message || ''))) return 'overloaded_error';
-  return 'api_error';
-}
-
-/**
- * P4 批 C 项：这个请求该用 Anthropic 的错误封套吗？
- *   - `/messages` / `/v1/messages` / `/api/v1/messages`（含 count_tokens 等子路径）→ 是
- *   - `/v1/models*` → 仅当带 `anthropic-version` 头（与 A 项 Anthropic 形状同一判据）
- *   - 其余（OpenAI / Google）→ 否，保持原 OpenAI 形状（逐字段回归在单测里锁住）
- */
-function wantsAnthropicErrorShape(req, url) {
-  const path = String(url || '');
-  if (/^(?:\/api\/v1|\/v1)?\/messages(?:\/|$)/.test(path)) return true;
-  if (/^\/v1\/models(?:\/|$)/.test(path)) {
-    return !!(req && req.headers && req.headers['anthropic-version']);
-  }
-  return false;
-}
+// anthErrorType / wantsAnthropicErrorShape 的单一来源（P4 批 C 项判据，9084 同 require 这一份）
 
 /**
  * 网关自身产生的错误（鉴权失败 / 配额超限 / 全站暂停 / 未命中 / 兜底 500）。
