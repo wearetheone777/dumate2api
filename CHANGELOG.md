@@ -8,6 +8,21 @@
 
 ## [Unreleased]
 
+### Added
+
+- **`/v1beta/models` 接真实清单（P1-4，回应 issue #32 的「可运维性」）**：Google
+  形态客户端（含 SDK 自动列模型）以前拿到的是硬编码 4 个名字——两个 proxy 别名
+  加两个搭子名，而 `generateContent` 早已支持五通道分流，实际可用的模型一个都不列。
+  现在两个入口共用同一个构建函数 `buildModelRows()`：五通道 + 桌面清单名 + 路由组
+  + 可用性探针判死 + `hiddenModels` + Key 通道绑定**只有一份判据**，不再各写一遍。
+  条目额外带出 `owned_by` 与 `model_call_name`（`models/qwen/pro` 这种带斜杠的名字
+  无法由客户端反推通道）。`dumate-points` 不在 Google 入口列——它只有 OpenAI /
+  Anthropic 两个入口有处理器，列出来等于给客户端一个「选了必失败」的名字。
+  实测该端点从 4 条变 36 条。验证：`node test/verify-google-models-catalog.js`
+  （23 项，起网关 + 打桩 fallback-web，零真实上游；含源码级守卫锁住「路径正则
+  不排除 `/`」这条——带斜杠调用名依赖它，改成 `[^/:?]` 会截断成 `qwen` 撞
+  `unknown_channel`）。
+
 ### Fixed
 
 - **千问凭证口径统一**（P1-3 立案裁决）：`CLAUDE.md` 的「登录态只读、管理端绝不写入」
