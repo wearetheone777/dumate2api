@@ -8,6 +8,23 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **千问凭证口径统一**（P1-3 立案裁决）：`CLAUDE.md` 的「登录态只读、管理端绝不写入」
+  是千问自持化（`0ebffbc`）之前的遗留描述，与 `7b672f7` 移植进来的官方登录态收编写回
+  互斥已有六周，且该写回从未进过文档与 CHANGELOG。裁决为**保留写回、收窄边界**：
+  收编换票成功后新增**写前重读守卫**——只有官方 `auth-v2.dat` 的 refreshToken 仍是
+  收编时读到那份才写回，被客户端改写或重读失败则放弃写回（原子写只保证不留半个文件，
+  保证不了 30s 换票窗口里没人动过，旧快照写回会把客户端的新值整份打回旧值）；写回
+  失败与放弃写回都不再静默吞异常，改为 `console.warn` 带原因；返回值形状不变。
+  文档四处（`CLAUDE.md` 千问凭证段与 `mode='single'`、`credentials.js` 文件头、
+  `docs/CREDENTIALS-ACCOUNTS.md`）收敛为指向 `docs/CHANNEL-QWENWORK.md`
+  「官方登录态收编与写回守卫」这一处事实源。顺手修掉 `test/unit/qwen-fusion.test.js`
+  一条未注入 `credentials` 的用例（它会真读 `%APPDATA%` 并起 PowerShell 子进程，
+  使 `npm test` 在装有千问客户端的机器上变慢且机器相关），补 4 项守卫与措辞覆盖单测。
+  **遗留需真机验证**：旧 refresh token 的失效宽限期未实测（决定将来能否直接删掉写回）；
+  `src/qwenwork/voice.js` 重试换票后不 `patch` 新 RT 的同类凭证泄漏另立条目。
+
 ## [2.5.0] - 2026-12-23
 
 > 自 2.4.0 起 17 个提交（53 文件、+3107/−455）：搭子积分消耗可观测化（#32）、
