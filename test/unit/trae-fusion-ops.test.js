@@ -106,6 +106,12 @@ test('告警规则：判据、样本不足不报、未知余额不猜 0', () => 
   // 批次七：catalog_changed 需要专门的目录指纹事实（facts() 采集时只收
   // ok 的 watch）；上游劣化由上面的 4×500 样本自然触发（80% ≥ 10%）。
   facts.workbuddyCatalog = [{ ok: true, region: 'cn', changed: true, first: false, prevModels: 17, models: 16 }];
+  // P1-2：rate_drift 需要实测倍率的历史对比样本（+16.61% 是 issue #32 的真机数字）。
+  // 没有这条事实时规则**不判**（无 drift 数据不猜），细节在 test/unit/dumate-rate-alert.test.js。
+  facts.rateSnapshot = [{
+    model: 'qwen3.8-flash', unit: 'pts/1k_out', unitText: '积分/千out', value: 0.106,
+    ageDays: 3, fresh: true, drift: { prev: 0.0909, prevAt: now - 20 * 86400000, deltaPct: 16.61 },
+  }];
   const cfg = { ...alerts.defaults(), keyBurst: 5, budget: 40, errorRate: 0.5, errorMinRequests: 5 };
   const rules = new Set(alerts.evaluate(facts, cfg, now).map((a) => a.rule));
   for (const r of alerts.RULES) assert.ok(rules.has(r), `缺少规则 ${r}`);
