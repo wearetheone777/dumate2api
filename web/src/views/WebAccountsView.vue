@@ -952,7 +952,7 @@ async function loadTasks() {
 }
 
 async function toggleSchedule(v: boolean) {
-  if (!readonly.value) return
+  if (readonly.value) return
   if (schedSaving.value) return
   schedSaving.value = true
   try {
@@ -993,7 +993,7 @@ async function refreshTasks() {
 }
 
 async function runTasks() {
-  if (!readonly.value) return
+  if (readonly.value) return
   if (runningTasks.value) return
   runningTasks.value = true
   lastRun.value = ''
@@ -1038,7 +1038,7 @@ async function runTasks() {
 }
 
 async function drawAll() {
-  if (!readonly.value) return
+  if (readonly.value) return
   if (drawing.value) return
   drawing.value = true
   lastRun.value = ''
@@ -1086,7 +1086,7 @@ async function checkRateLimit(a: PoolAccount) {
 }
 
 async function probeModel(a: PoolAccount) {
-  if (!readonly.value) return
+  if (readonly.value) return
   if (probing[a.id]) return
   probing[a.id] = true
   try {
@@ -1153,7 +1153,7 @@ function onAddClose() {
 }
 
 async function startBrowserLogin() {
-  if (!readonly.value) return
+  if (readonly.value) return
   if (loginSession.value?.status === 'waiting') return
   try {
     const { data } = await client.post('/web-accounts/login/start', { name: form.name })
@@ -1213,7 +1213,7 @@ async function pollLogin() {
 }
 
 async function cancelBrowserLogin() {
-  if (!readonly.value) return
+  if (readonly.value) return
   if (canceling.value) return
   canceling.value = true
   try {
@@ -1235,7 +1235,7 @@ async function cancelBrowserLogin() {
 }
 
 async function saveManual() {
-  if (!readonly.value) return
+  if (readonly.value) return
   if (saving.value) return
   if (!form.cookie.trim()) {
     message.error('请粘贴 Cookie')
@@ -1281,7 +1281,7 @@ function openProxy(a: WebAccount) {
 }
 
 async function saveProxy() {
-  if (!readonly.value) return
+  if (readonly.value) return
   if (proxySaving.value) return
   if (!proxyTarget.value) return
   proxySaving.value = true
@@ -1306,7 +1306,7 @@ const desktopImportAll = ref(false)
 const desktopImportResult = ref<{ ok: boolean; text: string } | null>(null)
 
 async function importDesktop() {
-  if (!readonly.value) return
+  if (readonly.value) return
   if (desktopImporting.value) return
   desktopImporting.value = true
   desktopImportResult.value = null
@@ -1343,7 +1343,7 @@ async function importDesktop() {
 }
 
 async function toggle(a: WebAccount, v: boolean) {
-  if (!readonly.value) return
+  if (readonly.value) return
   if (toggling[a.id]) return
   toggling[a.id] = true
   try {
@@ -1361,7 +1361,7 @@ async function toggle(a: WebAccount, v: boolean) {
 }
 
 async function remove(a: WebAccount) {
-  if (!readonly.value) return
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   try {
@@ -1376,7 +1376,7 @@ async function remove(a: WebAccount) {
 }
 
 async function checkin(a: WebAccount) {
-  if (!readonly.value) return
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   try {
@@ -1393,7 +1393,7 @@ async function checkin(a: WebAccount) {
 }
 
 async function checkinAll() {
-  if (!readonly.value) return
+  if (readonly.value) return
   if (checkingAll.value) return
   checkingAll.value = true
   try {
@@ -1422,7 +1422,7 @@ async function checkinAll() {
 }
 
 async function draw(a: WebAccount) {
-  if (!readonly.value) return
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   try {
