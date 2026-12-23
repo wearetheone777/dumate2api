@@ -10,6 +10,41 @@
 
 ### Added
 
+- **倍率账本视图（P1 成本可视化，#32 的「事后能翻账」）**：新增
+  `src/dumate-rate-ledger.js` 与 `GET /api/admin/points/rate-ledger`，把已落盘的
+  实测记录读成时间序列；管理端「积分明细」页新增第三个 tab「倍率账本 · 搭子」
+  （`DumateRateLedgerView.vue`，内联 SVG 趋势线，不引 ECharts）。此前 v2.5.0 只
+  在模型页透出「当前值 + 较上次变化」两个数，12 条历史样本只能手读
+  `data/dumate-rate-cache.json`——而 #32 用户问的是「十一月初 2w5 积分还有 8 亿
+  token」这种**跨周对比**。顶部横幅报「账本里累计涨幅最大的一条」：逐次环比都在
+  ±5% 噪声阈值内时界面不报漂移，但多次小调会累起来（每次涨 4%、三次就是 12%），
+  `driftOf` 只比上一条看不到这部分。三条纪律：纯只读**零上游调用零积分消耗**；
+  两种口径（`pts/1k_out` / `pts/1k_tok`）**永不混比不混排**；没测过就不出现
+  （单点样本的累计涨幅是 null，不编 0）。`sampleCount`（真实测量次数）与
+  `chartPoints`（同值裁剪后的画图点数）刻意分开——把「连着四次都是同一价」裁成
+  两点会抹掉「价格一直没动」这条证据。单测 `test/unit/dumate-rate-ledger.test.js`
+  11 项（含劫持 http/https 断言零外呼、经真实 `saveRateEntry` 落盘再读回的单位
+  一致性）；真机自测读本机账本跑出 3 条，`qwen38-flash` 0.0909 → 0.106 =
+  **+16.61%**，与 issue 里给用户报的数字一致。
+- **搭子纳入统一风控闸门（P1-1，#32 唯一可操作的节流面）**：`src/throttle.js`
+  的 `CHANNELS` 加入 `dumate`，管理端「通道风控」页出现搭子行，两个旋钮热改
+  **不重启即生效**（livecfg mtime 现读）：`inflightMax`（每账号在途并发帽，此前
+  写死 4）与 `minIntervalMs`（账号最小发射间隔，此前完全没有）。此前用户想调
+  节奏只能改代码。新增 `KNOBS_BY_CHANNEL` 声明「每通道可用哪些旋钮」——搭子
+  **不露 `retryMax`**：那是播报修复重试，只有走 channel-pool 的直连通道才有，
+  搭子走 web-pool 完全不经过它，露出来就是「界面能填、后端不消费」的假旋钮。
+  不支持的组合返回 `source:'unsupported'` 且 `effective:null`（不用 0 表达
+  「不支持」——0 在 minIntervalMs 上等于显式关断）。发射时刻复用池的 `markPick`
+  唯一写入点，`pool.status()` 新增只读 `last_pick_at`（瞬态、刻意不落盘）。
+  默认值与现网**逐字节等价**（inFlightMax=4 / minIntervalMs=0），由
+  `test/verify-dumate-throttle-parity.js`（18 项）钉住「不设 knob 时行为不变」
+  「面板优先 env」「间隔只延后选号、不产生 429 也不写惩罚」。
+  已知副作用（是取舍不是 bug）：间隔只约束新会话首轮，**只有一个搭子号的用户
+  该旋钮近乎无效**（全候选都在间隔内时放宽一次，否则等于直接拒服务）——真要
+  限速得靠请求排队（P2-6），不是这个闸门。`POST /pool-revive` 同步支持搭子
+  （其账号 uid 是裸数字、不带 `dumate:` 前缀，按「非已知直连前缀」匹配并在
+  响应 `scope` 里说明）。
+
 - **`/v1beta/models` 接真实清单（P1-4，回应 issue #32 的「可运维性」）**：Google
   形态客户端（含 SDK 自动列模型）以前拿到的是硬编码 4 个名字——两个 proxy 别名
   加两个搭子名，而 `generateContent` 早已支持五通道分流，实际可用的模型一个都不列。
