@@ -68,6 +68,65 @@ function partsToImageParts(parts) {
   return out;
 }
 
+/**
+ * 本地估算 Google countTokens 的输入 token 数（零上游调用，只供客户端做上下文预算）。
+ *
+ * 口径与 Anthropic `/v1/messages/count_tokens` 对齐：**字符数/4**（UTF-16 码元数，
+ * 不是字节数；中文真实分词约 1 字 1 token，所以中文场景偏小——只做预算参考）。
+ * Gemini SDK 的 `model.count_tokens()` 会打 `POST /v1beta/models/{model}:countTokens`，
+ * 这条路径此前直接 404，本函数是它唯一的估算实现。
+ *
+ * 体形状兼容 `{contents,...}` 与 `{generateContentRequest:{...}}`（SDK/REST 两种都发）。
+ * 公式（改这里必须同步 test/unit/google-count-tokens.test.js）：
+ *   - part: text → ceil(length/4)
+ *           functionCall.args / functionResponse.response → ceil(JSON.stringify(x).length/4)
+ *           inlineData 图片 → 258（Gemini 文档口径）；其它 inlineData → ceil(data.length/4)
+ *   - 每条 content +4（与 Anthropic count_tokens 相同的轮次开销）
+ *   - systemInstruction 按 parts 估算（不加 +4）
+ *   - tools 每个 → ceil(JSON.stringify(tool).length/4)
+ *   - generationConfig 等其余字段不计
+ */
+function estimateGoogleTokens(body) {
+  if (!body || typeof body !== 'object') return 0;
+  const g = (body.generateContentRequest && typeof body.generateContentRequest === 'object')
+    ? body.generateContentRequest
+    : ((body.generate_content_request && typeof body.generate_content_request === 'object')
+      ? body.generate_content_request
+      : body);
+  const t4 = (s) => (s == null ? 0 : Math.ceil(String(s).length / 4));
+
+  const partTokens = (p) => {
+    if (typeof p === 'string') return t4(p);
+    if (!p || typeof p !== 'object') return 0;
+    let n = 0;
+    if (typeof p.text === 'string') n += t4(p.text);
+    const fc = p.functionCall || p.function_call;
+    if (fc && typeof fc === 'object') n += t4(JSON.stringify(fc.args == null ? {} : fc.args));
+    const fr = p.functionResponse || p.function_response;
+    if (fr && typeof fr === 'object') n += t4(JSON.stringify(fr.response == null ? {} : fr.response));
+    const id = p.inlineData || p.inline_data;
+    if (id && typeof id === 'object') {
+      const mime = String(id.mimeType || id.mime_type || '').toLowerCase();
+      if (mime.startsWith('image/')) n += 258;
+      else if (typeof id.data === 'string') n += t4(id.data);
+    }
+    return n;
+  };
+
+  const partsTokens = (parts) => (Array.isArray(parts) ? parts.reduce((a, p) => a + partTokens(p), 0) : 0);
+
+  let total = 0;
+  for (const c of (Array.isArray(g.contents) ? g.contents : [])) {
+    total += 4 + (c && typeof c === 'object' ? partsTokens(c.parts) : 0);
+  }
+  const sys = g.systemInstruction || g.system_instruction;
+  if (sys) total += typeof sys === 'string' ? t4(sys) : partsTokens(sys.parts);
+  for (const tool of (Array.isArray(g.tools) ? g.tools : [])) {
+    total += t4(JSON.stringify(tool));
+  }
+  return total;
+}
+
 // Google request -> OpenAI chat request
 function googleToOpenAI(googleReq) {
   const messages = [];
@@ -341,4 +400,4 @@ function translateStreamToGoogle(upstreamRes, res, originalModel, onDone) {
   });
 }
 
-module.exports = { DEFAULT_MODEL, mapModel, googleToOpenAI, openAIToGoogle, translateStreamToGoogle };
+module.exports = { DEFAULT_MODEL, mapModel, googleToOpenAI, openAIToGoogle, translateStreamToGoogle, estimateGoogleTokens };

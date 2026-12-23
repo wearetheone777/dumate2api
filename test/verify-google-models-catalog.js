@@ -248,6 +248,12 @@ const uniqSorted = (xs) => [...new Set(xs)].sort();
   check('hiddenModels 对两个入口一起生效（同一份判据，不是各写一遍）',
     !ids2.includes('model-text') && !oaiIds2.includes('model-text'),
     `google含=${ids2.includes('model-text')} openai含=${oaiIds2.includes('model-text')}`);
+  // P3 批 B 项：单模型检索必须与清单同口径——被隐藏的名字单取也 404
+  const gHid = await req('GET', '/v1beta/models/model-text');
+  const oHid = await req('GET', '/v1/models/model-text');
+  check('hiddenModels 对单模型检索同样生效（两个入口都 404）',
+    gHid.status === 404 && oHid.status === 404,
+    `google=${gHid.status} openai=${oHid.status}`);
   livecfg.Store({ hiddenModels: [] });
   livecfg._resetForTest();
 
@@ -258,6 +264,48 @@ const uniqSorted = (xs) => [...new Set(xs)].sort();
   check('streamGenerateContent 用同一份清单名可用',
     st.status === 200 && captured.length && st.text.length > 0,
     `status=${st.status} body=${st.text.slice(0, 160)}`);
+
+  // ---------- 7b. P3 批 A/B 项：单模型检索与 :countTokens ----------
+  const single = await req('GET', '/v1beta/models/model-text');
+  const listed = models.find((m) => m.name === 'models/model-text');
+  check('GET /v1beta/models/{name} 200 且与清单同一条',
+    single.status === 200 && !!listed && JSON.stringify(single.json) === JSON.stringify(listed),
+    `status=${single.status} body=${single.text.slice(0, 160)}`);
+  const singleEnc = await req('GET', '/v1beta/models/qwen%2Fpro');
+  const listedEnc = models.find((m) => m.name === 'models/qwen/pro');
+  check('带斜杠名 %2F 编码的单条检索与清单同一条',
+    singleEnc.status === 200 && !!listedEnc && JSON.stringify(singleEnc.json) === JSON.stringify(listedEnc),
+    `status=${singleEnc.status} body=${singleEnc.text.slice(0, 160)}`);
+  const singlePts = await req('GET', '/v1beta/models/dumate-points');
+  check('Google 单条检索不接 dumate-points（与清单一致 404）',
+    singlePts.status === 404, `status=${singlePts.status}`);
+  const single404 = await req('GET', '/v1beta/models/nope-xyz');
+  check('未知 Google 模型 404 NOT_FOUND',
+    single404.status === 404 && !!(single404.json && single404.json.error && single404.json.error.status === 'NOT_FOUND'),
+    single404.text.slice(0, 120));
+
+  const stripCreated = (m) => { const { created, ...rest } = (m || {}); return JSON.stringify(rest); };
+  const oaiSingle = await req('GET', '/v1/models/model-text');
+  const oaiListed = ((oai.json && oai.json.data) || []).find((m) => m.id === 'model-text');
+  check('GET /v1/models/{id} 200 且与清单同一条（created 以外）',
+    oaiSingle.status === 200 && stripCreated(oaiSingle.json) === stripCreated(oaiListed),
+    `status=${oaiSingle.status} body=${oaiSingle.text.slice(0, 160)}`);
+  const oai404 = await req('GET', '/v1/models/nope-xyz');
+  check('未知 OpenAI 模型 404 model_not_found',
+    oai404.status === 404 && !!(oai404.json && oai404.json.error && oai404.json.error.code === 'model_not_found'),
+    oai404.text.slice(0, 120));
+
+  captured.length = 0;
+  const gct = await req('POST', '/v1beta/models/model-text:countTokens',
+    { contents: [{ role: 'user', parts: [{ text: 'hello world' }] }] });
+  check('POST /v1beta/models/{model}:countTokens 200 且 totalTokens = 7',
+    gct.status === 200 && !!(gct.json && gct.json.totalTokens === 7),
+    `status=${gct.status} body=${gct.text.slice(0, 120)}`);
+  check('countTokens 零上游调用（captured 为空）', captured.length === 0, `captured=${captured.length}`);
+  const gctEnc = await req('POST', '/v1beta/models/qwen%2Fpro:countTokens',
+    { contents: [{ parts: [{ text: 'hello world' }] }] });
+  check('带斜杠名 %2F 编码的 countTokens 也能用',
+    gctEnc.status === 200 && !!(gctEnc.json && gctEnc.json.totalTokens === 7), `status=${gctEnc.status}`);
 
   // 进程必须还活着（本仓惯例：崩掉的改动会让"看起来是 200"骗人）
   const alive = await req('GET', '/ping');
@@ -287,6 +335,13 @@ const uniqSorted = (xs) => [...new Set(xs)].sort();
     (SRC.match(/v1beta\\/g) || []).length + ' 处转义形态');
   check('鉴权预读处的同一条判据也未被改窄（模型白名单要认带斜杠的名字）',
     SRC.includes('/^\\/v1beta\\/models\\/([^:?]+):/'), '');
+
+  const retG = SRC.match(/async function handleGoogleRetrieveModel\(req, res, rawName\) \{([\s\S]*?\n\})/);
+  check('handleGoogleRetrieveModel 复用 buildModelRows + toGoogleModel',
+    !!retG && /await buildModelRows\(/.test(retG[1]) && /toGoogleModel\(hit\)/.test(retG[1]), '');
+  const retO = SRC.match(/async function handleOpenAIRetrieveModel\(req, res, rawId\) \{([\s\S]*?\n\})/);
+  check('handleOpenAIRetrieveModel 复用 buildModelRows',
+    !!retO && /await buildModelRows\(/.test(retO[1]), '');
 
   const pass = results.filter((x) => x.ok).length;
   console.log(`\n${pass}/${results.length} 通过`);

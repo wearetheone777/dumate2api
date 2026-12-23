@@ -5,8 +5,10 @@
 // 的真机冒烟，并遵守「有网关才跑、无网关明确 skip」：
 //
 //   端口未监听         → 打印 SKIP 并 exit 0（不是失败）
-//   未提供 DUMATE_LIVE_KEY → 仍验 /health 与鉴权闸门（未鉴权必须 401），其余记 skip
+//   未提供 DUMATE_LIVE_KEY → 仍验 /health 与鉴权闸门（未鉴权必须 401；P3 起覆盖
+//                            四协议入口 + Google :countTokens + 单模型 GET），其余记 skip
 //   提供 DUMATE_LIVE_KEY   → 加验 /v1/models、/v1beta/models 同源、count_tokens、
+//                            GET /v1/models/{id}、Google :countTokens、
 //                            重复 /v1 前缀 404 提示（全部本地计算，零上游调用）
 //   9084 遗留多网关        → 端口在跑才验 /health，不在跑记 skip
 //
@@ -96,6 +98,27 @@ const auth = (key) => ({ Authorization: `Bearer ${key}` });
   check('POST /v1/messages/count_tokens 未带 Key → 401', noKeyCount.status === 401,
     `status=${noKeyCount.status} body=${noKeyCount.text.slice(0, 120)}`);
 
+  // 四协议入口 + 新端点未带 Key 必须 401（P3 批 C 项：P2-5 收尾）。
+  // 全是鉴权段就拒绝的请求——**零计费**，不会触达任何上游。
+  const unauthHits = [
+    ['POST /v1/chat/completions', 'POST', '/v1/chat/completions',
+      { model: 'model-text', messages: [{ role: 'user', content: 'hi' }] }],
+    ['POST /v1/responses', 'POST', '/v1/responses', { model: 'model-text', input: 'hi' }],
+    ['POST /v1/messages', 'POST', '/v1/messages',
+      { model: 'model-text', max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] }],
+    ['POST /v1beta/models/*:generateContent', 'POST', '/v1beta/models/model-text:generateContent',
+      { contents: [{ parts: [{ text: 'hi' }] }] }],
+    ['POST /v1beta/models/*:countTokens', 'POST', '/v1beta/models/model-text:countTokens',
+      { contents: [{ parts: [{ text: 'hi' }] }] }],
+    ['GET /v1/models/{id}', 'GET', '/v1/models/model-text', undefined],
+  ];
+  for (const [label, method, pathname, body] of unauthHits) {
+    const r = await req(method, pathname, body);
+    check(`${label} 未带 Key → 401`,
+      r.status === 401 && !!(r.json && r.json.error),
+      `status=${r.status} body=${r.text.slice(0, 120)}`);
+  }
+
   // 3. 带 Key 的只读验证（全部零计费）
   if (!LIVE_KEY) {
     skip('/v1/models · /v1beta/models 同源 · count_tokens · 重复 /v1 提示', '未提供 DUMATE_LIVE_KEY');
@@ -128,6 +151,17 @@ const auth = (key) => ({ Authorization: `Bearer ${key}` });
     check('POST /v1/messages/count_tokens 200 + input_tokens > 0',
       ct.status === 200 && typeof tokens === 'number' && tokens > 0,
       `status=${ct.status} body=${ct.text.slice(0, 120)}`);
+
+    // P3 批：单模型检索与 Google countTokens（都本地计算、零计费）
+    const one = await req('GET', `/v1/models/${encodeURIComponent(model)}`, undefined, auth(LIVE_KEY));
+    check('GET /v1/models/{id} 200 且 id 一致',
+      one.status === 200 && !!(one.json && one.json.id === model),
+      `status=${one.status} body=${one.text.slice(0, 120)}`);
+    const gct = await req('POST', `/v1beta/models/${encodeURIComponent(model)}:countTokens`,
+      { contents: [{ parts: [{ text: 'hello world' }] }] }, auth(LIVE_KEY));
+    check('POST /v1beta/models/{model}:countTokens 200 + totalTokens > 0',
+      gct.status === 200 && !!(gct.json && typeof gct.json.totalTokens === 'number' && gct.json.totalTokens > 0),
+      `status=${gct.status} body=${gct.text.slice(0, 120)}`);
 
     const dup = await req('GET', '/v1/v1/models', undefined, auth(LIVE_KEY));
     const dupCode = dup.json && dup.json.error && dup.json.error.code;

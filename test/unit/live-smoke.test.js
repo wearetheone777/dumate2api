@@ -55,6 +55,13 @@ async function startFakeGateway(mode = 'ok') {
       if (mode === 'bad-google') models.push({ name: 'models/ghost-model' });
       return send(200, { models });
     }
+    if (url === '/v1/models/model-text') {
+      return send(200, { id: 'model-text', object: 'model', owned_by: 'dumate' });
+    }
+    if (url === '/v1beta/models/model-text:countTokens' && req.method === 'POST') {
+      req.resume();
+      return req.on('end', () => send(200, { totalTokens: 7 }));
+    }
     if (url === '/v1/messages/count_tokens' && req.method === 'POST') {
       req.resume();
       return req.on('end', () => send(200, { type: 'count_tokens_result', input_tokens: 4 }));
@@ -117,6 +124,15 @@ test('假网关健康 + 有 Key → 全绿（零计费只读检查）', async ()
     assert.match(r.out, /count_tokens/);
     assert.match(r.out, /duplicated_v1_prefix/);
     assert.match(r.out, /未带 Key → 401/);
+    // P2-5 收尾（P3 批 C 项）：四协议入口 + 单模型/Google countTokens 未鉴权必须 401
+    assert.match(r.out, /POST \/v1\/chat\/completions 未带 Key → 401/);
+    assert.match(r.out, /POST \/v1\/responses 未带 Key → 401/);
+    assert.match(r.out, /POST \/v1\/messages 未带 Key → 401/);
+    assert.match(r.out, /:generateContent 未带 Key → 401/);
+    assert.match(r.out, /:countTokens 未带 Key → 401/);
+    assert.match(r.out, /GET \/v1\/models\/\{id\} 未带 Key → 401/);
+    assert.match(r.out, /GET \/v1\/models\/\{id\} 200 且 id 一致/);
+    assert.match(r.out, /:countTokens 200 \+ totalTokens > 0/);
   } finally {
     await close(srv);
   }
@@ -136,6 +152,8 @@ test('有网关但没给 Key → 只验 /health 与鉴权闸门，其余明确 s
     assert.strictEqual(r.code, 0, r.out);
     assert.doesNotMatch(r.out, /✘/);
     assert.match(r.out, /skip .*DUMATE_LIVE_KEY/);
+    // 无 Key 也照样验四协议入口的鉴权闸门（不依赖 Key，全部零计费）
+    assert.match(r.out, /POST \/v1\/messages 未带 Key → 401/);
   } finally {
     await close(srv);
   }

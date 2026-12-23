@@ -2,7 +2,7 @@
 const http = require('http');
 const { discoverPort, verifyPort } = require('./discovery');
 const { mapModel, anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = require('./anthropic');
-const { googleToOpenAI, openAIToGoogle, translateStreamToGoogle } = require('./google');
+const { googleToOpenAI, openAIToGoogle, translateStreamToGoogle, estimateGoogleTokens } = require('./google');
 const { responsesToOpenAI, openAIToResponse, translateStreamToResponses } = require('./responses');
 const images = require('./images');
 const dumateCaps = require('./dumate-caps');
@@ -1695,6 +1695,33 @@ async function handleOpenAIModels(req, res) {
   sendJSON(res, 200, { object: 'list', data });
 }
 
+// 单模型检索（P3 批 B 项）：`GET /v1/models/{id}`。
+// 返回的就是 /v1/models 清单里的同一条（同一个 buildModelRows 输出）——
+// hiddenModels / 可用性判死 / key 通道绑定自然同口径，不另写一份判据。
+async function handleOpenAIRetrieveModel(req, res, rawId) {
+  let id;
+  try { id = decodeURIComponent(rawId); } catch (e) {
+    return sendJSON(res, 400, {
+      error: { message: '模型 id 的百分号编码不合法', type: 'invalid_request_error', code: 'invalid_model_id' },
+    });
+  }
+  const rows = await buildModelRows({
+    apiKeyChannel: (req._apiKey && req._apiKey.channel) || '',
+  });
+  const hit = rows.find((m) => String(m.id) === id);
+  if (!hit) {
+    return sendJSON(res, 404, {
+      error: {
+        message: `The model '${id}' does not exist`,
+        type: 'invalid_request_error',
+        param: 'model',
+        code: 'model_not_found',
+      },
+    });
+  }
+  return sendJSON(res, 200, hit);
+}
+
 // ==================== 媒体端点（搭子的工具接口）====================
 // 2026-10-31：生图与 TTS 走**同一份网页凭证**，端点挂在
 // `dumate-svc.baidu.com/gateway/v2/tools/dumate/*`。四家上游里只有搭子有
@@ -2545,6 +2572,33 @@ async function handleAnthropicCountTokens(req, res) {
 
 // ==================== Google Generative Language (v1beta) Compatible Endpoints ====================
 
+/** Google 路径里的模型名解码；坏百分号编码回 null（由调用方回 400，不能 500）。 */
+function decodeGoogleModelPath(raw) {
+  try { return decodeURIComponent(raw); } catch (e) { return null; }
+}
+
+function sendGoogleInvalidModel(res) {
+  return sendJSON(res, 400, { error: { code: 400, message: '模型名百分号编码不合法', status: 'INVALID_ARGUMENT' } });
+}
+
+// 列表与单模型检索共用的 Google Model 资源形状（P3 批 B 项）。
+// 两条路径必须是**同一个对象**：各写一份形状迟早出现「列表里有、取单条字段少了」。
+function toGoogleModel(m) {
+  return {
+    // Google 的模型名必须是 `models/<id>` 形状。带通道前缀的名字（`qwen/pro`）
+    // 会含 `/` → `models/qwen/pro`；路径解析的正则是 `([^:?]+)`（不排除 `/`），
+    // 所以能整段取回，见 handleGoogleGenerateContent 的调用点注释。
+    name: `models/${m.id}`,
+    displayName: m.name || m.id,
+    supportedGenerationMethods: ['generateContent', 'streamGenerateContent'],
+    // 通道归属与调用名**显式带出**：客户端按 `models/<x>` 反推通道会把
+    // `models/qwen/pro` 读成通道 `models`。owned_by 是 OpenAI 侧字段名，
+    // 这里保留同名是为了让两个入口的调试输出能直接对照。
+    owned_by: m.owned_by,
+    model_call_name: m.id,
+  };
+}
+
 async function handleGoogleModels(req, res) {
   // 清单来自与 /v1/models **同一个构建函数**（P1-4）：五通道、路由组、桌面清单名、
   // 可用性探针判死、hiddenModels、key 通道绑定全部共用一份判据。
@@ -2559,23 +2613,47 @@ async function handleGoogleModels(req, res) {
     apiKeyChannel: (req._apiKey && req._apiKey.channel) || '',
     dropIds: new Set([dumatePoints.NAME]),
   });
-  const gen = ['generateContent', 'streamGenerateContent'];
-  const models = rows.map((m) => ({
-    // Google 的模型名必须是 `models/<id>` 形状。带通道前缀的名字（`qwen/pro`）
-    // 会含 `/` → `models/qwen/pro`；路径解析的正则是 `([^:?]+)`（不排除 `/`），
-    // 所以能整段取回，见 handleGoogleGenerateContent 的调用点注释。
-    name: `models/${m.id}`,
-    displayName: m.name || m.id,
-    supportedGenerationMethods: gen,
-    // 通道归属与调用名**显式带出**：客户端按 `models/<x>` 反推通道会把
-    // `models/qwen/pro` 读成通道 `models`。owned_by 是 OpenAI 侧字段名，
-    // 这里保留同名是为了让两个入口的调试输出能直接对照。
-    owned_by: m.owned_by,
-    model_call_name: m.id,
-  }));
+  const models = rows.map(toGoogleModel);
   // hiddenModels 已在 buildModelRows 里按 {id} 形状过滤过（applyHiddenModels
   // 比对裸名），这里不再重复过滤——重复过滤本身无害，但两处口径迟早漂移。
   sendJSON(res, 200, { models });
+}
+
+// 单模型检索（P3 批 B 项）：`GET /v1beta/models/{name}`。
+// 与清单同一份 buildModelRows（hiddenModels / 可用性判死 / key 通道绑定同口径）+
+// 同一个 toGoogleModel 形状函数；dumate-points 与清单一样剔除（本入口接不住）。
+async function handleGoogleRetrieveModel(req, res, rawName) {
+  const id = decodeGoogleModelPath(rawName);
+  if (id == null) return sendGoogleInvalidModel(res);
+  const rows = await buildModelRows({
+    apiKeyChannel: (req._apiKey && req._apiKey.channel) || '',
+    dropIds: new Set([dumatePoints.NAME]),
+  });
+  const hit = rows.find((m) => String(m.id) === id);
+  if (!hit) {
+    return sendJSON(res, 404, {
+      error: {
+        code: 404,
+        message: `models/${id} is not found for API version v1beta, or is not supported for generateContent.`,
+        status: 'NOT_FOUND',
+      },
+    });
+  }
+  return sendJSON(res, 200, toGoogleModel(hit));
+}
+
+// Google `:countTokens`（P3 批 A 项）：Gemini SDK 的 `model.count_tokens()` 标配调用。
+// 只做本地估算（estimateGoogleTokens，字符数/4），**零上游调用、零计费**，
+// 与 Anthropic `/v1/messages/count_tokens` 同一口径；因此也不需要走通道路由，
+// 任何模型名（含 `qwen/pro`、`%2F` 编码形态）都直接回 `{ totalTokens }`。
+async function handleGoogleCountTokens(req, res) {
+  const bodyStr = await readBody(req);
+  if (bodyStr == null) return sendBodyTooLarge(res);
+  const pg = parseJsonBody(bodyStr, { allowEmpty: true });
+  if (pg.err) {
+    return sendJSON(res, 400, { error: { code: 400, message: invalidJsonMessage(pg), status: 'INVALID_ARGUMENT' } });
+  }
+  return sendJSON(res, 200, { totalTokens: estimateGoogleTokens(pg.value) });
 }
 
 async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
@@ -3444,7 +3522,8 @@ const server = http.createServer(async (req, res) => {
         // 所以不能排除 '/'——早期写成 [^:/?]+ 会把 qwen/pro 截断成匹配失败。
         const gm = url.match(/^\/v1beta\/models\/([^:?]+):/);
         if (gm) {
-          model = decodeURIComponent(gm[1]);
+          // 坏百分号编码不能在这里抛 500：置 null 跳过模型规则，由路由分发处回 400
+          try { model = decodeURIComponent(gm[1]); } catch (e) { model = null; }
         } else {
           const raw = await readBody(req);
           req._rawBody = raw;
@@ -3554,6 +3633,11 @@ const server = http.createServer(async (req, res) => {
     if (url === '/v1/models' && req.method === 'GET') {
       return await handleOpenAIModels(req, res);
     }
+    // 单模型检索：`/v1/models/{id}`（id 可能含 `/`，如 qwen/pro，原样或 %2F 编码）
+    const openAIModel = url.match(/^\/v1\/models\/(.+)$/);
+    if (openAIModel && req.method === 'GET') {
+      return await handleOpenAIRetrieveModel(req, res, openAIModel[1]);
+    }
 
     // Key 自查用量（M3，workbuddy-manager 出处）：下游 Key 使用方用自己的
     // key 查「这个 key 用了多少」——不持管理端登录态也能对账。走上面统一的
@@ -3621,11 +3705,23 @@ const server = http.createServer(async (req, res) => {
     // ==================== Google Generative Language compatible ====================
     const googleModels = url.match(/^\/v1beta\/models$/);
     const googleGenerate = url.match(/^\/v1beta\/models\/([^:?]+):(generateContent|streamGenerateContent)$/);
+    const googleCountTokens = url.match(/^\/v1beta\/models\/([^:?]+):countTokens$/);
     if (googleModels && req.method === 'GET') {
       return await handleGoogleModels(req, res);
     }
     if (googleGenerate && req.method === 'POST') {
-      return await handleGoogleGenerateContent(req, res, googleGenerate[2] === 'streamGenerateContent', decodeURIComponent(googleGenerate[1]));
+      const genModel = decodeGoogleModelPath(googleGenerate[1]);
+      if (genModel == null) return sendGoogleInvalidModel(res);
+      return await handleGoogleGenerateContent(req, res, googleGenerate[2] === 'streamGenerateContent', genModel);
+    }
+    if (googleCountTokens && req.method === 'POST') {
+      // 与 :generateContent / 单模型检索同口径：坏编码 400，不在 handler 里 500
+      if (decodeGoogleModelPath(googleCountTokens[1]) == null) return sendGoogleInvalidModel(res);
+      return await handleGoogleCountTokens(req, res);
+    }
+    const googleRetrieve = url.match(/^\/v1beta\/models\/([^:?]+)$/);
+    if (googleRetrieve && req.method === 'GET') {
+      return await handleGoogleRetrieveModel(req, res, googleRetrieve[1]);
     }
 
     // ==================== Anthropic compatible ====================

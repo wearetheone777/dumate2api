@@ -10,6 +10,7 @@
 |---|---|---|
 | **v2.5.1 发版决策** | 17 处角色守卫极性反转已修在本地（v2.5.0 带病发布：admin 写入口点了没反应、viewer 绕过前端守卫）。是否打补丁版 / 何时推送 PR 合并，需用户明确授权；本仓库约定 push/PR/tag 都要用户点头 | `docs/LANDING-2026-12-24-P2.md` |
 | **P2-6 交互窗口节流** | 账号级 90s 窗口 + 同 `session_key` 豁免 + 排队上限。文档要求**先打一次真机探针确认窗口语义（需授权）**；跨进程（网关/管理端）复杂度高，且 P1-1 的闸门只能摊平不能排队 | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-6（本地底稿） |
+| **P2-5 剩余真机项** | 四协议入口 + 单模型 + Google countTokens 的未鉴权 401 已补进 `verify-live-smoke.js`（零计费）；真调模型的 `verify-ccswitch.js` 仍只在有网关且 `--live` 时跑，9084 真机冒烟按「在跑才验」跳过 | `docs/TEST-INDEX.md` 的 verify-live-smoke 条 |
 | **能力扩展池**（逐条单独立项，不在当前批次） | 生图参考图 BOS 上传（`bos/upload`，搭子 ASR 侧已有参考实现）、视频分镜 / 首尾帧（`video_elements/async`）、MCP connector 写入侧、IM 桥、记忆库、云端 Agent SSE、企业版（无企业账号无法验证）、新号福利/兑换码（ToS 风险，需单独决策） | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-7 |
 
 ## 已知缺口（有代码证据，暂无法离线闭环）
@@ -23,11 +24,19 @@
 
 ## 本地领先远端（未推送，全部只在本地）
 
-- `develop` 领先 `origin/develop`；`feat/p2-ops-2026-12-24`（`.worktrees/p2-ops`）又领先 `develop`。
+- `develop` 领先 `origin/develop`；`feat/p2-ops-2026-12-24`（`.worktrees/p2-ops`）又领先 `develop`；
+  `feat/p3-ops-2026-12-24`（`.worktrees/p3-ops`）接在 P2 批之后。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
 
+- **P3 批协议边界补齐（2026-12-24，分支 `feat/p3-ops-2026-12-24` / `.worktrees/p3-ops`）**：
+  - Google `POST /v1beta/models/{model}:countTokens`（Gemini SDK `count_tokens()`）；
+    `GET /v1/models/{id}` 与 `GET /v1beta/models/{name}` 单模型检索（与清单同一
+    `buildModelRows` / `toGoogleModel`，hiddenModels / key 通道绑定同口径）；
+  - P2-5 收尾：`verify-live-smoke.js` 无 Key 段补齐四协议入口 + 单模型 + Google
+    countTokens 未鉴权 401；有 Key 段加验单模型检索与 `:countTokens`（全零计费）。
+  详见 `docs/LANDING-2026-12-24-P4.md`。
 - **P0-2 发版卫生断言**：`test/verify-release-hygiene.js`（5 条规则 + 注入式自检；顺手修了
   CHANGELOG `[Unreleased]` 指向 v2.4.0、缺 `[2.5.0]` / `[2.3.0]` 链接两处漂移）— 2026-12-24。
 - **P2-5 live 冒烟**：`test/verify-live-smoke.js`（零计费只读；无网关 SKIP exit 0；
