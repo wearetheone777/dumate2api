@@ -25,11 +25,20 @@
 ## 本地领先远端（未推送，全部只在本地）
 
 - `develop` 领先 `origin/develop`；`feat/p2-ops-2026-12-24`（`.worktrees/p2-ops`）又领先 `develop`；
-  `feat/p3-ops-2026-12-24`（`.worktrees/p3-ops`）接在 P2 批之后。
+  `feat/p3-ops-2026-12-24`（`.worktrees/p3-ops`）接在 P2 批之后；
+  `feat/p4-ops-2026-12-24`（`.worktrees/p4-ops`）接在 P3 批之后。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
 
+- **P4 批客户端协议面补齐（2026-12-24，分支 `feat/p4-ops-2026-12-24` / `.worktrees/p4-ops`）**：
+  - Anthropic Models API：带 `anthropic-version` 的 `GET /v1/models` / `GET /v1/models/{id}`
+    返回 Anthropic 形状与 `limit`/`after_id`/`before_id` 分页，OpenAI 形状不变；
+  - Key 约束下的模型发现同一口径：`buildModelRows` 按 key 的 `model_allowlist`
+    （复用 `keys.modelMatches`）与 `region` 过滤，四种清单/单条检索同口径；
+  - Anthropic 错误封套：鉴权/配额/暂停/404 在 `/messages*` 与带 `anthropic-version`
+    的 `/v1/models*` 回 `{type:'error',error:{type,message}}`，OpenAI/Google 不变。
+  详见 `docs/LANDING-2026-12-24-P5.md`。
 - **P3 批协议边界补齐（2026-12-24，分支 `feat/p3-ops-2026-12-24` / `.worktrees/p3-ops`）**：
   - Google `POST /v1beta/models/{model}:countTokens`（Gemini SDK `count_tokens()`）；
     `GET /v1/models/{id}` 与 `GET /v1beta/models/{name}` 单模型检索（与清单同一

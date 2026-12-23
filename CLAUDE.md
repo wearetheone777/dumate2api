@@ -249,7 +249,7 @@ Claude Code ── Anthropic ───────┼──→ 网关 :9080 ─�
 | 路径 | 处理方式 |
 |---|---|
 | `/health` `/ping` | 内联，返回 `{upstream_port, upstream_managed}` |
-| `GET /v1/models` / `GET /v1/models/{id}` | 清单/单模型检索（P3）：两者都走同一个 `buildModelRows`（hiddenModels / 可用性判死 / key 通道绑定同口径）。清单从 `modelmap.load()` 读 `exposed`，`owned_by` 区分上游真实模型（`dumate`）与别名（`dumate-proxy`）；单条返回清单里的同一条，未知 id 404 `model_not_found`，`qwen/pro` 原样或 `%2F` 编码都认 |
+| `GET /v1/models` / `GET /v1/models/{id}` | 清单/单模型检索（P3/P4）：两者都走同一个 `buildModelRows`（hiddenModels / 可用性判死 / key 约束同口径——通道绑定、`model_allowlist`（复用 `keys.modelMatches` 通配语义）、`region` 三条都与 `keys.validate` 同源，受限的模型在清单里看不到、单取 404）。清单从 `modelmap.load()` 读 `exposed`，`owned_by` 区分上游真实模型（`dumate`）与别名（`dumate-proxy`）；单条返回清单里的同一条，未知 id 404（OpenAI `model_not_found` / Anthropic `not_found_error`），`qwen/pro` 原样或 `%2F` 编码都认。**带 `anthropic-version` 请求头时返回 Anthropic Models API 形状**（`{type:'model',id,display_name,created_at}`；清单 `{data,has_more,first_id,last_id}`，支持 `limit` 默认 20/上限 1000、`after_id`/`before_id`，非法参数 400）；判据只认 `anthropic-version`，不认 `x-api-key`（后者本仓也给 OpenAI 客户端用） |
 | `POST /v1/chat/completions` | **最小干预透传**：只改 `model` 和 `max_tokens`，响应不重打包 |
 | `POST /v1/images/generations` | 搭子生图（`src/media.js`）：标准 OpenAI 形状 → 上游异步提交 + 轮询；凭证走网页池 |
 | `POST /v1/audio/speech` | 搭子 TTS（`t2a_v2/sync`）：回二进制音频，不回转链接 |
@@ -260,9 +260,11 @@ Claude Code ── Anthropic ───────┼──→ 网关 :9080 ─�
 | `POST /v1/responses` 或 `/responses` | 全量翻译（Responses ↔ Chat），Codex CLI 0.155+ 只认 `wire_api="responses"` |
 | `POST /v1/messages` 或 `/messages` 或 `/api/v1/messages` | 全量翻译 Anthropic ↔ OpenAI |
 | `POST .../count_tokens` | `字符数/4` 估算（`String.length`，汉字与 ASCII 同等计 1），仅供客户端算上下文预算。含 Google 形态 `POST /v1beta/models/{model}:countTokens`（P3，Gemini SDK `count_tokens()`）：估算逻辑在 `src/google.js` 的 `estimateGoogleTokens`（纯函数、零上游调用），响应 `{ totalTokens }` |
-| `GET/POST /v1beta/models/...` | Google Generative Language 翻译。四个 GET/POST 子路径：清单 `GET /v1beta/models`、单条 `GET /v1beta/models/{name}`（P3，与清单同一个 `toGoogleModel` 形状函数；未知 404 `NOT_FOUND`）、生成 `:generateContent` / `:streamGenerateContent`（`:countTokens` 见上一行）。**清单与 `/v1/models` 同一个构建函数**（`buildModelRows`，P1-4）：五通道 + 路由组 + 清单名 + 可用性探针判死 + hiddenModels + key 通道绑定全部共用一份判据，不再各写一份。带通道前缀的调用名含 `/`（`models/qwen/pro`），路径正则刻意用 `([^:?]+)` 而不是 `([^/:?]+)`——排掉斜杠会把名字截断成 `qwen` 撞 `unknown_channel`。`dumate-points` 伪模型不在这里列（只有 OpenAI / Anthropic 入口有 `handlePointsModel`），列出来等于给客户端一个选了必失败的名字 |
+| `GET/POST /v1beta/models/...` | Google Generative Language 翻译。四个 GET/POST 子路径：清单 `GET /v1beta/models`、单条 `GET /v1beta/models/{name}`（P3，与清单同一个 `toGoogleModel` 形状函数；未知 404 `NOT_FOUND`）、生成 `:generateContent` / `:streamGenerateContent`（`:countTokens` 见上一行）。**清单与 `/v1/models` 同一个构建函数**（`buildModelRows`，P1-4）：五通道 + 路由组 + 清单名 + 可用性探针判死 + hiddenModels + key 约束（通道绑定 / model_allowlist / region）全部共用一份判据，不再各写一份。带通道前缀的调用名含 `/`（`models/qwen/pro`），路径正则刻意用 `([^:?]+)` 而不是 `([^/:?]+)`——排掉斜杠会把名字截断成 `qwen` 撞 `unknown_channel`。`dumate-points` 伪模型不在这里列（只有 OpenAI / Anthropic 入口有 `handlePointsModel`），列出来等于给客户端一个选了必失败的名字 |
 
 **裸路径 `/messages` 必须保留**：Claude Code 打的是不带 `/v1` 的路径，只认带前缀的版本会直接 404。
+
+**Anthropic 错误封套（P4）**：统一鉴权段的 401/403/429、全站暂停 503、未命中 404 与兜底 500 在 `/messages*`（含 `/v1`、`/api/v1`、`/messages/count_tokens`）及带 `anthropic-version` 的 `/v1/models*` 上回 Anthropic 形状 `{type:'error', error:{type, message}}`（`error.type` 走 `anthErrorType`：401 `authentication_error` / 403 `permission_error` / 429 `rate_limit_error` / 404 `not_found_error` / 503 `api_error`，`code` 保留便于程序判据）；OpenAI / Google 路径仍保持 `{error:{message,type,code}}` 形状不变（单测回归锁定）。
 
 ### 协议翻译层
 

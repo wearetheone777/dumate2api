@@ -189,7 +189,7 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 | `POST /v1/messages` 或 `/messages` 或 `/api/v1/messages` | Anthropic Messages |
 | `POST .../count_tokens` / `POST /v1beta/models/{model}:countTokens` | Anthropic / Google token 估算（字符数 / 4，本地计算、零计费，仅够客户端算预算） |
 | `GET /v1beta/models` / `GET /v1beta/models/{name}` / `POST ...:generateContent` | Google Generative Language（清单 / 单条 / 生成） |
-| `GET /v1/models` / `GET /v1/models/{id}` / `GET /health` / `GET /v1/usage` | 模型列表 / 单模型检索 / 健康检查 / key 用量 |
+| `GET /v1/models` / `GET /v1/models/{id}` / `GET /health` / `GET /v1/usage` | 模型列表 / 单模型检索（带 `anthropic-version` 时返回 Anthropic Models 形状与分页）/ 健康检查 / key 用量 |
 
 **媒体与工具**（通道专属，语义互不抢）：
 
