@@ -175,7 +175,21 @@ function modelMatches(patterns, model) {
   });
 }
 
-function validate(key, ip, model, channel) {
+/**
+ * 校验入口。
+ *
+ * @param {object} key  resolve() 出来的 key（env 兜底 key 是合成对象）
+ * @param {string} ip   客户端 IP
+ * @param {string|null} model  请求的模型名（可为空）
+ * @param {string} channel     请求归属通道（可为空）
+ * @param {{quotaExempt?:boolean}} [opts]  P2-1：**只读自查路径豁免每日配额**。
+ *        `GET /v1/usage` 是「我被限流了吗、还剩多少」的唯一自助入口，如果不豁免：
+ *          1. 已经超限的 key 会被自己的 429 挡在门外——最需要它的人用不了它；
+ *          2. 每查一次还占一发配额，越查越紧，端点自我拆台。
+ *        豁免只跳过配额这一条规则（判定与计数都不做），其余规则照旧。
+ *        **只对只读端点开放**，数据面必须继续计数。
+ */
+function validate(key, ip, model, channel, opts = {}) {
   if (!key) return { ok: false, reason: 'unknown_key' };
   if (key.enabled === false) return { ok: false, reason: 'disabled' };
 
@@ -240,7 +254,7 @@ function validate(key, ip, model, channel) {
   // 语义就是「父 Key 这一份额度，无论被多少子 Key 瓜分」。
   const childLim = hasLimits(key.daily_limit) ? key.daily_limit : null;
   const parentLim = parentKey && hasLimits(parentKey.daily_limit) ? parentKey.daily_limit : null;
-  if (childLim || parentLim) {
+  if ((childLim || parentLim) && !(opts && opts.quotaExempt)) {
     try {
       const quota = require('./key-quota');
       const v = quota.check(

@@ -1275,6 +1275,16 @@ function enforceImageBudget(req, res, payload, ctx) {
  *
  * 安全红线：响应里绝不出现 hash 与 plain（自查端点不会把明文 key 还给
  * 调用方——req._apiKey 里两者都在，必须手工挑字段）。
+ *
+ * quota（P2-1，2026-12-24）：`daily_limit` 一直在 `keys.validate` 里**真的**
+ * 执行（超限 429），但这个自查端点恒回 `null`——被限流的人查不到原因，只能来开
+ * issue。现在回填额度。三条口径：
+ *   - 没设限额 → `unlimited: true`，两个维度都是 null（不是 0，也不是「无限大」）；
+ *   - `DUMATE_KEY_QUOTA=0` 关闭配额面 → `disabled: true`，此刻的 used 数字停在
+ *     关机时刻，不可信，必须显式说出来；
+ *   - 子 Key 占用父桶 → 单列 `family`，「我自己没超但全家超了」要能分开讲。
+ * 计数读**本进程内存**（网关是权威，`reqlog.record` 挂钩发生在这里）；管理端才需要
+ * `readTodayFromDisk`。数字可能与账本差最近 5 秒的落盘延迟，如实注明。
  */
 async function handleKeyUsage(req, res) {
   const key = req._apiKey || null;
@@ -1305,6 +1315,8 @@ async function handleKeyUsage(req, res) {
     out.last_request_at = hit.length ? Math.max(...hit.map((r) => Number(r.ts) || 0)) : null;
     return out;
   };
+  // 额度视图故障不影响自查响应（与配额面 fail-open 同口径）：回 null + 说明
+  const quota = (() => { try { return keyQuotaView(key); } catch (e) { return null; } })();
   return sendJSON(res, 200, {
     key: {
       id: keyId,
@@ -1313,12 +1325,46 @@ async function handleKeyUsage(req, res) {
       channel: key.channel || null,
       region: key.region || null,
       expires_at: key.expires_at || null,
+      parent_id: key.parent_id || null,
+      daily_limit: key.daily_limit || null,
     },
     usage: Object.fromEntries(windows.map((w) => [w.name, aggregate(w.since)])),
-    quota: null,
-    quota_note: 'Key 配额维度未实现（上限×重置周期）——quota 恒 null，与「没有消耗」区分',
+    quota,
+    quota_note: quotaNote(quota),
     generated_at: now,
   });
+}
+/**
+ * 额度视图（P2-1）。判据全部交给 `key-quota.evaluate`，这里只负责
+ * 「用哪份用量数字」——env 兜底 key（id=0）没有 daily_limit 字段，
+ * 也就没有额度维度，如实 unlimited。
+ */
+function keyQuotaView(key) {
+  const keyQuota = require('./key-quota');
+  const keyId = key && key.id != null ? key.id : null;
+  let familyId = null;
+  let familyLimits = null;
+  if (key && key.parent_id) {
+    try {
+      const parent = keysvc.load().keys.find((x) => x.id === Number(key.parent_id));
+      if (parent) {
+        familyId = parent.id;
+        familyLimits = parent.daily_limit || null;
+      }
+    } catch (e) { /* 父 key 读不到就当没有家庭维度（自查不能因配置面故障而 500） */ }
+  }
+  return keyQuota.evaluate(keyId, (key && key.daily_limit) || {}, {
+    familyId,
+    familyLimits: familyLimits || {},
+  });
+}
+
+/** 一句话口径：让人（和脚本）知道这个 quota 数字该怎么读 */
+function quotaNote(quota) {
+  if (!quota) return '额度不可用';
+  if (quota.disabled) return '配额面已关闭（DUMATE_KEY_QUOTA=0）——下面的用量停在关闭时刻，不可用于判额';
+  if (quota.unlimited) return '未设每日限额（不限），quota 各维度为 null';
+  return '当日额度（本地零点重置）；数字来自网关内存计数器，最多比账本新 5 秒';
 }
 
 // ==================== 模型清单（单一事实源）====================
@@ -3466,7 +3512,11 @@ const server = http.createServer(async (req, res) => {
         else if (/^\/(v1\/)?(images\/generations|videos\/generations)/.test(url)) reqChannel = 'dumate';
       }
 
-      const verdict = keysvc.validate(key, reqlog.clientIP(req), model, reqChannel);
+      // P2-1：`GET /v1/usage` 豁免每日配额。它正是「我是不是被限流了、还剩多少」
+      // 的唯一自助入口——不豁免就被自己拦在门外（超限的 key 查不到原因），
+      // 而且每查一次还占一发配额。只豁免这一条只读路径，数据面照旧计数。
+      const quotaExempt = url === '/v1/usage' && req.method === 'GET';
+      const verdict = keysvc.validate(key, reqlog.clientIP(req), model, reqChannel, { quotaExempt });
       if (!verdict.ok) {
         // 配额超限是 429（客户端自动退避，本地零点重置），不是 403——
         // 403 会让客户端当硬失败直接放弃。

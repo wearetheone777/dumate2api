@@ -101,27 +101,36 @@ function check(keyId, limits, opts = {}) {
     ? opts.familyId
     : null;
   const b = bucketOf(keyId);
+  const fam = famId != null ? bucketOf(famId) : null;
+  // 判额在**自增加 1 之前**，并且判据直接取 `evaluate()`——同一份实现服务
+  // 两个视图（这里的 429 与 /v1/usage 的自查剩余）。写成两份的话，「界面说还剩
+  // 1 次、下一个请求吃 429」这种自相矛盾迟早出现，而且没人会当 bug 查。
+  // 等价性：请求数原判据 `post > lim` ⟺ `pre >= lim`；token 判据本就是 `>= lim`。
+  const preUsed = { requests: b.requests, tokens: b.tokens };
+  const preFam = fam ? { requests: fam.requests, tokens: fam.tokens } : null;
+  const v = evaluate(keyId, limit, {
+    familyId: famId,
+    familyLimits: opts.familyLimits,
+    used: preUsed,
+    familyUsed: preFam,
+  });
+  // 无论超限与否，这一发都已发生（原口径：请求数在 validate 内即时 +1）
   b.requests += 1;
-  let fam = null;
-  if (famId != null) {
-    fam = bucketOf(famId);
-    fam.requests += 1;
-  }
+  if (fam) fam.requests += 1;
   dirty = true;
   scheduleFlush();
   const reset_at = nextMidnight();
-  if (limit.requests > 0 && b.requests > limit.requests) {
+  if (v.requests && v.requests.blocked_by === 'self') {
     return { ok: false, detail: `今日请求数 ${b.requests - 1}/${limit.requests} 已达上限`, reset_at };
   }
-  if (limit.tokens > 0 && b.tokens >= limit.tokens) {
+  if (v.tokens && v.tokens.blocked_by === 'self') {
     return { ok: false, detail: `今日 token ${b.tokens}/${limit.tokens} 已达上限`, reset_at };
   }
-  const flim = opts.familyLimits || {};
-  if (fam && flim.requests > 0 && fam.requests > flim.requests) {
-    return { ok: false, detail: `所属主 Key 今日请求数 ${fam.requests - 1}/${flim.requests} 已达上限`, reset_at };
+  if (v.requests && v.requests.blocked_by === 'family') {
+    return { ok: false, detail: `所属主 Key 今日请求数 ${fam.requests - 1}/${(opts.familyLimits || {}).requests} 已达上限`, reset_at };
   }
-  if (fam && flim.tokens > 0 && fam.tokens >= flim.tokens) {
-    return { ok: false, detail: `所属主 Key 今日 token ${fam.tokens}/${flim.tokens} 已达上限`, reset_at };
+  if (v.tokens && v.tokens.blocked_by === 'family') {
+    return { ok: false, detail: `所属主 Key 今日 token ${fam.tokens}/${(opts.familyLimits || {}).tokens} 已达上限`, reset_at };
   }
   return { ok: true };
 }
@@ -153,6 +162,98 @@ function todayOf(keyId) {
 }
 
 /**
+ * 当日额度视图（**只读**，不改计数器）——P2-1：`GET /v1/usage` 自查回填额度。
+ *
+ * 为什么放在本文件而不是各调用方自己算：超限判据有两条**不对称**的规则，
+ * 抄第二遍迟早和 `check()` 漂移（漂移的后果是「界面说还剩 3 次、下一个请求
+ * 却吃 429」，正是本项要消灭的那种自相矛盾）：
+ *   - 请求数：`check()` 先 +1 再判 `> limit`。所以对**下一次**请求而言，
+ *     拦人条件是「已累计 >= limit」→ 剩余 = max(0, limit - used)。
+ *   - token：`check()` 判 `>= limit`（本请求的 token 尚未产生，掐半截响应
+ *     比超一点更伤客户端）。剩余同样是 max(0, limit - used)。
+ * 两条规则在同一维度上收敛成同一个 `blocked` 条件，这里就是那份实现。
+ *
+ * 三态口径（本仓 null≠0 铁律）：
+ *   - `null` 的维度 = **没设这条限额**（不限），不是「用完了」；
+ *   - `used: 0` 且设了限额 = 真的还没用；
+ *   - `disabled: true` = 配额面被 `DUMATE_KEY_QUOTA=0` 整体关闭，此时
+ *     计数器不再累加，任何 used 数字都不可信——必须显式说出来，
+ *     否则界面会拿一个停在关机时刻的数字说「还剩很多」。
+ *
+ * @param {number|string} keyId
+ * @param {{requests?:number,tokens?:number}} [limits] 该 key 自己的 daily_limit
+ * @param {{familyId?:number|null,familyLimits?:{requests?:number,tokens?:number},
+ *          used?:{requests?:number,tokens?:number}}} [opts]
+ *        familyId/familyLimits 同 `check()`（子 Key 占用父 Key 的桶）；
+ *        `used` 允许调用方传入**跨进程读盘**得到的用量（管理端进程内存计数器
+ *        是空的），缺省读本进程内存。
+ * @returns {{disabled:boolean, unlimited:boolean, resets_at:number|null,
+ *            requests:object|null, tokens:object|null, blocked_by:string[]}}
+ */
+function evaluate(keyId, limits, opts = {}) {
+  const on = enabled();
+  const own = limits || {};
+  const famId = opts.familyId != null && String(opts.familyId) !== String(keyId)
+    ? opts.familyId
+    : null;
+  const fam = opts.familyLimits || {};
+  const used = opts.used || todayOf(keyId);
+  const famUsed = famId != null
+    ? (opts.familyUsed || todayOf(famId))
+    : { requests: 0, tokens: 0 };
+  const unlimited = !((Number(own.requests) > 0) || (Number(own.tokens) > 0)
+    || (famId != null && ((Number(fam.requests) > 0) || (Number(fam.tokens) > 0))));
+
+  // 维度构造函数：limit<=0 视为未设（返回 null）。blocked 需要看**家庭桶**——
+  // 子 Key 自己被挡不叫「超限」，父桶满了同样吃 429，自查时说不清就是这个端点
+  // 最没用的地方。
+  const dim = (kind) => {
+    const lim = Number(own[kind]) > 0 ? Number(own[kind]) : null;
+    const flim = famId != null && Number(fam[kind]) > 0 ? Number(fam[kind]) : null;
+    if (lim == null && flim == null) return null;
+    const selfUsed = Number(used && used[kind]) || 0;
+    const famUse = famId != null ? (Number(famUsed && famUsed[kind]) || 0) : 0;
+    // 关停态：闸门不在跑，任何维度都不会真的挡人 → blocked 一律 false。
+    // 数字照实回（停在关机时刻的计数），由 disabled 标志说明它不可信。
+    const selfBlocked = on && lim != null && selfUsed >= lim;
+    const famBlocked = on && flim != null && famUse >= flim;
+    const out = {
+      limit: lim,
+      used: selfUsed,
+      remaining: lim == null ? null : Math.max(0, lim - selfUsed),
+      blocked: selfBlocked || famBlocked,
+      blocked_by: selfBlocked ? 'self' : (famBlocked ? 'family' : null),
+    };
+    if (flim != null) {
+      out.family = {
+        key_id: famId,
+        limit: flim,
+        used: famUse,
+        remaining: Math.max(0, flim - famUse),
+        blocked: famBlocked,
+      };
+    }
+    return out;
+  };
+
+  const requests = dim('requests');
+  const tokens = dim('tokens');
+  const blocked_by = [];
+  if (requests && requests.blocked) blocked_by.push(`requests:${requests.blocked_by}`);
+  if (tokens && tokens.blocked) blocked_by.push(`tokens:${tokens.blocked_by}`);
+
+  return {
+    disabled: !on,
+    unlimited,
+    // 关闭态不报重置时刻：那一刻到了也不会重置任何东西（闸门本身不在跑）
+    resets_at: on ? nextMidnight() : null,
+    requests,
+    tokens,
+    blocked_by,
+  };
+}
+
+/**
  * 管理端进程专用：从**落盘文件**读当日用量。计数器的内存权威在网关进程
  * （reqlog.record 挂钩发生在那边），管理端进程的内存 Map 永远是空的——
  * 两个进程共用 data/key-quota.json（网关 5 秒防抖落盘）才是跨进程正确读法。
@@ -168,4 +269,4 @@ function readTodayFromDisk(keyId) {
   }
 }
 
-module.exports = { check, addTokens, todayOf, readTodayFromDisk, enabled, nextMidnight, FILE };
+module.exports = { check, addTokens, todayOf, readTodayFromDisk, enabled, nextMidnight, evaluate, FILE };
