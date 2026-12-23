@@ -21,11 +21,12 @@
 const billing = require('./dumate-billing');
 const modelmap = require('./modelmap');
 
-// 单位字符串与 `dumate-billing.js` 的 `U` 常量逐字对齐（那边没导出 U，所以这里
-// 写字面量并由单测锁两者一致——单测 import 的是 dumate-billing 的内部 history
-// 样本 unit 字段，漂了就会红）。
-const OUT = 'pts/1k_out';
-const TOK = 'pts/1k_tok';
+// 单位字符串取自 `dumate-billing.js` 导出的 `UNITS`（P1-2 起单源）。
+// 这里**不写字面量**：单位是 history 样本的键值，读侧与写侧各写一份的话，
+// 哪天那边改名，账本会静默读出空序列——表现为「测过但账本没有」，正是
+// 本仓反复踩的那类不报错的错。
+const OUT = billing.UNITS.OUT;
+const TOK = billing.UNITS.TOK;
 const UNIT_TEXT = { [OUT]: '积分/千out', [TOK]: '积分/千tok' };
 const UNITS = [OUT, TOK];
 
