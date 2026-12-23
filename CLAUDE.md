@@ -41,11 +41,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 `keys.js`（网关鉴权）、`admin/routes/keys.js`（校验）、`usage.js` / `reqlogs.js`
 （筛选参数）四处都 require 同一份——加一条通道只改这一个文件。
 
-**千问与 TRAE 都是直连通道，但彼此也不同**：千问是单账号只读（登录态在客户端
-`auth-v2.dat`）、三个积分池；TRAE 是多账号自持凭证、单一 credits + 签到体系。
+**千问与 TRAE 都是直连通道，且都是多账号自持凭证**（千问自 `0ebffbc`，2026-09-27）：
+千问登录态由本项目走 device flow 自取、存 `data/qwenwork-accounts.json`，三个积分池；
+TRAE 单一 credits + 签到体系。两者差别不在「能不能加账号」，在池子结构与签到。
 前端 `isDirectChannel()` 只分「搭子 vs 直连」，页面内部还要用 `isTraework()` /
-`isQwenwork()` 再分一次——共用一套模板会把「能不能加账号」「能不能自动续期」
-这类问题说反。
+`isQwenwork()` 再分一次——共用一套模板会把「额度分几池」「有没有签到」
+这类问题说反。千问凭证与官方客户端 `auth-v2.dat` 的关系见下文「千问凭证：自持为主」一节。
 
 ### 通道详细文档（按需查阅）
 
@@ -723,7 +724,7 @@ per-key 限流（低价值场景）。
 | `admin/store.js` | JSON / JSONL 原子持久化（先写 `.tmp` 再 `rename`）。管理端的配置写盘都走它 |
 | `admin/iputil.js` | 客户端来源 IP。管理端只监听 127.0.0.1，所以直接取 TCP 对端；**没有 TRUST_PROXY 判定**——挂反代前必须先补，否则限流/锁定会按代理 IP 统计 |
 | `admin/routes/traework.js` | TRAE Work 通道的管理接口：`/status` 通道健康+账号列表（mode=multi，可增删）、`/models` 模型表（只读）、`/credits` 各账号额度与签到状态、`/checkin` 手动签到（幂等）、`/billing-check` 计费自检探针、**`/login/url` + `/login/callback` 两步 OAuth 登录**、`DELETE/PATCH /accounts/:id` |
-| `admin/routes/qwenwork.js` | 千问办公通道的管理接口：`/status` 通道健康、`/credits` 三个池、`/credits/daily` 按天聚合、`/credits/records` 逐笔明细、`/billing-check` 计费自检探针、`/models` 模型表、**`/account` 登录态详情（只读）**、**`/accounts` 账号（`mode='single'` 表示单账号直连，不可增删）** |
+| `admin/routes/qwenwork.js` | 千问办公通道的管理接口：`/status` 通道健康、`/credits` 三个池、`/credits/daily` 按天聚合、`/credits/records` 逐笔明细、`/billing-check` 计费自检探针、`/models` 模型表、`/account` 当前登录态详情（只读视图）、**`/accounts` 账号（`mode='multi'`：自持凭证多账号池，可增删、可导入，换账号不需要打开客户端）** |
 | `admin/routes/accounts.js` | 搭子网页账号的管理接口（签到/抽奖/积分/记录）。**回填与显示名的逻辑都在这里**（`backfillNickname` / `backfillAll`），属于管理端 |
 | `admin/routes/backup.js` | 备份分区表（批次十四，qoder-trae-workbuddy-switch 移植）：`GET /sections` + `/export` `/preview` `/import`。**SECTION_TABLE 是唯一分区清单**（5 账号分区按身份键合并、其余按顶层键合并），新增可备份类型 = 加一行；预览零写盘；导出默认脱敏（sensitive 分区必须显式含凭据+confirm）；**脱敏记录覆盖本地时保留本地凭据字段**。细节见 `docs/PLAN-WORKBUDDY-GITHUB-MERGE-2026-11-28.md` 批次十四行 |
 | `admin/routes/storage.js` | 存储管理（批次十七）：data/ 四类视图 + 先预览再确认的清理 + 60s 快照。**白名单根只收裸文件名**（分隔符/`..` 参数形状上就拒）；**未识别文件一律 other/protected**——分类表（KNOWN）只登记认识的文件名，新增可清理文件 = 在 KNOWN 加一行标 `deletable:true`，绝不给未知文件放行；可删的只有 logs/cache 两类，checkin-ledger/qoder-grants/usage-agg/pool-state/admin-audit 这类「删了有行为后果或不可再生」的刻意归 config 保护。preview 响应不下发 fullPath。新增 data/ 文件后**它默认是保护的**——想让存储页能清理它必须显式登记 |
@@ -731,7 +732,12 @@ per-key 限流（低价值场景）。
 | `admin/logbuffer.js` / `admin/logarchive.js` | 运行日志（调研 P1-9 + 批次十八）：内存环按行首特征分 **chat/task/sys 三频道**（每频道独立 500 行；`[chat]` 等显式标签直接命中、`[keepalive]` 等巡检前缀归 task、其余 sys；剥 ISO 时间戳前缀后再判，未知频道返回空不回落）。**脱敏在入缓冲之前、中文标签也要认**（密码/口令/密钥/秘钥/令牌/凭据 + 显式分隔符——`--reset-admin` 横幅打「密码:  值」，只认 ASCII 键名时整行漏过，2026-11-28 实测）；敏感行整行丢弃、不进环不落盘。归档走 **sink 管道**（`addSink`，不占 SSE 4 路订阅名额）→ `logarchive.js` 每日一份 JSONL + 30 天清理 + 零依赖 ZIP 导出（手拼 CRC32/本地头/EOCD，`unzip -t` 交叉验证过） |
 | `admin/routes/*.js` | 其余管理 API，按 `mount()` 挂载到 `/api/admin/<前缀>` |
 
-**千问登录态只读，管理端绝不写入。** 它存在官方客户端的 `auth-v2.dat` 里（Electron safeStorage：DPAPI 解 `Local State` 的 `encrypted_key` → 32B AES key → AES-256-GCM 解密）。官方客户端和我们各写一次会互相把对方的登录态刷掉，所以换账号必须开客户端操作。**不复制这个文件到 `data/`**——它会过期，复制一份立刻失效。`refresh_token` 过期（`refreshExpired`）要提前告警：access token 到期后无法自动续期。
+**千问凭证：自持为主，`auth-v2.dat` 只有一条收编兜底路径会写它。**（口径统一于 2026-12-24，此前本节写的是「只读、管理端绝不写入」——那是千问自持化（`0ebffbc`，2026-09-27）之前的遗留描述，与代码矛盾已有一个多季度。裁决全文与理由在 `docs/CHANNEL-QWENWORK.md`「官方登录态收编与写回守卫」一节，本节只给结论。）
+
+- **主凭证源是 `data/qwenwork-accounts.json`**：本项目自己走 OAuth device flow 换取 access/refresh token，多账号并存、可增删，换账号不需要打开千问客户端（管理端 `/api/admin/qwenwork/accounts`，`/accounts` 返回 `mode='multi'`）。日常换票链路的落盘走 `auth.patch`，**不碰官方文件**。
+- **唯一写方**是 `src/qwenwork/auth.js` 的 `adoptOfficialAndRefresh()`：refresh 被上游明确判死、且本机官方客户端恰好重新登录过（它的 `auth-v2.dat` 里有一份我们没有的新 refreshToken）时，收编那份凭证再刷一次，省掉人工重登。换票成功后它会**原子写回一次**官方文件，且必须先通过「写前重读守卫」（只在官方文件仍是收编时那份 refreshToken 时才写）。可执行判据写在 `auth.js` 该函数头注释，**为什么这样裁决的唯一陈述**在 `docs/CHANNEL-QWENWORK.md`「官方登录态收编与写回守卫」一节，本节只给结论。
+- **`auth-v2.dat` 仍是官方客户端的文件，不是我们的**：Electron safeStorage 加密（DPAPI 解 `Local State` 的 `encrypted_key` → 32B AES key → AES-256-GCM）。**不复制这个文件到 `data/`**——它会过期，复制一份立刻失效。除 `credentials.js` 的 `machineId()` 与上面那条收编路径外，不给它加新的调用方。
+- `refresh_token` 过期（`refreshExpired`）要提前告警：这条仍然成立，但**主体是自持存档**——refresh 过期后自持链路也无法自动续期，只能重新走一次 device flow 登录。`refreshExpired` 由管理端按账号的 `refreshExpiresAt` 现算（`/api/admin/qwenwork/accounts` 与 `/status` 的账号行、`admin/routes/system.js` 的通道汇总），`src/keepalive.js` 的 `warn_hours` 窗口管的是**另一件事**（access 到期前主动续期，防的是「到期那一刻恰好没流量」），两者不要混成一个告警。
 
 **API Key 区域绑定（2026-11-01 落地；2026-11-03/04 随 TRAE 国际版与 WorkBuddy 补全，
 五通道 × 国内/国际）**：`keys.js` 的 `region`

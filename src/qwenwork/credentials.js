@@ -1,4 +1,4 @@
-// src/qwenwork/credentials.js - 读千问办公的登录态（auth-v2.dat）
+// src/qwenwork/credentials.js - 读官方客户端的登录态文件（auth-v2.dat）
 //
 // 千问办公是桌面客户端，登录态存在 Electron safeStorage 加密的文件里：
 //   %APPDATA%\QwenWorkCN\auth-v2.dat        ← v10 + AES-256-GCM 密文
@@ -10,9 +10,22 @@
 // 只在 Windows 上成立（DPAPI 是 Windows 专有）。macOS 走 Keychain，本项目
 // 不支持——与整个项目「仅 Windows」的定位一致。
 //
-// 重要：**不复制这个文件到本项目 data/ 目录下**。官方客户端会刷新它，
-// 复制一份立刻过期；且 refresh token 是轮换的，客户端和我们在同一份文件上
-// 各刷一次就会互踩。直接读原文件、刷新后写回原文件。
+// **这个文件不是我们的凭证源。** 自 0ebffbc（2026-09-27，千问自持化）起，
+// 千问的主凭证是 `data/qwenwork-accounts.json`（本项目自己走 device flow 换取、
+// 多账号并存）。本模块只剩两个用途：
+//   1. `machineId()` —— 读客户端的设备指纹（签名要用它，见 auth.js 的 genMachineId）；
+//   2. **官方登录态收编** —— `auth.js` 的 `adoptOfficialAndRefresh()` 在 refresh
+//      被上游明确判死、且官方文件里的 refreshToken 与存档不同、uid 一致时，
+//      读一次官方文件把新凭证收编过来；换票成功后**再重读一次**，只有官方文件
+//      仍是收编时那份 refreshToken 才 `encryptAuth()` 原子写回一次。守卫的完整
+//      判据写在 `auth.js` 的函数头注释（改判定跟着代码走），裁决理由与历史归属
+//      唯一陈述在 `docs/CHANNEL-QWENWORK.md`
+//      「官方登录态收编与写回守卫」一节——本文件只给上面这一句概述，不重抄判据。
+// 也就是说 `encryptAuth` 是全仓唯一的官方文件写方，且只在收编兜底路径上被调用
+// ——日常换票链路绝不写它。除这两处之外不要新增本模块的调用方。
+//
+// 仍然成立的老规矩：**不把 auth-v2.dat 复制到本项目 data/ 目录下**。官方客户端
+// 会刷新它，复制一份立刻过期；收编要读就读原文件。
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -92,7 +105,15 @@ function decryptAuth(file) {
   return doc;
 }
 
-/** 写回 auth-v2.dat（刷新 token 后用，保持与官方客户端同一份文件） */
+/**
+ * 写回 auth-v2.dat。**唯一调用方**是 `auth.js` 的 `adoptOfficialAndRefresh()`
+ * （官方登录态收编兜底），且必须在其「写前重读守卫」通过之后调用——判定清单在
+ * 该函数头注释，裁决理由唯一陈述在 `docs/CHANNEL-QWENWORK.md`「官方登录态收编与
+ * 写回守卫」一节，这里不重抄。日常换票链路不调用它。
+ *
+ * 原子写只保证「不会留下半个文件」，不保证「窗口里没人改过」：跨 await 的
+ * 读-改-写要靠调用方的重读守卫，不靠这里。
+ */
 function encryptAuth(doc, file) {
   const target = file || path.join(USER_DATA_DIR(), 'auth-v2.dat');
   const nonce = crypto.randomBytes(12);

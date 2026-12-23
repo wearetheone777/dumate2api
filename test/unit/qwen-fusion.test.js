@@ -64,16 +64,51 @@ function failingOnce(status, errorCode) {
 test('exchange: refresh 失效但 access 仍在有效期时，错误文案带「仍可用到」', async () => {
   const r = await auth.exchange(
     { refreshToken: 'old', expiresAt: FUTURE_EXP },
-    { deps: { exchangeOnce: failingOnce(401, 'INVALID_REFRESH_TOKEN') } },
+    {
+      deps: {
+        exchangeOnce: failingOnce(401, 'INVALID_REFRESH_TOKEN'),
+        // 必须注入 credentials：不注就走真模块 → decryptAuth 真读
+        // %APPDATA%\QwenWorkCN\auth-v2.dat，而 credentials.aesKey() 会起 PowerShell
+        // 子进程 —— 在装有千问客户端的机器上让 npm test 变慢且结果机器相关。
+        // 本仓纪律见 docs/TEST-INDEX.md 开头（测试必须钉住环境）。
+        credentials: {
+          decryptAuth: () => { throw new Error('不应读取官方文件'); },
+          encryptAuth: () => { throw new Error('不应写回'); },
+        },
+      },
+    },
   );
   assert.strictEqual(r.ok, false);
   assert.ok(r.error.includes('仍可用到'), `文案应有剩余时间: ${r.error}`);
   assert.ok(r.error.includes('网关请求暂不受影响'));
 });
 
+// 收编写回守卫的桩：让 decryptAuth 按调用次序返回不同 doc。
+// 第 1 次 = 收编时读，第 2 次 = 换票成功后的写前重读。
+// 数组耗尽后重复最后一个（多数用例只关心前两次）。
+function credStub(docs, over = {}) {
+  let i = 0;
+  const reads = [];
+  const writes = [];
+  const next = typeof docs === 'function' ? docs : () => docs[Math.min(i, docs.length - 1)];
+  return Object.assign({
+    reads,
+    writes,
+    decryptAuth: () => {
+      const d = next(i);
+      reads.push(d);
+      i++;
+      if (d instanceof Error) throw d;
+      return d;
+    },
+    encryptAuth: (doc) => writes.push(doc),
+  }, over);
+}
+
 test('exchange: 401 且官方 refreshToken 已轮换 → 收编成功并写回官方文件', async () => {
   let calls = 0;
-  const writes = [];
+  // 两次读返回同一份：写前重读守卫通过 → 允许写回
+  const cred = credStub([{ token: 'official-at', refreshToken: 'official-new-rt', user: { id: 'u1' } }]);
   const r = await auth.exchange(
     { id: 1, refreshToken: 'old-rt', expiresAt: FUTURE_EXP },
     {
@@ -84,19 +119,128 @@ test('exchange: 401 且官方 refreshToken 已轮换 → 收编成功并写回�
           assert.strictEqual(a.refreshToken, 'official-new-rt', '第二次刷新应使用官方 refreshToken');
           return { ok: true, patch: { accessToken: 'new-at', refreshToken: 'rotated-rt', expiresAt: Date.now() + 60000 } };
         },
-        credentials: {
-          decryptAuth: () => ({ token: 'official-at', refreshToken: 'official-new-rt', user: { id: 'u1' } }),
-          encryptAuth: (doc) => writes.push(doc),
-        },
+        credentials: cred,
       },
     },
   );
   assert.strictEqual(r.ok, true);
   assert.strictEqual(r.patch.adoptedFrom, 'official-desktop');
   assert.strictEqual(r.patch.accessToken, 'new-at');
-  assert.strictEqual(writes.length, 1, '收编后应写回官方 auth-v2.dat');
-  assert.strictEqual(writes[0].refreshToken, 'rotated-rt', '写回的是轮换后的新 refreshToken');
-  assert.strictEqual(writes[0].user.id, 'u1', '官方文件的其它字段保留');
+  assert.strictEqual(cred.reads.length, 2, '收编读一次 + 写前重读一次');
+  assert.strictEqual(cred.writes.length, 1, '收编后应写回官方 auth-v2.dat');
+  assert.strictEqual(cred.writes[0].refreshToken, 'rotated-rt', '写回的是轮换后的新 refreshToken');
+  assert.strictEqual(cred.writes[0].user.id, 'u1', '官方文件的其它字段保留');
+});
+
+// 写前重读守卫（2026-12-24 P1-3）：换票是 30s 量级的网络往返，官方客户端若在这
+// 个窗口里自己刷新过，我们的 rename 会把它的更新整份打回旧值。
+test('exchange: 换票期间官方文件被客户端改写（RT 变了）→ 放弃写回，收编结果不变', async () => {
+  let calls = 0;
+  const logs = [];
+  const cred = credStub([
+    { token: 'official-at', refreshToken: 'official-new-rt', user: { id: 'u1' } },
+    // 重读：官方自己刷新过了，RT 已是第三方新值
+    { token: 'client-new-at', refreshToken: 'client-rotated-rt', user: { id: 'u1' } },
+  ]);
+  const r = await auth.exchange(
+    { id: 1, refreshToken: 'old-rt', expiresAt: FUTURE_EXP },
+    {
+      deps: {
+        exchangeOnce: async () => {
+          calls++;
+          if (calls === 1) return failingOnce(401)();
+          return { ok: true, patch: { accessToken: 'new-at', refreshToken: 'rotated-rt', expiresAt: Date.now() + 60000 } };
+        },
+        credentials: cred,
+        log: (m) => logs.push(m),
+      },
+    },
+  );
+  assert.strictEqual(calls, 2, '守卫只拦写回，不拦换票本身');
+  assert.strictEqual(r.ok, true, '放弃写回不影响收编本身（自持存档照样落盘）');
+  assert.strictEqual(r.patch.adoptedFrom, 'official-desktop');
+  assert.strictEqual(r.patch.refreshToken, 'rotated-rt', '返回的 patch 形状不变（chat.js 依赖）');
+  assert.strictEqual(cred.writes.length, 0, '官方已有新值时绝不能覆盖回去');
+  assert.strictEqual(logs.length, 1, `放弃写回要有可见日志: ${JSON.stringify(logs)}`);
+  assert.ok(/未写回/.test(logs[0]), `日志应说明未写回: ${logs[0]}`);
+});
+
+test('exchange: 写前重读失败（文件被删/改坏）→ 放弃写回并记日志，收编结果不变', async () => {
+  let calls = 0;
+  const logs = [];
+  // 第 1 次读到好 doc，第 2 次重读抛错
+  const cred = credStub([
+    { token: 'official-at', refreshToken: 'official-new-rt', user: { id: 'u1' } },
+    new Error('auth-v2.dat 不存在'),
+  ]);
+  const r = await auth.exchange(
+    { id: 1, refreshToken: 'old-rt', expiresAt: FUTURE_EXP },
+    {
+      deps: {
+        exchangeOnce: async () => {
+          calls++;
+          if (calls === 1) return failingOnce(401)();
+          return { ok: true, patch: { accessToken: 'new-at', refreshToken: 'rotated-rt' } };
+        },
+        credentials: cred,
+        log: (m) => logs.push(m),
+      },
+    },
+  );
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(cred.writes.length, 0, '不知道官方那份现在是什么状态 → 宁可不写');
+  assert.ok(logs.some((m) => /重读失败/.test(m)), `日志应带重读失败原因: ${JSON.stringify(logs)}`);
+});
+
+test('exchange: 写回抛异常（模拟 EPERM）→ 收编仍返回 ok，但产生可见日志', async () => {
+  const logs = [];
+  let calls = 0;
+  const cred = credStub([{ token: 'official-at', refreshToken: 'official-new-rt', user: { id: 'u1' } }]);
+  cred.encryptAuth = () => { throw new Error('EPERM: operation not permitted'); };
+  const r = await auth.exchange(
+    { id: 1, refreshToken: 'old-rt', expiresAt: FUTURE_EXP },
+    {
+      deps: {
+        exchangeOnce: async () => {
+          calls++;
+          if (calls === 1) return failingOnce(401)();
+          return { ok: true, patch: { accessToken: 'new-at', refreshToken: 'rotated-rt' } };
+        },
+        credentials: cred,
+        log: (m) => logs.push(m),
+      },
+    },
+  );
+  assert.strictEqual(r.ok, true, '写回失败不能把收编判成失败（行为与改动前一致）');
+  assert.strictEqual(r.patch.adoptedFrom, 'official-desktop');
+  assert.strictEqual(logs.length, 1, `写回失败不能再静默吞掉: ${JSON.stringify(logs)}`);
+  assert.ok(logs[0].includes('EPERM'), `日志要带原始 e.message: ${logs[0]}`);
+});
+
+// 上游拒绝的另一种原文措辞（invalid_grant）。此前只有 INVALID_REFRESH_TOKEN + 401
+// 那条路径被测过，而那条不注 credentials。判据层守卫在 credential-retired.test.js，
+// 这里补的是「措辞 → adopt 全链路走通」。
+test('exchange: 400 + invalid_grant 措辞 → 同样触发收编全链路并写回', async () => {
+  let calls = 0;
+  const cred = credStub([{ token: 'official-at', refreshToken: 'official-new-rt' }]);
+  const r = await auth.exchange(
+    { id: 1, refreshToken: 'old-rt', expiresAt: FUTURE_EXP },
+    {
+      deps: {
+        exchangeOnce: async () => {
+          calls++;
+          if (calls === 1) {
+            return { ok: false, error: '换票失败（invalid_grant:refresh token 已失效）', expired: true, status: 400, errorCode: 'invalid_grant' };
+          }
+          return { ok: true, patch: { accessToken: 'new-at', refreshToken: 'rotated-rt' } };
+        },
+        credentials: cred,
+      },
+    },
+  );
+  assert.strictEqual(r.ok, true, 'invalid_grant 也是明确拒绝，应走收编');
+  assert.strictEqual(r.patch.adoptedFrom, 'official-desktop');
+  assert.strictEqual(cred.writes.length, 1);
 });
 
 test('exchange: 官方 refreshToken 与存档相同（没重新登录）→ 不收编', async () => {

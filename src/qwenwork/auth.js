@@ -366,18 +366,39 @@ async function exchangeOnce(a) {
  * **重新登录过**，它的 auth-v2.dat 里就有一份我们没有的新 refresh token——
  * 收编过来再刷一次，账号就不需要人工重新走 device flow。
  *
- * 收编成功后**必须把轮换出的新 token 写回官方文件**：refresh token 是轮换的，
- * 我们刷一次，官方客户端手里那份旧的就作废了——不写回去等于把用户从官方
- * 客户端里登出（反向事故）。写回失败只丢日志语义，不影响本次返回。
+ * **为什么保留写回**：裁决全文与「为什么不是删掉写回」在
+ * `docs/CHANNEL-QWENWORK.md`「官方登录态收编与写回守卫」一节（那是裁决理由的
+ * 唯一陈述处；**判定清单以本注释与下方代码为准**，改判定跟着代码走）：
+ * 上游**允许**同一 RT 重复使用
+ * （见本文件 needsRefresh / exchangeOnce 的实测注释），所以不写回**通常**不会把
+ * 官方客户端挤下线——但「旧 RT 何时真正失效」的**宽限期从未实测**，写回是为了
+ * 不把这个未知留给用户的官方登录态。删写回对我们自己无影响（自持存档由
+ * `chat.js` / `keepalive.js` 落盘，与本函数返回的 patch 同形），故它是纯保守选择。
  *
- * 三道防线：
+ * **写前重读守卫**（2026-12-24，P1-3 落地）：换票是一次 30s 量级的网络往返，
+ * 「读 → 换票 → 写」是跨 await 的读-改-写，`encryptAuth` 的原子写只保证不留下
+ * 半个文件，保证不了窗口里没人动过。若官方客户端在这 30 秒里自己刷新过，我们
+ * 那次 rename 会把它的**更新整份打回旧值**（比文件损坏更难查）。所以：
+ *   - 换票成功后**重读一次官方文件**，仅当它的 refreshToken 仍是收编时读到的
+ *     那一份才写回（基底用重读到的 doc，不是首读的旧快照）；
+ *   - RT 变了 → 官方已有新值，我们写回必然是覆盖 → 放弃写回；
+ *   - 重读失败（文件被删/改坏/解不开）→ 同样放弃写回。代价不对称：「不写」最多
+ *     让官方继续依赖那个未测的宽限期；「写」是在不知道对方状态的前提下确定性地
+ *     覆盖它。宁可少写一次。
+ *   - 放弃写回与写回失败**都不改变返回值**：本次收编照样成功、patch 照常落盘。
+ *     以前写回包在 `catch (e) {}` 里静默吞异常，出事零线索，现改为可见日志。
+ *
+ * 三道收编防线（写回守卫之外的）：
  *   - 官方文件读不到 / 解不开 → 不收编（本机没装客户端是常态）；
  *   - refreshToken 与存档相同 → 收编无意义（官方也没重新登录）；
  *   - uid 双侧都有且不一致 → 官方登录的是**另一个账号**，收编会张冠李戴。
+ *
+ * deps.log（仅测试注入）：日志出口。生产默认 console.warn，与本包其它告警口径一致。
  */
 function adoptOfficialAndRefresh(a, deps = {}) {
   const cred = deps.credentials || require('./credentials');
   const refreshOnce = deps.exchangeOnce || exchangeOnce;
+  const log = deps.log || ((msg) => { console.warn(`[qwenwork] ${msg}`); });
   let doc;
   try { doc = cred.decryptAuth(); } catch (e) { return null; }
   const officialRt = String(doc.refreshToken || doc.refresh_token || '');
@@ -389,16 +410,32 @@ function adoptOfficialAndRefresh(a, deps = {}) {
     // 带上官方 access token 一起试：它可能仍然有效，能省一次「刷新再失败」
     const retry = await refreshOnce({ ...a, refreshToken: officialRt, accessToken: officialTok });
     if (!retry.ok) return null;
-    try {
-      cred.encryptAuth({
-        ...doc,
-        token: retry.patch.accessToken,
-        refreshToken: retry.patch.refreshToken || officialRt,
-        expiresAt: retry.patch.expiresAt
-          ? new Date(retry.patch.expiresAt).toISOString()
-          : doc.expiresAt,
-      });
-    } catch (e) { /* 写回失败不影响收编结果（下次刷新会再对齐） */ }
+    // 写前重读：见函数头「写前重读守卫」
+    let latest = null;
+    let rereadErr = '';
+    try { latest = cred.decryptAuth(); } catch (e) { rereadErr = e.message; }
+    const latestRt = String((latest && (latest.refreshToken || latest.refresh_token)) || '');
+    if (!latest || latestRt !== officialRt) {
+      // 官方文件在换票窗口里变了（或读不到）→ 放弃写回，只留日志。
+      log(`千问收编：未写回官方 auth-v2.dat（${rereadErr
+        ? `重读失败：${rereadErr}`
+        : '换票期间官方文件已被客户端改写'}）；自持存档照常生效`);
+    } else {
+      try {
+        // 基底用重读到的 latest（此刻与 doc 等价，但若官方只改了别的字段，
+        // 我们就不该把那个字段一并打回去）
+        cred.encryptAuth({
+          ...latest,
+          token: retry.patch.accessToken,
+          refreshToken: retry.patch.refreshToken || officialRt,
+          expiresAt: retry.patch.expiresAt
+            ? new Date(retry.patch.expiresAt).toISOString()
+            : latest.expiresAt,
+        });
+      } catch (e) {
+        log(`千问收编：写回官方 auth-v2.dat 失败（${e.message}）；不影响本次收编结果`);
+      }
+    }
     return { ok: true, patch: { ...retry.patch, adoptedFrom: 'official-desktop' } };
   })();
 }
