@@ -255,7 +255,7 @@ Claude Code ── Anthropic ───────┼──→ 网关 :9080 ─�
 | `POST /v1/responses` 或 `/responses` | 全量翻译（Responses ↔ Chat），Codex CLI 0.155+ 只认 `wire_api="responses"` |
 | `POST /v1/messages` 或 `/messages` 或 `/api/v1/messages` | 全量翻译 Anthropic ↔ OpenAI |
 | `POST .../count_tokens` | `字符数/4` 估算（`String.length`，汉字与 ASCII 同等计 1），仅供客户端算上下文预算 |
-| `GET/POST /v1beta/models/...` | Google Generative Language 翻译 |
+| `GET/POST /v1beta/models/...` | Google Generative Language 翻译。**`GET /v1beta/models` 的清单与 `/v1/models` 同一个构建函数**（`buildModelRows`，P1-4）：五通道 + 路由组 + 清单名 + 可用性探针判死 + hiddenModels + key 通道绑定全部共用一份判据，不再各写一份。带通道前缀的调用名含 `/`（`models/qwen/pro`），路径正则刻意用 `([^:?]+)` 而不是 `([^/:?]+)`——排掉斜杠会把名字截断成 `qwen` 撞 `unknown_channel`。`dumate-points` 伪模型不在这里列（只有 OpenAI / Anthropic 入口有 `handlePointsModel`），列出来等于给客户端一个选了必失败的名字 |
 
 **裸路径 `/messages` 必须保留**：Claude Code 打的是不带 `/v1` 的路径，只认带前缀的版本会直接 404。
 

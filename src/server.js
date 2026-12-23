@@ -1321,7 +1321,24 @@ async function handleKeyUsage(req, res) {
   });
 }
 
-async function handleOpenAIModels(req, res) {
+// ==================== 模型清单（单一事实源）====================
+//
+// `/v1/models` 与 `/v1beta/models` 共用这一个构建函数。以前 /v1beta/models 是
+// 硬编码的 4 个名字（`models/glm-5` + 三个 proxy 别名），而 /v1/models 那 300 行
+// 已经把五通道、路由组、清单名、可用性探针判死、hiddenModels 全算过一遍——
+// 两份清单各自维护的结果就是「Google 形态客户端（含 SDK 自动列模型）看到的
+// 目录是错的」：实际能用的五通道一个不列，列出来的两个还只是别名。
+//
+// 刻意**不**在这里做的两件事：
+//   - 不做协议形状转换（OpenAI 的 {id} / Google 的 {name:'models/x'} 各自在
+//     handler 里转）。清单内容只有一份，形状由各协议的规范决定。
+//   - 不裁字段。`realOf`/`dumate`/`metaSource` 这些是本仓给 cc-switch 加的
+//     扩展字段，Google 侧用不到但不冲突，统一在出口映射时丢掉。
+//
+// @param {{apiKeyChannel?:string, dropIds?:Set<string>}} [opts]
+//   `apiKeyChannel` = key 绑定的通道（与对话侧 channel_not_allowed 同口径）
+//   `dropIds` = 显式不列的调用名（用于「本协议入口接不住」的伪模型）
+async function buildModelRows(opts = {}) {
   // 条目来自 modelmap（可经管理端编辑），不再硬编码：
   // 之前这里的列表与 anthropic.js 的 MODEL_MAP 各写一份，会各自漂移。
   const cfg = modelmap.load();
@@ -1609,13 +1626,25 @@ async function handleOpenAIModels(req, res) {
   // 列表里选了别的通道的模型，请求时才撞 403，体验割裂。未绑定/未开鉴权
   // 时维持全量（现状）。qianfan/ 的通道归属是 dumate（同一份凭证），所以
   // dumate key 的列表里带 qianfan-raw 分组。
-  if (req._apiKey && req._apiKey.channel) {
-    const bound = req._apiKey.channel;
+  const bound = opts.apiKeyChannel || '';
+  if (bound) {
     data = data.filter((m) => {
       try { return (require('./upstream-router').resolve(m.id).channel || '') === bound; }
       catch (e) { return false; }
     });
   }
+  // 显式剔除：某些调用名在本协议入口没有对应处理器（见 buildModelRows 调用方）
+  if (opts.dropIds && opts.dropIds.size) {
+    data = data.filter((m) => !opts.dropIds.has(String(m.id)));
+  }
+
+  return data;
+}
+
+async function handleOpenAIModels(req, res) {
+  const data = await buildModelRows({
+    apiKeyChannel: (req._apiKey && req._apiKey.channel) || '',
+  });
   sendJSON(res, 200, { object: 'list', data });
 }
 
@@ -2470,15 +2499,36 @@ async function handleAnthropicCountTokens(req, res) {
 // ==================== Google Generative Language (v1beta) Compatible Endpoints ====================
 
 async function handleGoogleModels(req, res) {
-  const models = [
-    { name: 'models/glm-5', displayName: 'GLM-5', supportedGenerationMethods: ['generateContent', 'streamGenerateContent'] },
-    { name: 'models/model-text', displayName: 'DuMate text', supportedGenerationMethods: ['generateContent', 'streamGenerateContent'] },
-    { name: 'models/claude-3-5-sonnet-20241022', displayName: 'Claude 3.5 Sonnet (proxy)', supportedGenerationMethods: ['generateContent', 'streamGenerateContent'] },
-    { name: 'models/gpt-4o', displayName: 'GPT-4o (proxy)', supportedGenerationMethods: ['generateContent', 'streamGenerateContent'] },
-  ];
-  // hiddenModels 热配置（F5）：与 /v1/models 同一过滤口径（applyHiddenModels
-  // 自剥 'models/' 前缀比对裸名，读不到配置时原样返回）
-  sendJSON(res, 200, { models: livecfg.applyHiddenModels(models) });
+  // 清单来自与 /v1/models **同一个构建函数**（P1-4）：五通道、路由组、桌面清单名、
+  // 可用性探针判死、hiddenModels、key 通道绑定全部共用一份判据。
+  // 以前这里是硬编码的 4 个名字——generateContent 早已支持五通道分流，
+  // 而列表一个都不列，Google 形态客户端（含 SDK 的自动列模型）拿到的是错目录。
+  //
+  // dropIds 的原因：dumate-points 是「零消耗读余额」伪模型，只有 OpenAI 与
+  // Anthropic 两个入口有拦截处理器（handlePointsModel）。列在这里而
+  // generateContent 接不住，等于给客户端埋一个「选了必失败」的名字——
+  // 与「只列调得通的」这条既有纪律（TRAE 宝只列两个实测可通模型）同一个标准。
+  const rows = await buildModelRows({
+    apiKeyChannel: (req._apiKey && req._apiKey.channel) || '',
+    dropIds: new Set([dumatePoints.NAME]),
+  });
+  const gen = ['generateContent', 'streamGenerateContent'];
+  const models = rows.map((m) => ({
+    // Google 的模型名必须是 `models/<id>` 形状。带通道前缀的名字（`qwen/pro`）
+    // 会含 `/` → `models/qwen/pro`；路径解析的正则是 `([^:?]+)`（不排除 `/`），
+    // 所以能整段取回，见 handleGoogleGenerateContent 的调用点注释。
+    name: `models/${m.id}`,
+    displayName: m.name || m.id,
+    supportedGenerationMethods: gen,
+    // 通道归属与调用名**显式带出**：客户端按 `models/<x>` 反推通道会把
+    // `models/qwen/pro` 读成通道 `models`。owned_by 是 OpenAI 侧字段名，
+    // 这里保留同名是为了让两个入口的调试输出能直接对照。
+    owned_by: m.owned_by,
+    model_call_name: m.id,
+  }));
+  // hiddenModels 已在 buildModelRows 里按 {id} 形状过滤过（applyHiddenModels
+  // 比对裸名），这里不再重复过滤——重复过滤本身无害，但两处口径迟早漂移。
+  sendJSON(res, 200, { models });
 }
 
 async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
