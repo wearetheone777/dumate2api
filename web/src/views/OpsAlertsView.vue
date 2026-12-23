@@ -1,6 +1,6 @@
 <template>
   <div class="page">
-    <PageHeader title="运维告警" sub="七类规则只读本地事实 · 静默窗与迟滞防狼来了">
+    <PageHeader title="运维告警" sub="规则只读本地事实 · 静默窗与迟滞防狼来了">
       <template #actions>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="refresh">刷新</a-button>
         <a-button v-if="isAdmin" size="small" :loading="evaluating" @click="evaluate(false)">立即评估</a-button>

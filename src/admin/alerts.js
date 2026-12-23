@@ -1,7 +1,9 @@
 // src/admin/alerts.js - 运维告警评估器（调研 P1-6 的规则层）
 //
 // 已有闭环：`notify.js`（五种 webhook）+ `keepalive` 轮末 crit 推送。
-// 这里补的是**规则层**：八类规则、静默窗、迟滞、恢复 resolved_at。
+// 这里补的是**规则层**：规则清单见下方 `RULES`（条数会随批次增加，所以这里
+// 不写死数字——写死的计数是最容易过期的注释，界面副标题上就出现过一次
+// 「七类规则」而实际已有十条的情况）。另含静默窗、迟滞、恢复 resolved_at。
 // 保持只读评估：不打上游、不改账号池；投递由调用方（admin/routes/alerts.js）
 // 走 notify.sendNotify，测试可注入假 sender。
 //
