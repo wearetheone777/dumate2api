@@ -14,7 +14,8 @@
 
 | 形状 | 拼接处 | 说明 |
 |---|---|---|
-| `DUMATE_<CHANNEL>_REPAIR_RETRY` / `DUMATE_<CHANNEL>_HOLD_CAP` | `src/repair.js` 的 `envCaps(prefix)` | 四通道各一套（prefix = `TRAEWORK`/`QWENWORK`/`QODER`/`WORKBUDDY`），互不影响。`REPAIR_RETRY` 可被面板覆盖（`knob(prefix,'retryMax')`），`HOLD_CAP` 只在 env |
+| `DUMATE_<CHANNEL>_REPAIR_RETRY` / `DUMATE_<CHANNEL>_HOLD_CAP` | `src/repair.js` 的 `envCaps(prefix)` | **只有直连四通道**各一套（prefix = `TRAEWORK`/`QWENWORK`/`QODER`/`WORKBUDDY`），互不影响。`REPAIR_RETRY` 可被面板覆盖（`knob(prefix,'retryMax')`），`HOLD_CAP` 只在 env。搭子（`DUMATE_DUMATE_REPAIR_RETRY`）**刻意不存在**——它的链路里没有播报修复，见「搭子」节 |
+| `DUMATE_<CHANNEL>_INFLIGHT_MAX` / `DUMATE_<CHANNEL>_MIN_INTERVAL_MS` | `src/throttle.js` 的 `envNameOf()` → `src/channel-pool.js`（直连四通道）/ `src/web-pool.js`（搭子） | 五通道各一套（含 `DUMATE_DUMATE_*` 双前缀）。面板「通道风控」优先于 env，两边都现读 |
 | `DUMATE_<CHANNEL>_FEFO_DAYS` | `src/expiring.js` 的 `windowDays(channel)` | 临期窗口（天），默认 `dumate 30 / traework 7 / qwenwork 30 / workbuddy 7`，`0` 关闭。**env 每次现读**——Qoder read-idle 当年在模块加载时读死 env 的教训，这里不重犯 |
 | `DUMATE_<CHANNEL>_PICK_STRATEGY` | `src/channel-pool.js` | 选号策略；认 `least-inflight`/`least_inflight`/`lifo` 三种写法，其余按未设。面板 `concurrency.pickStrategy` 优先 |
 | `DUMATE_WORKBUDDY_RESTRICTION_*` 等九项 | `src/workbuddy/runtime.js` | 多数同时有运行期配置落盘 `data/workbuddy-runtime.json`，面板优先于 env |
@@ -84,6 +85,9 @@
 | `DUMATE_CLIENT_SHAPE` | `official`（2026-12-17 探针后切换） | 搭子出站聊天头形状：`official`（默认：官方聊天 UA + 每账号 `bceAccountId` + 虚拟设备头 `X-Dumate-Device-Id` + 每次尝试新 `X-Dumate-Request-Id`/`Traceparent` + `Baggage` + `X-Dumate-Session-Id`）或 `web`（旧形状：`X-Dumate-Client-Type: web` + `X-Dumate-Account-Id: global`，出问题时一键退回）。真机 A/B：两账号 `model-text` 都 200；`ernie-v55-flash-preview`/`doubao-seed-2-1-lite` 在 `official` 下 200（`web` 下 400 required headers invalid），`minimax-m4`/`glm-54` 从 400 变 403 model_access_denied。每次调用现读；设备 ID 落 `web-accounts.json` 的 `deviceId` 字段 |
 | `DUMATE_DESKTOP_VERSION` | `1.0.100` | 搭子 ASR `sessionToken` 请求的 `dumate-version` 头（桌面 console 形态；上游是否校验未实测） |
 | `DUMATE_DUMATE_BODY_DEDUPE` | 未设（关闭） | 设 `1` 开启搭子出站请求体无损去重（`src/body-slim.js`）：只折叠相邻逐字节相同的普通消息/连续重复 system；`tool`/`function`/带 `tool_calls` 的 assistant 永远豁免。默认关（重复消息有时是用户有意为之） |
+| `DUMATE_DUMATE_INFLIGHT_MAX` | `0`（= 池默认 4） | **搭子单号在途并发帽**（P1-1，消费点 `src/web-pool.js`）。上游暗改倍率时唯一可操作面是把消耗摊平、别让号被打爆（issue #32）；设 `1` = 单号串行。`0` 与未设同义（0 个在途名额是死锁）。面板「通道风控 → 搭子」优先于本变量 |
+| `DUMATE_DUMATE_MIN_INTERVAL_MS` | `0`（关） | 搭子单号**最小发射间隔**（ms）。判据是「上次被选中发射」的时刻（`pool.js` 的 `last_pick_at`，不是请求结束），所以约束的是节奏不是时长。**只约束新会话首轮**：带 exclude 的故障转移/换号轮完全不看它（否则两个号会变成「没有可用账号」）；且全部候选都在间隔内时**放宽一次照常给号**——搭子号少，硬拦会把「慢点发」变成用户看得见的 503。面板优先于本变量 |
+| （**没有** `DUMATE_DUMATE_REPAIR_RETRY`） | — | 不是遗漏：`retryMax` 喂的是 `src/repair.js` 的**播报修复重试**，而搭子链路（`web-pool.js` / `fallback-web.js`）里根本没有 repair 环节——已 grep 确认只有千问/TRAE/Qoder/WorkBuddy 四个 provider 在用。所以面板与 env 都不给这个旋钮（`throttle.KNOBS_BY_CHANNEL.dumate` 只有两条），设了也不读、写面板会被 strict 清洗拒绝。**将来若给搭子接上播报修复，再同时加旋钮 + 消费点 + 界面列**，别先留个空位 |
 
 ## 千问办公
 

@@ -22,10 +22,13 @@
 //   - softCooldownMs   429 软冷却基数（<=0 或缺省 = 用调用方内置默认）。
 //     消费者：池状态机生产单例（pool.js 的 hotSoftCooldown 门控热读，
 //     测试池不读——保持单测对机器真实配置不敏感）。
-//   - throttle         通道风控旋钮（P1-9）：`{通道: {inflightMax, minIntervalMs,
-//     retryMax}}`。**解析优先级与语义只在 src/throttle.js 里实现一份**，本文件
-//     只负责把这几个数存住。null 值 = 该旋钮回落到 env/默认；提交 `{通道:null}`
-//     = 整条通道重置。消费方：channel-pool（并发/间隔）、repair（短故障重试）。
+//   - throttle         通道风控旋钮（P1-9，P1-1 起含搭子）：
+//     `{通道: {inflightMax, minIntervalMs, retryMax}}`。**解析优先级与语义只在
+//     src/throttle.js 里实现一份**，本文件只负责把这几个数存住。null 值 = 该旋钮
+//     回落到 env/默认；提交 `{通道:null}` = 整条通道重置。消费方：channel-pool
+//     （直四通道的并发/间隔）、web-pool（搭子的并发/间隔）、repair（短故障重试）。
+//     **不是每条通道都有全部三个旋钮**（搭子无 retryMax）——可用性清单见
+//     THROTTLE_KNOBS_BY_CHANNEL，存储形状仍保持全通道一致。
 //   - throttleMaxMs   排队限流冷却上限（全局单值，ms）。0 = 回落 env/默认。
 //   - imageBudget     内联图片上限与压缩（P1-6）：`{maxBytes, maxTotalBytes, maxEdge}`。
 //     maxBytes/maxTotalBytes 单位字节，0 = 不限；maxEdge 是**长边像素**，0 = 不缩。
@@ -47,9 +50,28 @@ const FIELDS = ['recordClientInfo', 'hiddenModels', 'softCooldownMs', 'throttle'
  * 通道风控旋钮的**存储形状**（只存，不解释语义——解释在 src/throttle.js）。
  * 与 `src/throttle.js` 的 CHANNELS/KNOBS 必须一致：两处不一致会让「界面能填、
  * 后端读不到」。单测 test/unit/throttle-config.test.js 锁这条。
+ *
+ * THROTTLE_KNOBS 是**全局词汇表**（env 名与清洗都按它认键），按通道的可用性在
+ * THROTTLE_KNOBS_BY_CHANNEL。它同样必须与 throttle.KNOBS_BY_CHANNEL 一致——
+ * 这里再声明一份而不是 require throttle.js，是因为依赖方向是 throttle → livecfg
+ * （throttle 要读面板值），反向 require 会成环。两份常量的漂移由
+ * test/unit/throttle-dumate.test.js 与 throttle-config.test.js 的清单比对锁住。
  */
-const THROTTLE_CHANNELS = ['qwenwork', 'traework', 'qoder', 'workbuddy'];
+const THROTTLE_CHANNELS = ['dumate', 'qwenwork', 'traework', 'qoder', 'workbuddy'];
 const THROTTLE_KNOBS = ['inflightMax', 'minIntervalMs', 'retryMax'];
+const THROTTLE_KNOBS_BY_CHANNEL = {
+  // 搭子没有 retryMax：它的消费点（src/repair.js 的播报修复）在搭子链路里不存在
+  dumate: ['inflightMax', 'minIntervalMs'],
+  qwenwork: ['inflightMax', 'minIntervalMs', 'retryMax'],
+  traework: ['inflightMax', 'minIntervalMs', 'retryMax'],
+  qoder: ['inflightMax', 'minIntervalMs', 'retryMax'],
+  workbuddy: ['inflightMax', 'minIntervalMs', 'retryMax'],
+};
+
+/** 该通道支持的旋钮（未知通道 = 空数组） */
+function throttleKnobNames(channel) {
+  return (THROTTLE_KNOBS_BY_CHANNEL[String(channel || '')] || []).slice();
+}
 
 function dataDir() {
   return process.env.DUMATE_ADMIN_DATA || path.resolve(__dirname, '..', 'data');
@@ -78,7 +100,10 @@ function defaults() {
   };
 }
 
-/** 把存储里的稀疏 throttle 补成全通道全旋钮形状（null = 未设） */
+/** 把存储里的稀疏 throttle 补成全通道全旋钮形状（null = 未设）。
+ *  **不支持的旋钮也补 null**：存储形状对全通道一致（THROTTLE_KNOBS 是全局词汇表），
+ *  「本通道有没有这个旋钮」由 THROTTLE_KNOBS_BY_CHANNEL 判、由界面按 supported 渲染。
+ *  在存储层裁键会让每个读者各自猜一遍通道差异，那正是清单漂移的起点。 */
 function materializeThrottle(table) {
   const src = (table && typeof table === 'object' && !Array.isArray(table)) ? table : {};
   const out = {};
@@ -163,10 +188,21 @@ function sanitize(patch, { strict = false } = {}) {
           continue;
         }
         const cell = {};
+        const allowed = throttleKnobNames(ch);
         for (const [rawK, rawV] of Object.entries(rawRow)) {
           const k = String(rawK || '').trim();
           if (!THROTTLE_KNOBS.includes(k)) {
             if (strict) throw new Error(`未知旋钮: ${rawK}（可用: ${THROTTLE_KNOBS.join(', ')}）`);
+            continue;
+          }
+          // 该通道不支持的旋钮**不许写值**：写进去后端不消费，界面下次读到一个
+          // 「填了但永远不生效」的数字，比直接报错更难排查。
+          // 但 null（清除）放过——它本就是「没设」，拦下来只会让「重置整条通道」
+          // 这种整体提交莫名其妙地失败（null 不落盘，宽容没有代价）。
+          if (!allowed.includes(k)) {
+            if (strict && rawV !== null) {
+              throw new Error(`throttle.${ch} 不支持 ${k}（本通道可用: ${allowed.join(', ')}）`);
+            }
             continue;
           }
           if (rawV === null) { cell[k] = null; continue; }
@@ -341,7 +377,7 @@ function _resetForTest() {
 }
 
 module.exports = {
-  FILE, FIELDS, THROTTLE_CHANNELS, THROTTLE_KNOBS,
+  FILE, FIELDS, THROTTLE_CHANNELS, THROTTLE_KNOBS, THROTTLE_KNOBS_BY_CHANNEL, throttleKnobNames,
   filePath, defaults, sanitize, mergeInto, materializeThrottle, Load, Store,
   applyHiddenModels, _resetForTest,
 };

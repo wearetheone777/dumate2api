@@ -61,6 +61,18 @@ function routeOf(method, p) {
 test('清单不漂移：livecfg 的存储清单与 throttle.js 的解析清单一致', () => {
   assert.deepStrictEqual([...livecfg.THROTTLE_CHANNELS], [...throttle.CHANNELS]);
   assert.deepStrictEqual([...livecfg.THROTTLE_KNOBS], [...throttle.KNOBS]);
+  // P1-1 起「每通道可用旋钮」也有两份声明（livecfg 不能 require throttle——会成环），
+  // 所以这里逐通道比对。漂移的后果是「清洗放行、后端不消费」的假旋钮。
+  assert.deepStrictEqual(livecfg.THROTTLE_KNOBS_BY_CHANNEL, throttle.KNOBS_BY_CHANNEL,
+    'THROTTLE_KNOBS_BY_CHANNEL 必须与 throttle.KNOBS_BY_CHANNEL 完全一致（含顺序）');
+  for (const ch of throttle.CHANNELS) {
+    assert.deepStrictEqual(livecfg.throttleKnobNames(ch), throttle.knobNamesOf(ch), `${ch} 旋钮清单`);
+  }
+  // 每通道声明必须是全局词汇表的子集，且非空（空 = 这条通道根本没接线）
+  for (const [ch, list] of Object.entries(throttle.KNOBS_BY_CHANNEL)) {
+    assert.ok(list.length, `${ch} 至少要有可用旋钮，否则不该进 CHANNELS`);
+    for (const k of list) assert.ok(throttle.KNOBS.includes(k), `${ch}.${k} 不在全局词汇表`);
+  }
   for (const k of livecfg.FIELDS) {
     assert.ok(!String(k).includes(' '), `FIELDS 项不应含空格: ${k}`);
   }
@@ -68,14 +80,29 @@ test('清单不漂移：livecfg 的存储清单与 throttle.js 的解析清单�
   assert.ok(livecfg.FIELDS.includes('throttleMaxMs'), 'FIELDS 必须含 throttleMaxMs');
 });
 
-test('默认：三个旋钮都回落默认（value=null，source=default）', () => {
+test('默认：可用旋钮都回落默认（value=null，source=default）；不支持的报 unsupported', () => {
   reset();
   for (const ch of throttle.CHANNELS) {
-    for (const k of throttle.KNOBS) {
+    // 按**该通道实际支持的旋钮**断言，而不是拿全局 KNOBS 硬套三条：
+    //  dumate 没有 retryMax，套上去会因为「value 也是 null」而巧合通过，
+    //  把「本通道无此旋钮」和「有但没设」混成一谈——那正是界面会画错的地方。
+    for (const k of throttle.knobNamesOf(ch)) {
       const r = throttle.resolve(ch, k);
+      assert.strictEqual(r.supported, true, `${ch}.${k} 应受支持`);
       assert.strictEqual(r.value, null, `${ch}.${k} 应为未设`);
       assert.strictEqual(r.source, 'default');
-      assert.ok(r.env.startsWith('DUMATE_'), 'en 名要能显示给用户');
+      assert.ok(r.env.startsWith('DUMATE_'), 'env 名要能显示给用户');
+    }
+    // 反向：不在清单里的旋钮必须报 unsupported，且**不能用 0 表达**
+    // （minIntervalMs 的 0 是「显式关断」，拿它当「不存在」会显示成「已关掉间隔」）
+    for (const k of throttle.KNOBS.filter((x) => !throttle.knobNamesOf(ch).includes(x))) {
+      const r = throttle.resolve(ch, k);
+      assert.strictEqual(r.supported, false, `${ch}.${k} 不该受支持`);
+      assert.strictEqual(r.source, 'unsupported');
+      assert.strictEqual(r.value, null, 'unsupported 的 value 必须是 null，不是 0');
+      assert.strictEqual(r.panel, null);
+      assert.strictEqual(r.envValue, null, 'unsupported 的 env 不读——后端不消费它');
+      assert.strictEqual(throttle.knob(ch, k), null, 'knob() 对 unsupported 回 null（消费方用自己的默认）');
     }
   }
 });
@@ -152,6 +179,10 @@ test('非法输入：未知通道/旋钮、非法数值在接口侧抛错（stri
   assert.throws(() => livecfg.Store({ throttle: { qoder: { bogus: 1 } } }), /未知旋钮/);
   assert.throws(() => livecfg.Store({ throttle: { qoder: { inflightMax: -1 } } }), /非负/);
   assert.throws(() => livecfg.Store({ throttle: { qoder: { inflightMax: 'abc' } } }), /非负/);
+  // P1-1：通道不支持的旋钮同样不静默写入（写了就是「界面能填、后端不消费」）
+  assert.throws(() => livecfg.Store({ throttle: { dumate: { retryMax: 3 } } }), /dumate 不支持 retryMax/);
+  const lenient = livecfg.sanitize({ throttle: { dumate: { retryMax: 3, inflightMax: 2 } } });
+  assert.deepStrictEqual(lenient.throttle, { dumate: { inflightMax: 2 } }, '非 strict：丢弃不支持项、保留支持项');
   // 磁盘宽容：坏字段不炸进程，整项丢弃
   const clean = livecfg.sanitize({ throttle: { nope: { x: 1 }, qoder: { inflightMax: 'abc', minIntervalMs: 7 } } });
   assert.deepStrictEqual(clean.throttle, { qoder: { minIntervalMs: 7 } });
@@ -223,14 +254,44 @@ test('管理端 GET /throttle：报「生效值 + 来源 + 兜底」，不只是
   assert.strictEqual(body.throttleMaxMs.value, 40000);
   const qoder = body.channels.find((c) => c.channel === 'qoder');
   assert.strictEqual(qoder.label, 'Qoder', '标签来自 channels.js 单一来源');
-  assert.strictEqual(qoder.knobs.inflightMax.source, 'panel');
-  assert.strictEqual(qoder.knobs.inflightMax.effective, 2);
-  assert.strictEqual(qoder.knobs.minIntervalMs.source, 'env');
-  assert.strictEqual(qoder.knobs.minIntervalMs.effective, 900);
-  assert.strictEqual(qoder.knobs.retryMax.source, 'default');
-  assert.strictEqual(qoder.knobs.retryMax.effective, 1, '未设时兜底是 repair 的默认 1（单一来源）');
+  // knobs 是**数组主形状**（前端照它渲染，顺序 = throttle.KNOBS）
+  assert.ok(Array.isArray(qoder.knobs), 'knobs 必须是数组');
+  assert.deepStrictEqual(qoder.knobs.map((k) => k.name), [...throttle.KNOBS]);
+  const inflight = qoder.byName.inflightMax;
+  assert.strictEqual(inflight.source, 'panel');
+  assert.strictEqual(inflight.effective, 2);
+  assert.strictEqual(inflight.supported, true);
+  assert.strictEqual(qoder.byName.minIntervalMs.source, 'env');
+  assert.strictEqual(qoder.byName.minIntervalMs.effective, 900);
+  assert.strictEqual(qoder.byName.retryMax.source, 'default');
+  assert.strictEqual(qoder.byName.retryMax.effective, 1, '未设时兜底是 repair 的默认 1（单一来源）');
   const trae = body.channels.find((c) => c.channel === 'traework');
-  assert.strictEqual(trae.knobs.inflightMax.fallback, 4, '并发帽兜底是池默认');
+  assert.strictEqual(trae.byName.inflightMax.fallback, 4, '并发帽兜底是池默认');
+  // 对象形态的兼容读取仍然可用（旧调用方按 knobs[knobName] 取）
+  assert.strictEqual(qoder.knobs[0].name, 'inflightMax');
+});
+
+test('管理端 GET /throttle：搭子行存在、retryMax 标 unsupported、文案随响应下发', () => {
+  reset();
+  const res = fakeRes();
+  routeOf('GET', '/throttle').handler({ res });
+  const body = res.out.body;
+  const dumate = body.channels.find((c) => c.channel === 'dumate');
+  assert.ok(dumate, '搭子必须出现在风控面板里（P1-1 的立项理由）');
+  assert.strictEqual(dumate.byName.inflightMax.supported, true);
+  assert.strictEqual(dumate.byName.minIntervalMs.supported, true);
+  const retry = dumate.byName.retryMax;
+  assert.strictEqual(retry.supported, false);
+  assert.strictEqual(retry.source, 'unsupported');
+  // 关键：不支持 ≠ 已关断。若这里给 0，界面会显示「间隔/重试已关」的假事实
+  assert.strictEqual(retry.value, null);
+  assert.strictEqual(retry.effective, null, '不支持的旋钮不报生效值（报数字=宣称它在生效）');
+  assert.strictEqual(retry.fallback, 1);
+  assert.ok(typeof body.knobLabels?.inflightMax === 'string' && body.knobLabels.inflightMax,
+    '表头文案由后端给，前端不硬编码');
+  assert.ok(body.knobLabels.retryMax && body.knobLabels.minIntervalMs);
+  assert.match(body.knobHint.dumate, /无短故障重试/, '通道提示要说清为什么少一列');
+  assert.deepStrictEqual(body.knobs, [...throttle.KNOBS]);
 });
 
 test('管理端 POST /pool-revive：只复位本通道账号，未知通道 400', () => {
@@ -240,16 +301,29 @@ test('管理端 POST /pool-revive：只复位本通道账号，未知通道 400'
   const res = fakeRes();
   routeOf('POST', '/pool-revive').handler({ res, body: { channel: 'traework' } });
   assert.strictEqual(res.out.status, 200);
+  assert.strictEqual(res.out.body.scope, 'prefix:traework:');
   const st = Object.fromEntries((pool.snapshot() || []).map((r) => [r.id, r.state]));
   assert.strictEqual(st['traework:4402'], 'healthy', '本通道应复位');
   assert.strictEqual(st['qoder:4401'], 'disabled', '别的通道不该被顺手复位');
   assert.strictEqual(res.out.body.revived, 1);
 
+  // P1-1：dumate 进 CHANNELS 后能通过校验，且按「非直连前缀」匹配网页池账号
+  pool.disable('4403', '测试禁用');
+  const dres = fakeRes();
+  routeOf('POST', '/pool-revive').handler({ res: dres, body: { channel: 'dumate' } });
+  assert.strictEqual(dres.out.status, 200, '搭子现在要能通过');
+  assert.strictEqual(dres.out.body.scope, 'web-pool', '如实说明用了哪种匹配');
+  const st2 = Object.fromEntries((pool.snapshot() || []).map((r) => [r.id, r.state]));
+  assert.strictEqual(st2['4403'], 'healthy', '网页池裸数字 id 要能被复位');
+  assert.strictEqual(st2['qoder:4401'], 'disabled', '仍不该动别的通道');
+  assert.strictEqual(dres.out.body.revived, 1);
+
   const bad = fakeRes();
-  routeOf('POST', '/pool-revive').handler({ res: bad, body: { channel: 'dumate' } });
-  assert.strictEqual(bad.out.status, 400, '网页池通道不归它管，要明确拒绝');
+  routeOf('POST', '/pool-revive').handler({ res: bad, body: { channel: 'nope' } });
+  assert.strictEqual(bad.out.status, 400);
   assert.match(bad.out.body.error, /未知通道/);
 
   // 收尾：别把测试态留在共享池文件里
   pool.revive('qoder:4401');
+  pool.revive('4403');
 });
