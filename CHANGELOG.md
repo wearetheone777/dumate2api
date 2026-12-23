@@ -8,6 +8,69 @@
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-23
+
+> 自 2.4.0 起 17 个提交（53 文件、+3107/−455）：搭子积分消耗可观测化（#32）、
+> 前端系统性巡检第 7~9 轮、viewer 只读角色守卫全量补齐、云端模型名空间归一修复，
+> 以及把前端巡检成果固化成静态不变量的第一版脚本。
+
+### Added
+
+- **搭子实测倍率历史与漂移（#32 积分消耗可观测化）**：`src/dumate-billing.js` 的
+  `saveRateEntry` 维护 `history`（同值去重、封顶 12 条，老缓存首次写入自动补旧值）；
+  新增 `rateSnapshotForTarget`（缓存过期仍带回上次值 + `ageDays` 并标 `stale`）与
+  `driftOf`（当前值 vs 上一条不同值，按口径隔离）；`rateValueForTarget` 语义不变
+  （过期仍 `null`）。模型页表格补 `rateStale` / `ratePrev` / `rateDriftPct` 等字段，
+  变化 ≥5% 显示 ↑/↓% 标签，过期倍率显示「— 已过期」而非「未实测」，tooltip 给上次
+  实测值与时间。新增 7 项单测（`test/unit/dumate-billing.test.js`、
+  `test/unit/model-info-dumate.test.js`）。真机探针（`qwen38-flash`）实测
+  0.106 积分/千out，较 12-07 的 0.0909 **涨 +16.61%**——百度暗改倍率从此可被查证。
+- **请求详情展示上游真实后端**：`/v1/models` 之外的排查面补齐——请求日志详情显示
+  `real_model`（`X-Dumate-Gw-Realmodel`），一眼看穿「别名 → 实际模型」是否被静默改写。
+- **前端静态不变量脚本**（`test/verify-web-invariants.js`，6 项，扫描 `web/src`
+  135 文件 + 扫描器自检）：① axios 错误串只能经 `errText()`（
+  `.response?.data?.error|message` 仅允许在 `utils/errText.ts` 与 `api/client.ts`，
+  任意变量名都抓）；② 每个调用 `.setOption(` 的函数体必须有 `clientWidth` 零宽守卫。
+  由 `npm run verify` 自动发现（现 62 项），替代「真机走查 + 手工 grep」。
+- **dev:mock 覆盖运行日志页**：`web/src/mock/handlers/ops-pages.ts` 增
+  `GET /logs`（与真实 `/api/admin/logs` 同形状，支持 level / channel / keyword 筛选
+  与三频道计数），`/ops?tab=logs` 在假数据模式下可走查。
+
+### Fixed
+
+- **云端模型名空间归一漏判**（`aee0e95`）：桌面端新版 `opencode.json` 清单缩到 18 条
+  （不含 `kimi-k3`），`toCloudModel` 原来只认当前清单，导致 `kimi-k3` 被静默兜底成
+  `model-text`（响应仍是 200，但模型不对）。改为取「当前清单 + 包内默认 33 条 +
+  `data` 快照」的并集，**仅用于云端名空间归一**，不改 `mapModel` 与 `/v1/models`
+  的暴露判据。修 `test/unit/cloud-model-map.test.js`。
+- **viewer 只读角色写入口全量补齐**（`126b629` / `89e1fbf` / `bf64a14` / `2528795`）：
+  隔离管理端 + viewer 账号真机实测发现 WorkBuddy 账号页自动化/护栏/余额巡检开关可编辑、
+  「立即跑一轮/立即巡检一轮」可点、改名/代理/分组图标按钮可开弹窗（服务端会 403，
+  但界面误导）。补齐 4 个账号组件 + 12 个视图的写处理函数入口守卫、`ModelInfoTable`
+  新增 `canClear` prop（TRAE「清缓存重取」对 viewer 隐藏）、`TrashDrawer` /
+  `ChannelPolicyView.revive` / `OpsAlertsView.evaluate` 等残余入口纵深防御，
+  计费探针（`runWbWindowProbe`、Qoder「立即跑一轮」）补 `isAdmin`——这些会花真积分。
+- **前端系统性巡检第 7~9 轮**（`893b6a0` / `7a5eb30` / `2528795`，46 文件）：
+  `PointsView` / `MediaView` 漏 import `LabSelect` 致三个下拉渲染成空元素、
+  `ErrorBanner` 缺 `v-if` 无错也渲染空警告、6 组 ECharts 零宽告警、竞态序号判废
+  （AgentSetup 预览 / CcSwitch 写入 / ServerLogs SSE 回调）、写操作防重入与按钮禁用、
+  错误文案全仓统一走 `errText`（32 个 `.vue`、228 处）、10 处 `aria-label`、
+  `LoginView` 输入框补 `id`/`name`/`autocomplete`。
+- **备份分区标签重复「账号」**（`09e578c`）：后端 `SECTION_TABLE` 的 label 已以「账号」
+  结尾，模板又统一追加标签，渲染成「WorkBuddy 账号账号」；label 已含时不再叠加。
+- **`errText` 漏网同形**（`a2b1d37` / `057989e` / `068b13c`）：12-23 全量替换时扫描只认
+  变量名 `e`，漏掉 `TraeworkAccounts.vue` 的 `e2?.response?.data?.error` 等三处，
+  一并收敛并由静态不变量脚本守住。
+
+### Changed
+
+- **9082/9083 退役后的前端过时文案清理**（`32b793e`）：`ModelsView` / `ReqLogsView`
+  不再把已退役端口当现役入口描述（端口自 2026-11 统一为网关 9080 / 管理端 9081）。
+- **发版手续**：v2.3.0 / v2.4.0 两次发版只改 `main` 的 `package.json`、`CHANGELOG.md`
+  与 `README.md`，未回写 `develop`，导致 develop 连续两个版本落后。本版本起先把
+  `main` 合并回 `develop` 再前移版本号（见 `ac24db2`）。
+
+
 ## [2.4.0] - 2026-12-21
 
 > 自 2.3.0 起 15 个提交：搭子签到 issue #30 桌面头修复、搭子 ASR 语音转写、
