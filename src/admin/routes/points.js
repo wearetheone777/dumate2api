@@ -390,6 +390,26 @@ const routes = [
       }
     },
   },
+  {
+    // 实测倍率账本（2026-12-24，P1 成本可视化 / issue #32）：
+    // 「从哪天开始变贵、涨了多少、哪个后端最贵」的时间序列视图。
+    //
+    // 为什么挂在积分页而不是模型页：模型页给的是**当前值**（一格 tooltip），
+    // 而 issue #32 的诉求是「大概十一月初的时候 2w5 积分还是有 8 亿 token」
+    // 这种**跨周对比**——那需要一条序列，不是一格数字。
+    //
+    // 只读本地缓存，零上游调用、零积分消耗（与 /balance-* 三个视图同一纪律）。
+    method: 'GET',
+    path: '/rate-ledger',
+    handler: ({ res, req }) => {
+      const backend = decodeURIComponent((req.url.match(/[?&]backend=([^&]*)/) || [])[1] || '');
+      const ledger = require('../../dumate-rate-ledger').ledger();
+      if (!backend) return sendJSON(res, 200, ledger);
+      const row = ledger.rows.find((r) => r.backend === backend || (r.aliases || []).includes(backend));
+      return sendJSON(res, row ? 200 : 404, row ? { ok: true, ...row } : { ok: false, error: `账本里没有「${backend}」的实测记录`, count: ledger.rows.length });
+    },
+  },
 ];
 
 module.exports = { routes };
+
