@@ -21,15 +21,55 @@
 // 封顶发生在 upstream-errors 的 classifyType 里，那里不知道通道是谁。硬按
 // 通道分会产生「以为按 Qoder 调了，实际作用于全部通道」的假象。
 //
-// 一致性纪律：`src/channel-pool.js`、`src/repair.js`、`src/upstream-errors.js`
-// 三处消费方**都经本模块取值**，不得再各自读 process.env。
+// 2026-12-24（开发计划 P1-1）：`dumate`（搭子）进 CHANNELS——它是唯一没有可调
+// 节奏的通道（issue #32：上游暗改倍率时唯一能做的只有把消耗摊平）。但旋钮
+// 可用性**按通道声明**（见 KNOBS_BY_CHANNEL）：搭子只有 inflightMax 与
+// minIntervalMs 两个，没有 retryMax——`retryMax` 喂的是 src/repair.js 的播报
+// 修复重试，而搭子链路（web-pool / fallback-web）里根本没有 repair 环节。露出
+// 它就是一个「界面能填、后端不消费」的假旋钮，正是本项目最忌的静默不一致。
+// 这两个旋钮的消费点在 `src/web-pool.js`（不是直连通道那套 channel-pool）。
+//
+// 一致性纪律：`src/channel-pool.js`（直连四通道）、`src/web-pool.js`（搭子）、
+// `src/repair.js`、`src/upstream-errors.js` 四处消费方**都经本模块取值**，
+// 不得再各自读 process.env。
 const livecfg = require('./livecfg');
 
-/** 有 channel-pool 接线的直连通道（dumate 走 web-pool，不在此列） */
-const CHANNELS = ['qwenwork', 'traework', 'qoder', 'workbuddy'];
+/**
+ * 有风控旋钮接线的通道。
+ * 顺序与 `channels.def.json` / `src/channels.js` 一致（dumate 在最前）——
+ * `test/unit/throttle-config.test.js` 用 deepStrictEqual 比对 livecfg 的存储
+ * 清单，顺序也是断言对象，三处必须同步。
+ */
+const CHANNELS = ['dumate', 'qwenwork', 'traework', 'qoder', 'workbuddy'];
 
-/** 按通道配置的三个旋钮 */
+/** 全部旋钮名（全局词汇表：env 命名与存储清洗按它认键） */
 const KNOBS = ['inflightMax', 'minIntervalMs', 'retryMax'];
+
+/**
+ * 每通道**实际被消费**的旋钮。不在清单里的组合一律 `source:'unsupported'`：
+ *   - dumate 无 retryMax：搭子链路没有播报修复（repair 只接四个直连 provider），
+ *     并发与间隔由 `src/web-pool.js` 消费；
+ *   - 其余四通道三条全允许（channel-pool 消费并发/间隔，repair 消费重试）。
+ * 用 'unsupported' 而不是 value:0 表达「本通道没这个旋钮」：minIntervalMs 的 0
+ * 是**显式关断**，拿它当「不存在」会让界面显示成「已关掉间隔」。
+ * 与 `src/livecfg.js` 的 THROTTLE_KNOBS_BY_CHANNEL 必须一致（清单不漂移那条单测锁）。
+ */
+const KNOBS_BY_CHANNEL = {
+  dumate: ['inflightMax', 'minIntervalMs'],
+  qwenwork: KNOBS.slice(),
+  traework: KNOBS.slice(),
+  qoder: KNOBS.slice(),
+  workbuddy: KNOBS.slice(),
+};
+
+/** 该通道支持的旋钮名清单（未知通道 = 空） */
+function knobNamesOf(channel) {
+  return (KNOBS_BY_CHANNEL[String(channel || '')] || []).slice();
+}
+
+function isSupported(channel, knob) {
+  return knobNamesOf(channel).includes(String(knob || ''));
+}
 
 /** 旋钮 → 环境变量名（<CH> 为通道 id 大写） */
 function envNameOf(knob, channel) {
@@ -67,34 +107,42 @@ function panelOf(channel, knob) {
 /**
  * 解析一个旋钮。
  *
- * @returns {{value:number|null, source:'panel'|'env'|'default', panel:number|null,
- *            envValue:number|null, env:string}}
+ * @returns {{value:number|null, source:'panel'|'env'|'default'|'unsupported', supported:boolean,
+ *            panel:number|null, envValue:number|null, env:string}}
  *   value=null 表示「本模块不提供兜底」，由消费方用它自己的默认值
  *   （channel-pool 用池默认 4、repair 用共享默认 1）。
+ *   supported=false（source='unsupported'）表示**该通道没有这个旋钮**——消费点
+ *   不存在，不是「没设」。这种情况下 env 名仍然照规则算出来给你（保持
+ *   `DUMATE_<CH>_<KNOB>` 的命名可预测），但**不去读它的值**：一个后端不消费的
+ *   变量填了会让人以为生效了。
  */
-function resolve(channel, knob) {
-  const env = envNameOf(knob, channel);
-  const panel = panelOf(channel, knob);
+function resolve(channel, knobName) {
+  const env = envNameOf(knobName, channel);
+  const supported = isSupported(channel, knobName);
+  if (!supported) {
+    return { value: null, source: 'unsupported', supported: false, panel: null, envValue: null, env };
+  }
+  const panel = panelOf(channel, knobName);
   const envValue = envNum(env);
-  const zeroIsMeaningful = knob !== 'inflightMax';
+  const zeroIsMeaningful = knobName !== 'inflightMax';
   if (panel != null && (panel > 0 || zeroIsMeaningful)) {
     // 面板 > 0 一律生效；面板 0 只在「0 有意义」的旋钮上生效（显式关断）
-    return { value: panel, source: 'panel', panel, envValue, env };
+    return { value: panel, source: 'panel', supported: true, panel, envValue, env };
   }
-  if (envValue != null) return { value: envValue, source: 'env', panel, envValue, env };
-  return { value: null, source: 'default', panel, envValue, env };
+  if (envValue != null) return { value: envValue, source: 'env', supported: true, panel, envValue, env };
+  return { value: null, source: 'default', supported: true, panel, envValue, env };
 }
 
-/** 只要值（消费方用）。null = 交回调用方默认 */
+/** 只要值（消费方用）。null = 交回调用方默认（含「本通道无此旋钮」） */
 function knob(channel, knobName) {
   return resolve(channel, knobName).value;
 }
 
-/** 该通道三个旋钮的完整解析结果（管理端展示「为什么是现在这个值」用） */
+/** 该通道旋钮的完整解析结果（管理端展示「为什么是现在这个值」用） */
 function channelRow(channel) {
   const knobs = {};
   for (const k of KNOBS) knobs[k] = resolve(channel, k);
-  return { channel, knobs };
+  return { channel, knobs, supported: knobNamesOf(channel) };
 }
 
 /** 全部通道的解析结果 */
@@ -118,5 +166,6 @@ function throttleMaxMs() {
 }
 
 module.exports = {
-  CHANNELS, KNOBS, envNameOf, envNum, resolve, knob, channelRow, all, throttleMaxMs,
+  CHANNELS, KNOBS, KNOBS_BY_CHANNEL, knobNamesOf, isSupported,
+  envNameOf, envNum, resolve, knob, channelRow, all, throttleMaxMs,
 };

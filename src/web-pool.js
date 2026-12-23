@@ -23,7 +23,8 @@
 //   5xx/网络  → 熔断计数（连续失败指数退避）
 //   其余 4xx  → 不惩罚（请求本身的问题,故障转移直接终止）
 // 在途帽在 callModel/callModelStream 内 acquire/release；超限返回 busy 标记,
-// 故障转移据此换号而不惩罚该账号。
+// 故障转移据此换号而不惩罚该账号。帽值可按 knob 覆盖（P1-1：面板/env 的
+// dumate.inflightMax），未设时用池默认 4 —— 与加这个闸门之前逐字节等价。
 const https = require('https');
 const http = require('http');
 const crypto = require('crypto');
@@ -32,6 +33,9 @@ const { createSseActivityTracker } = require('./sse-activity');
 const { mergeSetCookies } = require('./cookie');
 const { dumateChatHeaders } = require('./client-shape');
 const accounts = require('./accounts');
+// 节奏旋钮的唯一解析点（面板 > env > 默认）。依赖方向 web-pool → throttle → livecfg，
+// 与直连通道那侧（channel-pool → throttle）同一条，无环。
+const throttle = require('./throttle');
 const { classify } = require('./upstream-errors');
 const pool = require('./pool').pool;
 // FEFO 数据源（写方是管理端 /web-accounts 的临期快照）
@@ -262,10 +266,50 @@ async function getToken(account, force = false, agent = null) {
   }
 }
 
-// 选下一个账号。exclude 用于故障转移时跳过本次已试过的；
-// model/paid 透传给池做模型级负缓存与积分保底判据。
-// 惩罚态判定（冷却/熔断/禁用/暂停/在途满/保底）全在 pool.pick,这里只提供
-// 「启用账号」这个候选集。
+/**
+ * 搭子节奏旋钮（开发计划 P1-1）。
+ *
+ * 解析优先级（面板 > env > 默认）只在 src/throttle.js 里实现一份，本文件只消费：
+ *   - inflightMax    null = 不覆盖，用池默认 4（现网行为）
+ *   - minIntervalMs  null/0 = 关（现网行为）
+ * **每次现读**，不缓存也不在模块加载时定值——管理端 PUT /system/config 落盘后
+ * 下一次选号就该按新值走（热生效锚法照 test/verify-qoder-read-idle.js）。
+ * 搭子没有 retryMax（链路里没有播报修复），throttle 对它返回 unsupported → knob()
+ * 给 null，所以这里也不需要处理它。
+ */
+function inflightMaxOf() {
+  const v = throttle.knob('dumate', 'inflightMax');
+  return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+}
+
+function minIntervalMsOf() {
+  const v = throttle.knob('dumate', 'minIntervalMs');
+  return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+}
+
+/** acquire 的按次覆盖入参：未设 knob 时传 undefined（= 池默认，现网等价） */
+function acquireOpts() {
+  const n = inflightMaxOf();
+  return n ? { inFlightMax: n } : undefined;
+}
+
+/** 候选里「距上次发射不足最小间隔」的 id。
+ *  读池的 lastPickAt 而不是本进程另建一张 Map：判据与 pool.pick 里的 markPick
+ *  **同一个写入点**（选中即记），再加一份等于两处时刻会漂移；且管理端 snapshot
+ *  能看见这个字段（排查「为什么轮到这个号」用得上）。
+ *  注意 last_pick_at 与 pick_seq 一样是**瞬态**（不落盘，见 serializeEntry）：
+ *  重启后从 0 起算 = 第一次选号不受间隔约束，这是可接受的（间隔窗本来就短）。
+ *  不要为了「持久」把它写进池状态文件——那会让每个进程的 pick 节奏互相拉扯，
+ *  而真正的并发闸门是在途帽（in_flight 也是瞬态，同一口径）。 */
+function withinGapIds(ids, minMs, now) {
+  const out = [];
+  for (const id of ids) {
+    const last = pool.lastPickAt(id) || 0;
+    if (now - last < minMs) out.push(id);
+  }
+  return out;
+}
+
 // FEFO：优先消耗临期积分的账号集合（快照由管理端 /web-accounts 顺带写，
 // 读的时候陈旧/为空即返回 null——走普通轮询，行为回到加这个功能之前）。
 // 快照里的账号 id 是字符串（JSON 对象键），pool.pick 的候选是数字 id，转换。
@@ -275,16 +319,49 @@ function fefoIdSet() {
   return new Set([...ids].map(Number));
 }
 
+/**
+ * 选下一个账号。exclude 用于故障转移时跳过本次已试过的；
+ * model/paid 透传给池做模型级负缓存与积分保底判据。
+ * 惩罚态判定（冷却/熔断/禁用/暂停/在途满/保底）全在 pool.pick,这里只提供
+ * 「启用账号」这个候选集。
+ *
+ * 节奏闸门（P1-1）：minIntervalMs 只约束**新会话首轮**（exclude 为空）——
+ * 它要摊平的是「同一时刻向同一账号猛发」的消耗，而故障转移/换号重试是在
+ * **已经试过并排除了**的号之外找下一个，若也受间隔限制，两个号的场景会变成
+ * 「第一个刚发过 → 间隔挡住 → 第二个也在 exclude 里」直接报「没有可用账号」，
+ * 把换号路径误伤成不可用。间隔命中的号并入 exclude 交给池，因此**不产生 429、
+ * 不写惩罚**（与 channel-pool 的 busy 同语义：节奏不是账号的错）。
+ *
+ * 与直连通道刻意不同的一点：channel-pool 全忙时返回 null，这里**放宽为不排除
+ * 再试一次**。理由是搭子只有个位数账号（issue #32 的用户常只有 2 个号），硬拦
+ * 会把「慢一点发」变成用户看得见的 503，而池自身的 pickGapMs 与在途帽仍在生效——
+ * 放宽一次等于退化成加闸门之前的行为，不会放大消耗到危险程度。
+ *
+ * 发射时刻不需要本函数另记：pool.pick 命中时 markPick 已写 last_pick_at。
+ */
 function pick(exclude = new Set(), opts = {}) {
   const ids = accounts.load().accounts
     .filter((a) => a.enabled)
     .map((a) => a.id);
-  const id = pool.pick(ids, {
+  const inFlightMax = inflightMaxOf();
+  const minMs = minIntervalMsOf();
+  const firstRound = !exclude || exclude.size === 0;
+  const gap = (firstRound && minMs) ? withinGapIds(ids, minMs, Date.now()) : [];
+  const optsPick = {
     exclude, model: opts.model, paid: opts.paid,
     // 集合非空时候选被限制在临期账号内（pool.pick 的 expiring 语义）；
     // 临期号不健康时池自动退回全量候选
     expiring: fefoIdSet(),
-  });
+    // 面板/env 设了才覆盖，未设时不传 → 池默认 4（与现网等价）
+    ...(inFlightMax ? { inFlightMax } : {}),
+  };
+  let id = pool.pick(ids, gap.length
+    ? { ...optsPick, exclude: new Set([...(exclude || []), ...gap]) }
+    : optsPick);
+  if (id == null && gap.length) {
+    // 间隔把候选挡空 → 放宽闸门重试一次（取舍见上方注释），不新增 429 分支
+    id = pool.pick(ids, optsPick);
+  }
   if (id == null) return null;
   return { account: accounts.getRaw(id), st: stateOf(id) };
 }
@@ -392,7 +469,8 @@ function failoverSummary(errors, triedSize) {
 // 调云端模型网关。返回 { ok, status, json, raw, account }。
 // 在途帽：并发超限 fast-fail（busy 标记让故障转移换号而不惩罚该账号）。
 async function callModel(account, path, method, body, opts = {}) {
-  if (!pool.acquire(account.id)) {
+  // 在途帽现读 knob（面板 > env > 池默认 4）。不缓存：面板热改要下一次调用即生效
+  if (!pool.acquire(account.id, acquireOpts())) {
     return { ok: false, status: 0, error: '账号在途请求已达上限', busy: true, account };
   }
   try {
@@ -609,7 +687,7 @@ async function streamOnce(account, path, method, body, onChunk, agent, opts) {
 // streamOnce 吞掉（不喂 onChunk、不触发 onStatus），这里强刷 token 重试一次；
 // 重试仍 401 时错误体按原样经 onChunk 交给调用方（真失效重试也没用，不无限循环）。
 async function callModelStream(account, path, method, body, onChunk, opts = {}) {
-  if (!pool.acquire(account.id)) {
+  if (!pool.acquire(account.id, acquireOpts())) {
     return { ok: false, status: 0, error: '账号在途请求已达上限', busy: true, account, streamed: true };
   }
   try {

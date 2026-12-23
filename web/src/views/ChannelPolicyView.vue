@@ -15,9 +15,10 @@
     <a-alert type="info" show-icon>
       <template #message>优先级：本页面板 &gt; 环境变量 &gt; 内置默认</template>
       <template #description>
-        落 <code>{{ file || 'data/livecfg.json' }}</code>，四个网关进程按 mtime 热读，<b>不需要重启</b>。
-        三列的 <b>0 语义不同</b>：并发帽填 0 = 没设（回落到环境变量/池默认 4）；
+        落 <code>{{ file || 'data/livecfg.json' }}</code>，网关 / 管理端 / 遗留 9084 / MCP 各进程按 mtime 热读，<b>不需要重启</b>。
+        各列的 <b>0 语义不同</b>：并发帽填 0 = 没设（回落到环境变量/池默认 4）；
         间隔与重试填 0 = <b>显式关断</b>（穿透环境变量）。清空输入框 = 删除该项配置。
+        <b>列是按通道声明的</b>：标「—（本通道无此旋钮）」的格子后端没有消费点，填了也不会生效。
       </template>
     </a-alert>
 
@@ -29,45 +30,31 @@
         :data-source="rows"
         :columns="columns"
         :loading="loading"
-        :scroll="{ x: 930 }"
+        :scroll="{ x: tableX }"
       >
         <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'inflightMax'">
-            <a-input-number
-              :aria-label="`${record.label} 单号在途上限`"
-              :value="panelOf(record.channel, 'inflightMax')"
-              :min="0"
-              :disabled="!isAdmin"
-              :placeholder="String(record.knobs.inflightMax.fallback)"
-              style="width: 100%"
-              @change="(v: any) => setPanel(record.channel, 'inflightMax', v)"
-            />
-            <SourceLine :knob="record.knobs.inflightMax" />
+          <template v-if="column.key === 'label'">
+            <a-tooltip v-if="rowHint(record)" :title="rowHint(record)">
+              <span>{{ record.label }}</span>
+              <span class="text-xs text-slate-400 ml-1">ⓘ</span>
+            </a-tooltip>
+            <span v-else>{{ record.label }}</span>
           </template>
-          <template v-else-if="column.key === 'minIntervalMs'">
-            <a-input-number
-              :aria-label="`${record.label} 单号最小请求间隔（毫秒）`"
-              :value="panelOf(record.channel, 'minIntervalMs')"
-              :min="0"
-              :step="100"
-              :disabled="!isAdmin"
-              :placeholder="'0（关）'"
-              style="width: 100%"
-              @change="(v: any) => setPanel(record.channel, 'minIntervalMs', v)"
-            />
-            <SourceLine :knob="record.knobs.minIntervalMs" />
-          </template>
-          <template v-else-if="column.key === 'retryMax'">
-            <a-input-number
-              :aria-label="`${record.label} 播报修复重试次数`"
-              :value="panelOf(record.channel, 'retryMax')"
-              :min="0"
-              :disabled="!isAdmin"
-              :placeholder="String(record.knobs.retryMax.fallback)"
-              style="width: 100%"
-              @change="(v: any) => setPanel(record.channel, 'retryMax', v)"
-            />
-            <SourceLine :knob="record.knobs.retryMax" />
+          <template v-else-if="isKnobColumn(column.key)">
+            <template v-if="knobOf(record, String(column.key))">
+              <a-input-number
+                :aria-label="`${record.label} ${knobLabel(String(column.key))}`"
+                :value="panelOf(record.channel, String(column.key))"
+                :min="0"
+                :step="column.key === 'minIntervalMs' ? 100 : 1"
+                :disabled="!isAdmin"
+                :placeholder="knobPlaceholder(record, String(column.key))"
+                style="width: 100%"
+                @change="(v: any) => setPanel(record.channel, String(column.key), v)"
+              />
+              <SourceLine :knob="knobOf(record, String(column.key))!" />
+            </template>
+            <div v-else class="text-xs text-slate-400" style="padding-top: 4px">—（本通道无此旋钮）</div>
           </template>
           <template v-else-if="column.key === 'ops'">
             <a-space>
@@ -89,8 +76,10 @@
         </template>
       </a-table>
       <div class="text-xs text-slate-400 mt-2">
-        「恢复本通道」只复位 <code>{{ '<通道>:' }}</code> 前缀的账号（清冷却 + 熔断 + 禁用 + 暂停），
-        不动其它通道——四通道共用一台池，但故障原因是各自上游给的。
+        「恢复本通道」只复位本通道的账号（清冷却 + 熔断 + 禁用 + 暂停），不动其它通道——
+        五通道共用一台池，但故障原因是各自上游给的。
+        <b>uid 键位有两套</b>：直连四通道是 <code>{{ '<通道>:' }}</code> 前缀，
+        <b>搭子走网页凭证池，账号是裸数字 id</b>，所以它按「非直连前缀」匹配（接口响应的 scope 会如实写）。
         并发帽按<b>账号</b>计（单号在途请求数），不是整条通道的并发。
       </div>
     </a-card>
@@ -237,15 +226,78 @@ const imageBudget = reactive({
 /** 面板里要提交的值：通道 → 旋钮 → 数值 | null */
 const panel = reactive<Record<string, Record<string, number | null>>>({})
 
-const columns = [
-  { title: '通道', dataIndex: 'label', key: 'label', width: 130 },
-  { title: '在途并发帽（每账号）', key: 'inflightMax', width: 200 },
-  { title: '账号最小间隔', key: 'minIntervalMs', width: 200 },
-  { title: '短故障重试次数', key: 'retryMax', width: 200 },
-  { title: '操作', key: 'ops', width: 200 },
-]
+/** 旋钮表头文案的兜底默认。正常由后端 knobLabels 下发（文案与「后端消费不消费」
+ *  是同一件事，硬编码在 Vue 里就会在通道改旋钮时留下过时说法），这份只在读不到时用。 */
+const KNOB_LABEL_FALLBACK: Record<string, string> = {
+  inflightMax: '在途并发帽（每账号）',
+  minIntervalMs: '账号最小间隔（ms）',
+  retryMax: '短故障重试次数',
+}
+const knobLabels = ref<Record<string, string>>({ ...KNOB_LABEL_FALLBACK })
+/** 全部旋钮名（后端 throttle.KNOBS 顺序）。未读到就用兜底顺序 */
+const knobNames = ref<string[]>(['inflightMax', 'minIntervalMs', 'retryMax'])
+/** 通道级说明（后端 knobHint） */
+const knobHint = ref<Record<string, string>>({})
+
+/**
+ * 列**按接口返回的 supported 旋钮动态生成**：某通道少一个旋钮（搭子无 retryMax）
+ * 时该格渲染「—」，而不是给一个填了不生效的输入框。
+ * 列本身是全集（各通道 supported 的并集）——按通道裁列会让同一张表每行列数不同。
+ */
+const columns = computed(() => {
+  type Col = { title: string; key: string; width: number; dataIndex?: string }
+  const cols: Col[] = [
+    { title: '通道', dataIndex: 'label', key: 'label', width: 150 },
+  ]
+  for (const k of knobNames.value) {
+    cols.push({ title: knobLabel(k), key: k, width: 200 })
+  }
+  cols.push({ title: '操作', key: 'ops', width: 200 })
+  return cols
+})
+
+const tableX = computed(() => 150 + 200 * knobNames.value.length + 200)
 
 const rows = computed(() => channels.value)
+
+/** 后端 knobs 兼容两种形状：数组（新，主形状）/ 对象（旧，mock 与老实例仍这样给） */
+function knobsOf(record: any): ThrottleKnob[] {
+  const k = record?.knobs
+  if (Array.isArray(k)) return k
+  if (k && typeof k === 'object') {
+    return Object.keys(k).map((name) => ({ ...k[name], name }))
+  }
+  return []
+}
+
+/** 该通道该旋钮的解析结果；**不支持/不存在时返回 null**（单元格据此画「—」） */
+function knobOf(record: any, name: string): ThrottleKnob | null {
+  const hit = knobsOf(record).find((k) => (k.name || '') === name)
+  if (!hit) return null
+  if (hit.supported === false || hit.source === 'unsupported') return null
+  return hit
+}
+
+function isKnobColumn(key: any): boolean {
+  return knobNames.value.includes(String(key))
+}
+
+function knobLabel(name: string): string {
+  return knobLabels.value[name] || KNOB_LABEL_FALLBACK[name] || name
+}
+
+/** 占位符：并发帽/重试给兜底数字，间隔给「0（关）」——0 的语义不同，不能同一句 */
+function knobPlaceholder(record: any, name: string): string {
+  const k = knobOf(record, name)
+  if (name === 'minIntervalMs') return '0（关）'
+  return String(k?.fallback ?? '')
+}
+
+/** 通道级说明：优先行内 hint，回落到全局 knobHint（旧后端只给其中一种） */
+function rowHint(record: any): string {
+  if (record?.hint) return String(record.hint)
+  return knobHint.value[record?.channel] || ''
+}
 
 /** 生效值 + 来源的一行小字（每个单元格下方） */
 const SourceLine = defineComponent({
@@ -255,7 +307,7 @@ const SourceLine = defineComponent({
       const k = props.knob as ThrottleKnob
       return h('div', { class: 'text-xs mt-1' }, [
         h('span', { class: 'text-slate-400' }, '生效 '),
-        h('b', { class: 'num' }, String(k.effective)),
+        h('b', { class: 'num' }, k.effective == null ? '—' : String(k.effective)),
         h('span', { class: 'text-slate-400', style: 'margin-left:6px' }, `（${sourceLabel(k.source)}）`),
         k.source !== 'panel' && k.panel !== null
           ? h('span', { class: 'text-orange-500', style: 'margin-left:6px' }, '面板值未生效')
@@ -271,6 +323,7 @@ const SourceLine = defineComponent({
 function sourceLabel(s: ThrottleKnob['source']) {
   if (s === 'panel') return '本页面板'
   if (s === 'env') return '环境变量'
+  if (s === 'unsupported') return '本通道无此旋钮'
   return '内置默认'
 }
 /** 生效值换算成 MB 显示（面板用 MB 编辑，后端存字节） */
@@ -324,8 +377,15 @@ async function clearImageCache() {
 }
 
 function resetChannel(channel: string) {
-  if (!panel[channel]) panel[channel] = {}
-  for (const k of ['inflightMax', 'minIntervalMs', 'retryMax']) panel[channel][k] = null
+  const ch = channels.value.find((c) => c.channel === channel)
+  const next: Record<string, number | null> = {}
+  // 只清**本通道支持的旋钮**：给不支持的键提交 null 同样会被后端 strict 清洗
+  // 抛错（未知组合一律拒），整次保存失败
+  for (const item of ch ? knobsOf(ch) : []) {
+    if (!item.name || item.supported === false || item.source === 'unsupported') continue
+    next[item.name] = null
+  }
+  panel[channel] = next
   message.info(`${channel} 已标记为重置，点「保存」后生效`)
 }
 
@@ -342,6 +402,13 @@ async function load() {
     if (seq !== loadSeq) return // 已有更新的请求发出，这次结果作废
     file.value = data.file || ''
     channels.value = data.channels || []
+    // 表头文案与旋钮清单从接口取（后端是「哪条通道有几个旋钮」的单一事实源）；
+    // 读不到时保留兜底，不让表格变成空白列
+    if (Array.isArray(data.knobs) && data.knobs.length) knobNames.value = [...data.knobs]
+    if (data.knobLabels && Object.keys(data.knobLabels).length) {
+      knobLabels.value = { ...KNOB_LABEL_FALLBACK, ...data.knobLabels }
+    }
+    if (data.knobHint) knobHint.value = { ...data.knobHint }
     throttleMaxMs.effective = data.throttleMaxMs?.value ?? 600000
     throttleMaxMs.source = data.throttleMaxMs?.source ?? 'default'
     throttleMaxMs.envValue = data.throttleMaxMs?.envValue ?? null
@@ -364,10 +431,16 @@ async function load() {
       imageForm.totalMb = ib.panel?.maxTotalBytes ? Math.round((ib.panel.maxTotalBytes / (1024 * 1024)) * 100) / 100 : null
     }
     for (const ch of channels.value) {
-      if (!panel[ch.channel]) panel[ch.channel] = {}
-      for (const k of ['inflightMax', 'minIntervalMs', 'retryMax'] as const) {
-        panel[ch.channel][k] = ch.knobs[k].panel
+      // 整行重建，只留**本通道支持的旋钮**：
+      //  - 给不支持的键提交会让后端 strict 清洗抛「dumate 不支持 retryMax」，
+      //    连带同一次保存里别的通道一起失败（一个填不了的格子不该有这种杀伤力）；
+      //  - 只增量赋值会留下上一轮的陈旧键（通道改过旋钮清单时尤甚）。
+      const next: Record<string, number | null> = {}
+      for (const item of knobsOf(ch)) {
+        if (!item.name || item.supported === false || item.source === 'unsupported') continue
+        next[item.name] = item.panel
       }
+      panel[ch.channel] = next
     }
     loaded.value = true
   } catch (e: any) {
@@ -398,11 +471,14 @@ async function save() {
   try {
     const throttle: Record<string, Record<string, number | null>> = {}
     for (const ch of channels.value) {
-      throttle[ch.channel] = {
-        inflightMax: panelOf(ch.channel, 'inflightMax'),
-        minIntervalMs: panelOf(ch.channel, 'minIntervalMs'),
-        retryMax: panelOf(ch.channel, 'retryMax'),
+      // 只提交该通道**支持的旋钮**：后端 strict 清洗会拒不支持的组合，
+      // 带上搭子的 retryMax 会让整次保存 400（连带别的通道一起存不下去）
+      const row: Record<string, number | null> = {}
+      for (const item of knobsOf(ch)) {
+        if (!item.name || item.supported === false || item.source === 'unsupported') continue
+        row[item.name] = panelOf(ch.channel, item.name)
       }
+      throttle[ch.channel] = row
     }
     const patch: any = { throttle }
     // 0 在本项同样表示「未设」；null 与 0 都回落到 env/默认
