@@ -274,16 +274,30 @@ function hasLimits(lim) {
   return !!lim && (Number(lim.requests) > 0 || Number(lim.tokens) > 0);
 }
 
-// 从请求头里取 token。兼容三种客户端习惯：
-// Authorization: Bearer xxx / x-api-key: xxx / api-key: xxx
+// 从请求头里取 token。兼容各客户端习惯：
+// Authorization: Bearer xxx / x-api-key: xxx / api-key: xxx /
+// x-goog-api-key: xxx（Gemini SDK 与 Gemini CLI 默认头，P5 批 A 项）
 function tokenFromHeaders(headers) {
   const h = headers || {};
   const auth = h.authorization || h.Authorization || '';
   const m = /^Bearer\s+(.+)$/i.exec(String(auth).trim());
   if (m) return m[1].trim();
-  const x = h['x-api-key'] || h['api-key'] || h['apikey'];
+  const x = h['x-api-key'] || h['api-key'] || h['apikey'] || h['x-goog-api-key'];
   if (x) return String(x).trim();
   return '';
+}
+
+// 从 URL 查询串取 token：Google 官方 REST 文档与 curl 示例用 `?key=<API_KEY>`。
+// 与头不合并：调用处写成 `tokenFromHeaders(...) || tokenFromQuery(...)`，
+// 头优先；头给了但无效时不回落 query（避免「坏头 + 好 query」神秘通过）。
+// 请求日志只记去 query 的 path（req._logPath），密钥不会进 requests.jsonl。
+function tokenFromQuery(url) {
+  const s = String(url || '');
+  const m = /[?&]key=([^&#]*)/.exec(s);
+  if (!m) return '';
+  let v = m[1];
+  try { v = decodeURIComponent(v); } catch (e) { /* 坏编码按原串 */ }
+  return String(v || '').trim();
 }
 
 // 常时比较任意明文 token（DUMATE2API_KEY 环境变量兜底鉴权用）。
@@ -528,6 +542,7 @@ module.exports = {
   normalizeAccountList,
   accountAllowed,
   tokenFromHeaders,
+  tokenFromQuery,
   tokenMatches,
   hash,
 };

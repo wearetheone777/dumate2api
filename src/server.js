@@ -3482,7 +3482,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(204, {
       ...res._cors,
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-api-key, anthropic-version, anthropic-beta',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-api-key, anthropic-version, anthropic-beta, x-goog-api-key',
     });
     return res.end();
   }
@@ -3649,7 +3649,8 @@ const server = http.createServer(async (req, res) => {
     // 「不鉴权」形态已删除：模型端点一律要求 key（/health /ping 豁免，探活
     // 需要）。鉴权在路由分发之前统一做，避免新增端点漏挂。
     if (url !== '/health' && url !== '/ping') {
-      const token = keysvc.tokenFromHeaders(req.headers);
+      // 头优先于 query（?key= 是 Google REST 传法）；坏头不回落 query。
+      const token = keysvc.tokenFromHeaders(req.headers) || keysvc.tokenFromQuery(req.url);
       let key = keysvc.resolve(token);
       // env 密钥兜底：与登记 key 体系并联，常时比较（keys.tokenMatches）
       if (!key && ENV_API_KEY && keysvc.tokenMatches(token, ENV_API_KEY)) {
