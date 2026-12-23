@@ -190,3 +190,36 @@ test('dumateRows：multimodal 按 target 档位语义判（mm 档位不再恒 fa
   // 档位语义本身：mm target 必须判 true（一旦 mm 进暴露列表不再标错）
   assert.equal(mi.dumateRealOf('dm-auto-model/mm.L0').real, 'deepseek-v4.1-flash-low-latency', 'mm 档位在实测表里，语义判断有数据支撑');
 });
+
+// ---- 2026-12-23（#32）：倍率过期态与漂移字段透出到模型行 ----
+test('dumateRows：过期倍率不进 rate（仍是 null），但 rateStale/上次值/漂移可读', () => {
+  const rateFile = tmp.file('dumate-rate-cache-3.json');
+  process.env.DUMATE_DUMATE_RATE_FILE = rateFile;
+  try {
+    const old = Date.now() - 10 * 24 * 3600 * 1000;
+    // 两次实测：旧的写进历史，新的写当前；再用 10 天前的时刻把当前值也做过期
+    billing.saveRateEntry('model-text', { pointsPerKOut: 4.0, tokens: 'old', measuredAt: old - 86400000 });
+    billing.saveRateEntry('model-text', { pointsPerKOut: 2.0, tokens: 'new', measuredAt: old });
+    const mt = rowOf(mi.dumateRows(), 'deepseek-v4.1-flash-low-latency');
+    assert.equal(mt.rate, null, '过期值不能占 rate 权威位');
+    assert.equal(mt.rateSource, null);
+    assert.equal(mt.rateStale, true);
+    assert.equal(mt.rateStaleValue, 2.0, '上次测到的值要能看见');
+    assert.equal(mt.rateStaleUnit, 'pts/1k_out');
+    assert.equal(mt.rateMeasuredAt, old);
+    assert.equal(mt.rateAgeDays, 10);
+    assert.equal(mt.rateDriftPct, null, '过期态的漂移不展示（fresh 下才有 ratePrev/rateDriftPct）');
+
+    // 新鲜值 + 有历史 → 漂移字段可读
+    billing.saveRateEntry('model-text', { pointsPerKOut: 2.5, tokens: 'fresh' });
+    const fresh = rowOf(mi.dumateRows(), 'deepseek-v4.1-flash-low-latency');
+    assert.equal(fresh.rate, 2.5);
+    assert.equal(fresh.rateStale, false);
+    assert.equal(fresh.rateStaleValue, null);
+    assert.equal(fresh.ratePrev, 2.0);
+    assert.equal(fresh.rateDriftPct, 25, '2.0 → 2.5 是 +25%');
+    assert.ok(/较上次实测/.test(fresh.rateNote), fresh.rateNote);
+  } finally {
+    delete process.env.DUMATE_DUMATE_RATE_FILE;
+  }
+});

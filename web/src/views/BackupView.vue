@@ -3,7 +3,7 @@
     <PageHeader title="备份与还原" sub="表驱动：勾选分区导出 / 预览合并零写盘 / 确认后落盘 — 覆盖全部通道的账号与配置">
       <template #actions>
         <a-button size="small" class="ghost-btn" :loading="loading" @click="loadAll">刷新</a-button>
-        <a-button type="primary" size="small" :disabled="!selected.size" @click="openExportConfirm">导出选中</a-button>
+        <a-button v-if="isAdmin" type="primary" size="small" :disabled="!selected.size" @click="openExportConfirm">导出选中</a-button>
         <TableDensitySwitch />
 </template>
     </PageHeader>
@@ -12,23 +12,27 @@
       <template #message>导出默认脱敏 · 预览零写盘 · 导入按策略合并</template>
       <template #description>
         <div>
-          账号分区的 token/cookie 默认**剥掉**（分区标 redacted）；API Key、管理账户这类
+          账号分区的 token/cookie 默认<b>剥掉</b>（分区标 redacted）；API Key、管理账户这类
           <b>敏感分区</b>不勾「含凭据」直接拒绝导出，勾了还要过一次确认框——明文出网是显式动作。
         </div>
         <div class="mt-1">
           导入先「预览合并」（纯内存、不碰盘），看清 added / overwritten / skipped 再执行；
-          策略：保留本地（默认）/ 覆盖本地 / 保留两者。脱敏备份**覆盖**本地账号时会保留本地凭据字段——
+          策略：保留本地（默认）/ 覆盖本地 / 保留两者。脱敏备份<b>覆盖</b>本地账号时会保留本地凭据字段——
           「备份没带凭据」不等于「账号没有凭据」。
         </div>
       </template>
     </a-alert>
+
+    <a-alert v-if="!isAdmin" type="warning" show-icon
+      message="当前为只读（viewer）角色"
+      description="导出、预览合并与导入都是 POST（服务端会拒绝 viewer）；分区与数量仍可查看。" />
 
     <a-alert v-if="err" type="warning" show-icon :message="err" />
 
     <!-- ========= 分区表 ========= -->
     <a-card :bordered="false" title="分区">
       <template #extra>
-        <a-button size="small" class="ghost-btn" @click="toggleAll">{{ allSelected ? '全不选' : '全选' }}</a-button>
+        <a-button v-if="isAdmin" size="small" class="ghost-btn" @click="toggleAll">{{ allSelected ? '全不选' : '全选' }}</a-button>
       </template>
       <a-table
         :data-source="rows"
@@ -44,13 +48,15 @@
             <a-checkbox
               :aria-label="`选择 ${record.label || record.id}`"
               :checked="selected.has(record.id)"
+              :disabled="!isAdmin"
               @change="(e: any) => togglePick(record.id, e.target.checked)"
             />
           </template>
           <template v-else-if="column.key === 'label'">
             <span>{{ record.label }}</span>
             <a-tag v-if="record.sensitive" color="red" style="margin-left: 6px">敏感</a-tag>
-            <a-tag v-else-if="record.kind === 'accounts'" style="margin-left: 6px">账号</a-tag>
+            <!-- 标签只为区分账号/对象分区；label 已以「账号」结尾时不再叠一个（否则「WorkBuddy 账号账号」） -->
+            <a-tag v-else-if="record.kind === 'accounts' && !String(record.label || '').includes('账号')" style="margin-left: 6px">账号</a-tag>
           </template>
           <template v-else-if="column.key === 'count'">
             <template v-if="record.exists">
@@ -71,7 +77,7 @@
       <div class="space-y-3" style="max-width: 760px">
         <label class="field-line">
           <span class="text-xs text-slate-400">备份文件（dumate2api-backup 信封 JSON）</span>
-          <input type="file" accept=".json,application/json" @change="onFile" />
+          <input type="file" accept=".json,application/json" aria-label="备份文件" :disabled="!isAdmin" @change="onFile" />
           <div v-if="envelope" class="text-xs text-slate-400 mt-1">
             已加载：{{ Object.keys(envelope.sections).length }} 个分区 ·
             生成于 {{ timeText(envelope.generatedAt) }} ·
@@ -81,7 +87,7 @@
 
         <div class="field-line">
           <span class="text-xs text-slate-400">冲突策略（同一分区里已存在的记录/键怎么处置）</span>
-          <a-radio-group v-model:value="policy">
+          <a-radio-group v-model:value="policy" :disabled="!isAdmin">
             <a-radio value="keepLocal">保留本地（默认、最安全）</a-radio>
             <a-radio value="overwrite">覆盖本地（备份里的值赢了）</a-radio>
             <a-radio value="keepBoth">保留两者（仅列表类分区追加分身；对象类分区按保留本地处理）</a-radio>
@@ -89,7 +95,7 @@
           <span class="text-xs text-slate-400">改策略会让已有预览失效，需要重新预览后再执行。</span>
         </div>
 
-        <a-space>
+        <a-space v-if="isAdmin">
           <a-button size="small" :disabled="!envelope" :loading="previewing" @click="doPreview">预览合并</a-button>
           <a-button
             size="small" type="primary"
@@ -200,12 +206,14 @@ import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { App } from '@/components/antd'
+import { errText } from '@/utils/errText'
 
 const { message } = App.useApp()
 import PageHeader from '@/components/PageHeader.vue'
 import LongErrorCell from '@/components/LongErrorCell.vue'
 import { backupApi, type BackupSectionRow, type BackupEnvelope, type BackupSectionResult } from '@/api/backup'
 import { fmtTime } from '@/utils/format'
+import { isAdmin } from '@/stores/auth'
 
 const loading = ref(false)
 const err = ref('')
@@ -249,13 +257,14 @@ async function loadAll() {
     selected.value = new Set([...selected.value].filter((id) => ids.has(id)))
   } catch (e: any) {
     if (seq !== loadAllSeq) return // 旧请求的慢失败不能盖到新结果的横幅上
-    err.value = e?.response?.data?.error || e?.message || '加载失败'
+    err.value = errText(e, '加载失败')
   } finally {
     if (seq === loadAllSeq) loading.value = false
   }
 }
 
 function togglePick(id: string, on: boolean) {
+  if (!isAdmin.value) return
   const next = new Set(selected.value)
   if (on) next.add(id)
   else next.delete(id)
@@ -264,6 +273,7 @@ function togglePick(id: string, on: boolean) {
 
 const allSelected = computed(() => rows.value.length > 0 && selected.value.size === rows.value.length)
 function toggleAll() {
+  if (!isAdmin.value) return
   selected.value = allSelected.value ? new Set() : new Set(rows.value.map((r) => r.id))
 }
 
@@ -275,6 +285,7 @@ const sensitivePicked = computed(() =>
 )
 
 function openExportConfirm() {
+  if (!isAdmin.value) return
   if (!selected.value.size) {
     message.warning('先勾选要导出的分区')
     return
@@ -283,6 +294,8 @@ function openExportConfirm() {
 }
 
 async function doExport() {
+  if (!isAdmin.value) return
+  if (exporting.value) return
   exporting.value = true
   try {
     const includeCreds = sensitivePicked.value.length > 0
@@ -291,7 +304,7 @@ async function doExport() {
     exportOpen.value = false
     message.success(`已导出 ${selected.value.size} 个分区${includeCreds ? '（含凭据）' : '（脱敏）'}`)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '导出失败')
+    message.error(errText(e, '导出失败'))
   } finally {
     exporting.value = false
   }
@@ -336,6 +349,7 @@ const policyLabel = computed(() =>
 
 let fileSeq = 0
 function onFile(ev: Event) {
+  if (!isAdmin.value) return
   const input = ev.target as HTMLInputElement
   const file = input.files && input.files[0]
   if (!file) return
@@ -378,6 +392,7 @@ function totalOf(key: 'added' | 'overwritten' | 'skipped'): number {
 }
 
 async function doPreview() {
+  if (!isAdmin.value) return
   if (previewing.value) return
   if (!envelope.value) return
   previewing.value = true
@@ -390,13 +405,14 @@ async function doPreview() {
     ignored.value = data.ignored || []
     message.success('预览完成（未写盘）')
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '预览失败')
+    message.error(errText(e, '预览失败'))
   } finally {
     previewing.value = false
   }
 }
 
 async function doImport() {
+  if (!isAdmin.value) return
   if (importing.value) return
   if (!envelope.value) return
   importing.value = true
@@ -432,7 +448,7 @@ async function doImport() {
     }
     await loadAll()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '导入失败')
+    message.error(errText(e, '导入失败'))
   } finally {
     importing.value = false
   }

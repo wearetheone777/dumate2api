@@ -228,7 +228,7 @@
           </div>
         </div>
         <div class="text-xs text-slate-400 mt-2">
-          首字延迟用 8 段直方图（250/500/1s/2s/5s/10s/30s），p50/p90/p95 是**段上界的近似值**，
+          首字延迟用 8 段直方图（250/500/1s/2s/5s/10s/30s），p50/p90/p95 是<b>段上界的近似值</b>，
           括号里给出真实区间；无样本时显示「—」，不按 0ms 报。
         </div>
       </template>
@@ -458,7 +458,8 @@
             </template>
           </a-table>
           <div v-if="data && !data.cards.active_keys" class="text-xs text-slate-400 mt-2">
-            网关鉴权当前关闭（所有请求都未带密钥），因此没有密钥维度的区分。
+            窗口内没有登记密钥发起的请求（活跃密钥为 0）；若这期间跑过「聊天测试台」，
+            它走管理端会话、不计 API Key。
           </div>
         </a-card>
       </a-col>
@@ -782,6 +783,7 @@ async function loadBillMonths() {
 }
 
 async function exportMonthly() {
+  if (exporting.value) return
   exporting.value = true
   try {
     // 走 axios 拿 blob：浏览器直接打开 URL 会丢掉管理端会话错误语义
@@ -794,7 +796,7 @@ async function exportMonthly() {
     URL.revokeObjectURL(url)
     message.success(`账单已导出：${billMonth.value || '全部月份'}（UTF-8 BOM）`)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '导出失败')
+    message.error(errText(e, '导出失败'))
   } finally {
     exporting.value = false
   }
@@ -1118,6 +1120,8 @@ let topChartInst: ECharts | null = null
 // 消耗最大的停在顶部（类目轴自下而上排）。
 function renderTopChart() {
   if (!topChartEl.value || !data.value) return
+  // 隐藏 tab（display:none）里宽高为 0，先 ensureChart 会触发 ECharts 零宽告警
+  if (!topChartEl.value.clientWidth || !topChartEl.value.clientHeight) return
   topChartInst = ensureChart(topChartInst, topChartEl.value!)
   const rows = (data.value.by_model || []).slice(0, 10).slice().reverse()
   const labelWidth = (topChartEl.value?.clientWidth || 320) < 420 ? 72 : 150
@@ -1151,6 +1155,8 @@ function renderTopChart() {
 
 function renderChart() {
   if (!chartEl.value || !data.value) return
+  // 隐藏 tab（display:none）里宽高为 0，先 ensureChart 会触发 ECharts 零宽告警
+  if (!chartEl.value.clientWidth || !chartEl.value.clientHeight) return
   chartInst = ensureChart(chartInst, chartEl.value!)
 
   const rows = data.value.daily
@@ -1209,10 +1215,10 @@ async function load() {
       client.get(`/usage/overview?days=${days.value}&channel=${ch}${rQ}`),
       // 额度查询失败要把原因留下：catch 吞成空数组会让「查询失败」与
       // 「没有账号」长得一模一样（两者都是 0 行）
-      isTw.value ? traeworkApi.credits(r as 'cn' | 'intl').catch((e: any) => ({ data: { count: 0, rows: [], error: e?.response?.data?.error || e?.message || '查询失败' } }))
-        : isQw.value ? qwenworkApi.credits().catch((e: any) => ({ data: { ok: false, error: e?.response?.data?.error || e?.message || '取不到千问积分' } }))
-        : isWb.value ? workbuddyApi.credits(r as 'cn' | 'intl').catch((e: any) => ({ data: { count: 0, rows: [], error: e?.response?.data?.error || e?.message || '查询失败' } }))
-        : isQd.value ? qoderApi.credits(r).catch((e: any) => ({ data: { count: 0, rows: [], error: e?.response?.data?.error || e?.message || '查询失败', summary: null } }))
+      isTw.value ? traeworkApi.credits(r as 'cn' | 'intl').catch((e: any) => ({ data: { count: 0, rows: [], error: errText(e, '查询失败') } }))
+        : isQw.value ? qwenworkApi.credits().catch((e: any) => ({ data: { ok: false, error: errText(e, '取不到千问积分') } }))
+        : isWb.value ? workbuddyApi.credits(r as 'cn' | 'intl').catch((e: any) => ({ data: { count: 0, rows: [], error: errText(e, '查询失败') } }))
+        : isQd.value ? qoderApi.credits(r).catch((e: any) => ({ data: { count: 0, rows: [], error: errText(e, '查询失败'), summary: null } }))
         : Promise.resolve(null),
       // 全价窗口与 overview 对齐（hours=days*24）；失败不影响主视图
       // 聚合接口失败原因要留下：原来的 catch(() => null) 让「接口挂了」与
@@ -1253,7 +1259,7 @@ async function load() {
     // 失败保留上一份数据（或显示 —），不把错误态伪装成加载态。
     // 横幅给一次性结论；toast 走 quietError 去重（auto-refresh 每 10s 重拉，
     // 不去重 = 接口一坏每分钟弹 6 条同样的 toast）。
-    loadErr.value = e?.response?.data?.error || e?.message || '读取用量统计失败'
+    loadErr.value = withActionHint(errText(e, '读取用量统计失败'))
     quietError(message.error, 'usage-overview', loadErr.value)
     // 千问卡的错误说明由 qw.error 自带；这里不再重复弹。
   } finally {

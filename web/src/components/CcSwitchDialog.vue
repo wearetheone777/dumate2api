@@ -6,6 +6,7 @@
      用户看到 160768 这种数字时能立刻明白是哪个模型拖下来的，并自己改勾选。
 -->
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { tableSize } from '@/stores/table'
 import { ref, computed, h } from 'vue'
 import { App } from '@/components/antd'
@@ -74,7 +75,7 @@ async function load() {
   } catch (e: any) {
     if (seq !== loadSeq) return
     // 失败要留痕：空态说「选择通道后生成配置」会把读取失败读成「没选通道」
-    loadErr.value = e?.response?.data?.error || e?.message || '生成失败'
+    loadErr.value = errText(e, '生成失败')
     message.error(loadErr.value)
     data.value = null
   } finally {
@@ -91,6 +92,10 @@ async function openInCcSwitch() {
     message.warning('先选择通道生成配置')
     return
   }
+  if (opening.value) return
+  // 在途快照：await 期间用户可能切通道/改勾选/换 Key（load() 会清掉
+  // openResult），晚到的旧响应不能作为当前配置的「已唤起」结果展示
+  const snap = `${channel.value}|${app.value}|${picked.value.join(',')}|${token.value.trim()}`
   opening.value = true
   try {
     const res = await ccswitchApi.open({
@@ -101,7 +106,9 @@ async function openInCcSwitch() {
     })
     const r = res.data
     if (r.ok) {
-      openResult.value = r
+      if (snap === `${channel.value}|${app.value}|${picked.value.join(',')}|${token.value.trim()}`) {
+        openResult.value = r
+      }
       message.success(
         r.running
           ? `已唤起 cc-switch，请在它弹出的「确认导入」框中查看并确认：${r.name}`
@@ -112,7 +119,7 @@ async function openInCcSwitch() {
       message.error(r.error || '唤起 cc-switch 失败')
     }
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '唤起失败')
+    message.error(errText(e, '唤起失败'))
   } finally {
     opening.value = false
   }
@@ -206,7 +213,11 @@ async function applyToCcSwitch() {
     message.warning('先选择通道生成配置')
     return
   }
+  if (applying.value) return
   if (!(await confirmApply())) return
+  // 确认框关闭后、请求在途期间用户仍可能改通道/勾选（load() 会清掉
+  // applyResult）——晚到的旧写入结果不能挂到新配置下面
+  const snap = `${channel.value}|${app.value}|${picked.value.join(',')}|${token.value.trim()}`
   applying.value = true
   try {
     const res = await ccswitchApi.apply({
@@ -218,7 +229,9 @@ async function applyToCcSwitch() {
     })
     const r = res.data
     if (r.ok) {
-      applyResult.value = r
+      if (snap === `${channel.value}|${app.value}|${picked.value.join(',')}|${token.value.trim()}`) {
+        applyResult.value = r
+      }
       if (r.need_manual_restart) {
         // 在运行时写库：它内存里没有这条记录，重启才可见（不替用户关它）
         message.warning(`已写入 ${r.name}。cc-switch 正在运行，它只在启动时读库——重启一次就能在列表里看到。`, 8)
@@ -229,7 +242,7 @@ async function applyToCcSwitch() {
       message.error(r.error || r.message || '写入失败')
     }
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '写入失败')
+    message.error(errText(e, '写入失败'))
   } finally {
     applying.value = false
   }
@@ -272,7 +285,7 @@ defineExpose({ openDialog })
         </div>
         <div class="cc-field">
           <span class="cc-field-label">API Key</span>
-          <a-input v-model:value="token" size="small" aria-label="API Key" placeholder="网关未开鉴权可留空" style="width: 220px" @blur="load" />
+          <a-input v-model:value="token" size="small" aria-label="API Key" placeholder="网关已强制鉴权，留空会写入 nokey（401）" style="width: 220px" @blur="load" />
         </div>
       </a-space>
     </div>

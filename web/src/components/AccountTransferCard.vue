@@ -143,6 +143,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { computed, ref } from 'vue'
 import { App } from '@/components/antd'
 import { accountTransferApi } from '@/api/accounttransfer'
@@ -208,7 +209,7 @@ async function loadSummary() {
   } catch (e: any) {
     // 概览失败若静默，弹窗会显示「共 0 个账号」且导出按钮全禁——像没号可用。
     // 保留可导出能力，但横幅说明数字不可信
-    sumErr.value = e?.response?.data?.error || e?.message || '读取账号概览失败'
+    sumErr.value = errText(e, '读取账号概览失败')
   }
 }
 
@@ -221,11 +222,12 @@ async function loadFields() {
     fieldsErr.value = ''
   } catch (e: any) {
     // 失败要留痕：面板空着分不出「后端真的没有字段」与「读取失败」
-    fieldsErr.value = e?.response?.data?.error || e?.message || '字段白名单读取失败'
+    fieldsErr.value = errText(e, '字段白名单读取失败')
   }
 }
 
 async function doExport(ch: string) {
+  if (exporting.value) return
   exporting.value = ch || '__all__'
   err.value = ''
   try {
@@ -238,7 +240,7 @@ async function doExport(ch: string) {
     if (!n) message.warning('没有可导出的账号')
     else message.success(`已导出 ${n} 个账号（文件含明文凭证，按密码级保管）`)
   } catch (e: any) {
-    const msg = e?.response?.data?.error || e?.message || '导出失败'
+    const msg = errText(e, '导出失败')
     err.value = msg
     message.error(msg)
   } finally {
@@ -318,7 +320,7 @@ async function onFile(file: File) {
     await loadSummary()
     emit('imported')
   } catch (e: any) {
-    const msg = e?.response?.data?.error || e?.message || '导入失败'
+    const msg = errText(e, '导入失败')
     err.value = msg
     message.error(msg)
   } finally {

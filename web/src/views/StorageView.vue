@@ -12,6 +12,10 @@
 </template>
     </PageHeader>
 
+    <a-alert v-if="!isAdmin" type="warning" show-icon
+      message="当前为只读（viewer）角色"
+      description="清理（预览与删除）仅管理员可用（服务端会拒绝 viewer）；扫描结果与条目明细仍可查看。" />
+
     <a-alert v-if="scanErr" type="error" show-icon :message="scanErr"
       description="扫描失败时下方数字是上一次成功扫描的快照，不代表当前目录状态。" />
     <a-alert v-if="cleanupErr" type="error" show-icon :message="cleanupErr" />
@@ -60,7 +64,7 @@
               已选 <span class="num" style="color: var(--lab-text)">{{ selectedNames.length }}</span> 项 /
               <span class="num">{{ fmtBytes(selectedBytes) }}</span>
             </span>
-            <a-button size="small" type="primary" danger :loading="previewing" :disabled="previewing || !selectedNames.length" @click="openPreview">
+            <a-button v-if="isAdmin" size="small" type="primary" danger :loading="previewing" :disabled="previewing || !selectedNames.length" @click="openPreview">
               预览清理
             </a-button>
           </a-space>
@@ -96,6 +100,7 @@
                 v-if="record.deletable"
                 :aria-label="`选择 ${record.name}`"
                 :checked="selected.includes(record.name)"
+                :disabled="!isAdmin"
                 @change="(e: any) => togglePick(record.name, e.target.checked)"
               />
               <span v-else class="text-slate-600">—</span>
@@ -187,9 +192,9 @@ import {
   type CleanupItem,
   type CleanupRefused,
 } from '@/api/storage'
-import { fmtTime } from '@/utils/format'
-import { fmtBytes } from '@/utils/format'
+import { fmtTime, fmtBytes } from '@/utils/format'
 import { errText } from '@/utils/errText'
+import { isAdmin } from '@/stores/auth'
 
 const { message } = App.useApp()
 
@@ -253,6 +258,7 @@ function catColor(id: StorageCategoryId): string {
 }
 
 function togglePick(name: string, on: boolean) {
+  if (!isAdmin.value) return
   const set = new Set(selected.value)
   if (on) set.add(name)
   else set.delete(name)
@@ -284,6 +290,7 @@ async function load(refresh = false) {
 }
 
 async function openPreview() {
+  if (!isAdmin.value) return
   if (previewing.value) return
   previewing.value = true
   try {
@@ -303,6 +310,8 @@ async function openPreview() {
 }
 
 async function doCleanup() {
+  if (!isAdmin.value) return
+  if (cleaning.value) return
   cleaning.value = true
   cleanupNote.value = ''
   try {

@@ -14,6 +14,10 @@
       description="模型/音色元数据读取失败，各表单的下拉是空的；可点右上角「刷新」重试。"
     />
 
+    <a-alert v-if="!isAdmin" type="warning" show-icon
+      message="当前为只读（viewer）角色"
+      description="媒体与搜索会真实消耗上游积分，提交按钮仅管理员可用（服务端也会拒绝非 GET）；下方表单参数仍可查看。" />
+
     <a-alert type="info" show-icon>
       <template #message>与聊天测试台同一套规则</template>
       <template #description>
@@ -30,16 +34,16 @@
         <a-card :bordered="false" title="生图 · 百度搭子" class="h-full">
           <div class="flex flex-col gap-2">
             <a-textarea aria-label="生图提示词" v-model:value="imageForm.prompt" :rows="3" placeholder="提示词，如：一只戴耳机看控制台的橘猫，扁平插画"
-              :disabled="imageBusy" />
+              :disabled="imageBusy || !isAdmin" />
             <div class="flex flex-wrap items-center gap-2">
               <LabSelect label="生图模型" v-model:value="imageForm.model" size="small" style="width: 170px"
-                :options="imageModelOptions" :disabled="imageBusy" />
+                :options="imageModelOptions" :disabled="imageBusy || !isAdmin" />
               <LabSelect label="生图尺寸" v-model:value="imageForm.size" size="small" style="width: 130px"
-                :options="sizeOptions" :disabled="imageBusy" />
+                :options="sizeOptions" :disabled="imageBusy || !isAdmin" />
               <a-input-number aria-label="生图数量" v-model:value="imageForm.n" size="small" :min="1" :max="4" style="width: 90px"
-                :disabled="imageBusy" />
+                :disabled="imageBusy || !isAdmin" />
               <span class="text-xs text-slate-500">张（1–4）</span>
-              <a-button size="small" type="primary" :loading="imageBusy" :disabled="!imageForm.prompt.trim()"
+              <a-button v-if="isAdmin" size="small" type="primary" :loading="imageBusy" :disabled="!imageForm.prompt.trim() || imageBusy"
                 @click="runImage">生成</a-button>
               <span v-if="imageWaited" class="text-xs text-slate-400 num">{{ imageWaited }}</span>
               <span v-else-if="imageElapsed" class="text-xs text-slate-400 num">{{ imageElapsed }}</span>
@@ -63,13 +67,13 @@
         <a-card :bordered="false" title="语音合成 TTS · 百度搭子" class="h-full">
           <div class="flex flex-col gap-2">
             <a-textarea v-model:value="ttsForm.text" aria-label="TTS 待合成文本" :rows="3" placeholder="要转成语音的文本"
-              :disabled="ttsBusy" />
+              :disabled="ttsBusy || !isAdmin" />
             <div class="flex flex-wrap items-center gap-2">
               <LabSelect label="音色" v-model:value="ttsForm.voice" size="small" style="width: 150px"
-                :options="voiceOptions" :disabled="ttsBusy" />
+                :options="voiceOptions" :disabled="ttsBusy || !isAdmin" />
               <LabSelect label="音频格式" v-model:value="ttsForm.format" size="small" style="width: 100px"
-                :options="formatOptions" :disabled="ttsBusy" />
-              <a-button size="small" type="primary" :loading="ttsBusy" :disabled="!ttsForm.text.trim()"
+                :options="formatOptions" :disabled="ttsBusy || !isAdmin" />
+              <a-button v-if="isAdmin" size="small" type="primary" :loading="ttsBusy" :disabled="!ttsForm.text.trim() || ttsBusy"
                 @click="runTts">合成</a-button>
               <span v-if="ttsElapsed" class="text-xs text-slate-400 num">{{ ttsElapsed }}</span>
             </div>
@@ -86,7 +90,7 @@
         <a-card :bordered="false" title="联网搜索 · 千问办公" class="h-full">
           <div class="flex flex-col gap-2">
             <a-input-search v-model:value="searchForm.query" aria-label="联网搜索关键词" placeholder="搜索词，如：dumate2api 仓库" enter-button="搜索"
-              :loading="searchBusy" :disabled="searchBusy" @search="runSearch" />
+              :loading="searchBusy" :disabled="searchBusy || !isAdmin" @search="runSearch" />
             <a-alert v-if="searchError" type="error" show-icon :message="searchError" class="mt-1" />
             <div v-if="searchItems.length" class="search-list">
               <div v-for="(it, i) in searchItems" :key="i" class="search-item">
@@ -106,12 +110,12 @@
           <div class="flex flex-col gap-2">
             <div class="flex flex-wrap items-center gap-2">
               <a-input v-model:value="imgSearchForm.query" aria-label="图搜关键词" placeholder="图搜关键词" @press-enter="runImageSearch"
-                :disabled="imgSearchBusy" class="min-w-0 flex-1" />
+                :disabled="imgSearchBusy || !isAdmin" class="min-w-0 flex-1" />
               <a-input-number aria-label="图搜结果数" v-model:value="imgSearchForm.count" size="small" :min="1" :max="10" style="width: 90px"
-                :disabled="imgSearchBusy" />
+                :disabled="imgSearchBusy || !isAdmin" />
               <span class="text-xs text-slate-500">个（1–10）</span>
-              <a-button size="small" type="primary" :loading="imgSearchBusy"
-                :disabled="!imgSearchForm.query.trim()" @click="runImageSearch">搜索</a-button>
+              <a-button v-if="isAdmin" size="small" type="primary" :loading="imgSearchBusy"
+                :disabled="!imgSearchForm.query.trim() || imgSearchBusy" @click="runImageSearch">搜索</a-button>
             </div>
             <a-alert v-if="imgSearchError" type="error" show-icon :message="imgSearchError" class="mt-1" />
             <div v-if="imgSearchItems.length" class="image-grid">
@@ -137,8 +141,9 @@
       <div class="flex flex-col gap-2">
         <a-alert type="info" show-icon :message="'仅支持 16 kHz 单声道 PCM16 WAV，≤60 秒（上游约束）'" />
         <div class="flex flex-wrap items-center gap-2">
-          <input type="file" accept=".wav,audio/wav,audio/x-wav" aria-label="选择 WAV 文件" :disabled="asrBusy" @change="onAsrFile" />
-          <a-button size="small" type="primary" :loading="asrBusy" :disabled="!asrAudioB64" @click="runAsr">转写</a-button>
+          <input type="file" accept=".wav,audio/wav,audio/x-wav" aria-label="选择 WAV 文件" :disabled="asrBusy || !isAdmin" @change="onAsrFile" />
+          <a-button v-if="isAdmin" size="small" type="primary" :loading="asrBusy" :disabled="!asrAudioB64 || asrBusy" @click="runAsr">转写</a-button>
+          <span v-if="asrFileName" class="text-xs text-slate-400 max-w-full truncate" :title="asrFileName">{{ asrFileName }}</span>
           <span v-if="asrElapsed" class="text-xs text-slate-400 num">{{ asrElapsed }}</span>
         </div>
         <a-alert v-if="asrError" type="error" show-icon :message="asrError" class="mt-1" />
@@ -151,11 +156,11 @@
       <template #title>视频生成 · 百度搭子（分钟级任务）</template>
       <div class="flex flex-col gap-2">
         <a-textarea v-model:value="videoForm.prompt" aria-label="视频描述提示词" :rows="2" placeholder="视频描述，如：一台服务器机柜里长出一棵发光的树，赛博朋克风格"
-          :disabled="videoBusy" />
+          :disabled="videoBusy || !isAdmin" />
         <div class="flex flex-wrap items-center gap-2">
           <LabSelect label="视频模型" v-model:value="videoForm.model" size="small" style="width: 170px"
-            :options="videoModelOptions" :disabled="videoBusy" />
-          <a-button size="small" type="primary" :loading="videoBusy" :disabled="!videoForm.prompt.trim()"
+            :options="videoModelOptions" :disabled="videoBusy || !isAdmin" />
+          <a-button v-if="isAdmin" size="small" type="primary" :loading="videoBusy" :disabled="!videoForm.prompt.trim() || videoBusy"
             @click="runVideo">{{ videoBusy ? '生成中（分钟级）…' : '提交生成' }}</a-button>
           <span v-if="videoWaited" class="text-xs text-slate-400 num">{{ videoWaited }}</span>
           <span v-else-if="videoElapsed" class="text-xs text-slate-400 num">{{ videoElapsed }}</span>
@@ -175,10 +180,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
+import LabSelect from '@/components/LabSelect.vue'
 import { mediaApi } from '@/api/media'
 import type { MediaMeta, MediaSearchItem, MediaImageSearchItem } from '@/api/media'
 import { fmtMs } from '@/utils/format'
 import { errText, withActionHint } from '@/utils/errText'
+import { isAdmin } from '@/stores/auth'
 
 const loadingMeta = ref(false)
 const metaError = ref('')
@@ -223,6 +230,8 @@ function onAsrFile(e: Event) {
   asrText.value = ''
   asrAudioB64.value = ''
   asrFileName.value = ''
+  // 换了文件后，上一次转写的耗时不能继续挂在旁边冒充本次结果
+  asrElapsed.value = ''
   if (!f) return
   asrFileName.value = f.name
   const reader = new FileReader()
@@ -236,6 +245,7 @@ function onAsrFile(e: Event) {
   reader.readAsDataURL(f)
 }
 async function runAsr() {
+  if (!isAdmin.value) return
   if (asrBusy.value) return
   if (!asrAudioB64.value) return
   const ctl = newCtl()
@@ -349,6 +359,7 @@ function stopwatch() {
 }
 
 async function loadMeta() {
+  if (loadingMeta.value) return
   loadingMeta.value = true
   try {
     const m = await mediaApi.meta()
@@ -363,13 +374,14 @@ async function loadMeta() {
     }
   } catch (e: any) {
     // 拉不到时按钮自然禁用，但要说明原因——模型下拉全空会被读成「没有模型」
-    metaError.value = e?.response?.data?.error || e?.message || '读取模型/音色元数据失败'
+    metaError.value = errText(e, '读取模型/音色元数据失败')
   } finally {
     loadingMeta.value = false
   }
 }
 
 async function runImage() {
+  if (!isAdmin.value) return
   if (imageBusy.value) return
   const ctl = newCtl()
   imageBusy.value = true
@@ -408,6 +420,7 @@ async function runImage() {
 }
 
 async function runTts() {
+  if (!isAdmin.value) return
   if (ttsBusy.value) return
   const ctl = newCtl()
   ttsBusy.value = true
@@ -436,6 +449,7 @@ async function runTts() {
 }
 
 async function runVideo() {
+  if (!isAdmin.value) return
   if (videoBusy.value) return
   const ctl = newCtl()
   videoBusy.value = true
@@ -471,6 +485,7 @@ async function runVideo() {
 }
 
 async function runSearch() {
+  if (!isAdmin.value) return
   if (searchBusy.value) return
   if (!searchForm.query.trim()) return
   const ctl = newCtl()
@@ -497,6 +512,7 @@ async function runSearch() {
 }
 
 async function runImageSearch() {
+  if (!isAdmin.value) return
   if (imgSearchBusy.value) return
   if (!imgSearchForm.query.trim()) return
   const ctl = newCtl()

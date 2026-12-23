@@ -6,11 +6,11 @@
       sub="走管理端登录态，不经密钥与 IP 管控 · 真实消耗积分，仅管理员可用"
     >
       <template #actions>
-        <a-button size="small" class="ghost-btn" :loading="modelsLoading" @click="refreshModels">
+        <a-button size="small" class="ghost-btn" :loading="modelsLoading" :disabled="modelsLoading || !isAdmin" @click="refreshModels">
           <template #icon><ReloadOutlined /></template>
           刷新模型
         </a-button>
-        <a-popconfirm title="清空当前对话？" description="历史消息和本次计费基准都会重置，无法撤销。" ok-text="清空" cancel-text="取消" @confirm="clearChat">
+        <a-popconfirm v-if="isAdmin" title="清空当前对话？" description="历史消息和本次计费基准都会重置，无法撤销。" ok-text="清空" cancel-text="取消" @confirm="clearChat">
           <a-button size="small" class="ghost-btn" :disabled="!messages.length">
             <template #icon><DeleteOutlined /></template>
             清空对话
@@ -22,7 +22,7 @@
     <!-- 模型表加载失败：不挡对话区（历史消息仍可看），明示原因与重试入口 -->
     <a-alert v-if="modelsError" type="error" show-icon :message="modelsError">
       <template #description>
-        <a-button type="link" size="small" class="text-cyan-600" @click="refreshModels">重试加载模型表</a-button>
+        <a-button type="link" size="small" class="text-cyan-600" :disabled="!isAdmin" @click="refreshModels">重试加载模型表</a-button>
       </template>
     </a-alert>
 
@@ -102,8 +102,13 @@
         </div>
       </div>
 
-      <!-- 输入区 -->
-      <div class="composer">
+      <!-- 输入区：viewer 是只读角色，服务端会拒非 GET，不把必然 403 的输入框摆出来 -->
+      <div v-if="!isAdmin" class="composer" role="note">
+        <a-alert type="warning" show-icon
+          message="当前为只读（viewer）角色"
+          description="聊天试调会真实消耗上游积分，仅管理员可用；「接入片段」页签为只读内容，仍可查看。" />
+      </div>
+      <div v-else class="composer">
         <a-textarea
           v-model:value="input"
           aria-label="消息输入框"
@@ -211,6 +216,7 @@ import {
 } from '@ant-design/icons-vue'
 import client from '@/api/client'
 import { agentSetupApi } from '@/api/agentsetup'
+import { isAdmin } from '@/stores/auth'
 import LabSelect from '@/components/LabSelect.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { channelStore, CHANNELS, isDirectChannel } from '@/stores/channel'
@@ -234,7 +240,7 @@ async function loadSnippets() {
     if (!data.ok) { snippetError.value = data.error || '读取片段失败'; return }
     snippet.value = data
   } catch (e: any) {
-    snippetError.value = e?.response?.data?.error || '读取片段失败'
+    snippetError.value = errText(e, '读取片段失败')
   } finally {
     snippetLoading.value = false
   }
@@ -339,7 +345,7 @@ async function loadWbModels() {
   } catch (e: any) {
     // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
     // 写错前判通道：旧通道的慢失败不能把新通道的横幅挂错
-    if (labChannel.value === 'workbuddy') modelsError.value = withActionHint(e?.response?.data?.error || e?.message || '加载WorkBuddy模型表失败')
+    if (labChannel.value === 'workbuddy') modelsError.value = withActionHint(errText(e, '加载WorkBuddy模型表失败'))
   } finally {
     wbModelsLoading.value = false
   }
@@ -384,7 +390,7 @@ async function loadQdModels() {
   } catch (e: any) {
     // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
     // 写错前判通道：旧通道的慢失败不能把新通道的横幅挂错
-    if (labChannel.value === 'qoder') modelsError.value = withActionHint(e?.response?.data?.error || e?.message || '加载Qoder模型表失败')
+    if (labChannel.value === 'qoder') modelsError.value = withActionHint(errText(e, '加载Qoder模型表失败'))
   } finally {
     qdModelsLoading.value = false
   }
@@ -427,7 +433,7 @@ async function loadTwModels() {
   } catch (e: any) {
     // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
     // 写错前判通道：旧通道的慢失败不能把新通道的横幅挂错
-    if (labChannel.value === 'traework') modelsError.value = withActionHint(e?.response?.data?.error || e?.message || '加载TRAE模型表失败')
+    if (labChannel.value === 'traework') modelsError.value = withActionHint(errText(e, '加载TRAE模型表失败'))
   } finally {
     twModelsLoading.value = false
   }
@@ -454,7 +460,7 @@ async function loadQwModels() {
   } catch (e: any) {
     // 空下拉会让用户读成「该通道没模型」——复用顶部 modelsError 横幅与重试入口
     // 写错前判通道：旧通道的慢失败不能把新通道的横幅挂错
-    if (labChannel.value === 'qwenwork') modelsError.value = withActionHint(e?.response?.data?.error || e?.message || '加载千问模型表失败')
+    if (labChannel.value === 'qwenwork') modelsError.value = withActionHint(errText(e, '加载千问模型表失败'))
   } finally {
     qwModelsLoading.value = false
   }
@@ -567,6 +573,7 @@ const modelOptions = computed(() => {
 const modelCount = computed(() => modelOptions.value.length)
 
 async function loadModels() {
+  if (modelsLoading.value) return
   modelsLoading.value = true
   try {
     const { data } = await client.get('/chatlab/models')
@@ -589,11 +596,18 @@ async function loadModels() {
 
 /** 刷新按钮：跟着当前通道走，别在直连通道下刷搭子的模型表 */
 function refreshModels() {
-  if (labChannel.value === 'qwenwork') return loadQwModels()
-  if (labChannel.value === 'traework') return loadTwModels()
-  if (labChannel.value === 'qoder') return loadQdModels()
-  if (labChannel.value === 'workbuddy') return loadWbModels()
-  return loadModels()
+  if (!isAdmin.value) return
+  // 直连通道各自有独立 loading 标志，与搭子的 modelsLoading 统一到这里，
+  // 否则直连通道连点「刷新模型」会并发多份请求、慢响应还会互相覆盖横幅
+  if (modelsLoading.value || qwModelsLoading.value || twModelsLoading.value
+    || qdModelsLoading.value || wbModelsLoading.value) return
+  modelsLoading.value = true
+  const p = labChannel.value === 'qwenwork' ? loadQwModels()
+    : labChannel.value === 'traework' ? loadTwModels()
+    : labChannel.value === 'qoder' ? loadQdModels()
+    : labChannel.value === 'workbuddy' ? loadWbModels()
+    : loadModels()
+  return Promise.resolve(p).finally(() => { modelsLoading.value = false })
 }
 
 async function loadSessionCost() {
@@ -611,6 +625,7 @@ function onEnter(e: KeyboardEvent) {
 }
 
 function clearChat() {
+  if (!isAdmin.value) return
   // 流式在途时清空会留下孤儿流：SSE 继续写已清空的列表，且 sending 卡在 true
   // （发送键和输入框被永久禁用）。先 abort 并复位 in-flight 标志，再清列表。
   if (streamCtl) {
@@ -634,6 +649,7 @@ async function scrollToBottom() {
 let sendSeq = 0
 
 async function send() {
+  if (!isAdmin.value) return
   const text = input.value.trim()
   if (!text || sending.value) return
   // 模型名是必填：下拉为空（模型表读取失败/正在加载）时发出去必然 400，
@@ -765,7 +781,7 @@ async function send() {
     } else {
       // 非流式路径的 axios 失败只有一句「Request failed with status code 503」，
       // 后端 error 字段丢了；这里统一走 errText + 下一步指引，别让用户对着状态码猜
-      target.error = withActionHint(streamMode.value === 'plain' ? errText(e, '请求失败') : (e?.message || '请求失败'))
+      target.error = withActionHint(streamMode.value === 'plain' ? errText(e, '请求失败') : (errText(e, '请求失败')))
       target.streaming = false
     }
   } finally {

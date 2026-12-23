@@ -20,13 +20,16 @@
 
       <a-form layout="vertical" @finish="onSubmit">
         <a-form-item label="用户名">
-          <a-input v-model:value="form.username" aria-label="用户名" size="large" placeholder="admin">
+          <a-input v-model:value="form.username" id="login-username" name="username" autocomplete="username" aria-label="用户名" size="large" placeholder="admin">
             <template #prefix><UserOutlined class="input-icon" /></template>
           </a-input>
         </a-form-item>
         <a-form-item label="密码">
           <a-input-password
             v-model:value="form.password"
+            id="login-password"
+            name="password"
+            autocomplete="current-password"
             aria-label="密码"
             size="large"
             placeholder="初始密码见启动日志"

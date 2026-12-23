@@ -1,10 +1,11 @@
 <template>
   <div class="page">
-    <PageHeader :title="isTw ? 'TRAE Work' : isQd ? 'Qoder' : isQw ? '千问办公' : '仪表盘'">
+    <PageHeader :title="isTw ? 'TRAE Work' : isQd ? 'Qoder' : isQw ? '千问办公' : isWb ? 'WorkBuddy' : '仪表盘'">
       <template #sub>
         {{ isTw ? '额度、签到与用量总览'
           : isQd ? '签到积分、账号健康与用量总览'
-          : isQw ? '积分额度、登录态与用量总览' : '账号池健康度、上游状态与今日用量总览' }}
+          : isQw ? '积分额度、登录态与用量总览'
+          : isWb ? '套餐额度、签到与用量总览' : '账号池健康度、上游状态与今日用量总览' }}
         <template v-if="lastRefresh"> · 更新于 {{ lastRefresh }}</template>
       </template>
       <template #actions>
@@ -1547,6 +1548,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
@@ -1814,6 +1816,8 @@ async function loadWbRestriction() {
 }
 
 async function clearWbHold() {
+  if (!isAdmin.value) return
+  if (wbClearing.value) return
   wbClearing.value = true
   try {
     const region = regionStore.current === 'intl' ? 'intl' : 'cn'
@@ -2235,6 +2239,10 @@ let tokChart: ECharts | null = null
 // 拆开而不是双 Y 轴：双轴的刻度对齐点没有依据，会让人读出并不存在的相关性。
 function renderChart() {
   const rows = daily.value
+  // 隐藏 tab / 未挂载时容器宽高为 0，先 ensureChart 会触发 ECharts 零宽告警
+  // 并留下一个无效实例（与 UsageView/PointsView 同款守卫）
+  if (!reqChartEl.value?.clientWidth || !reqChartEl.value?.clientHeight) return
+  if (!tokChartEl.value?.clientWidth || !tokChartEl.value?.clientHeight) return
   const days = rows.map((r) => r.day.slice(5))
   // 共享的 X 轴配置：只在下面那张显示标签，避免重复占用垂直空间
   const baseGrid = { left: 56, right: 16, top: 8, bottom: 4 }
@@ -2353,7 +2361,7 @@ async function refreshQw(seq = 0) {
   } catch (e: any) {
     // 旧通道的慢响应失败，不能把错误横幅盖到新视图上（成功路径已有同款判废）
     if (seq && seq !== dashSeq) return
-    error.value = e?.response?.data?.error || e?.message || '未知错误'
+    error.value = errText(e, '未知错误')
   } finally {
     // 序号守卫：旧通道的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
     if (seq === 0 || seq === dashSeq) loading.value = false
@@ -2411,7 +2419,7 @@ async function refreshQd(seq = 0) {
   } catch (e: any) {
     // 旧通道的慢响应失败，不能把错误横幅盖到新视图上（成功路径已有同款判废）
     if (seq && seq !== dashSeq) return
-    error.value = e?.response?.data?.error || e?.message || '未知错误'
+    error.value = errText(e, '未知错误')
   } finally {
     // 序号守卫：旧通道的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
     if (seq === 0 || seq === dashSeq) loading.value = false
@@ -2462,7 +2470,7 @@ async function refreshTw(seq = 0) {
   } catch (e: any) {
     // 旧通道的慢响应失败，不能把错误横幅盖到新视图上（成功路径已有同款判废）
     if (seq && seq !== dashSeq) return
-    error.value = e?.response?.data?.error || e?.message || '未知错误'
+    error.value = errText(e, '未知错误')
   } finally {
     // 序号守卫：旧通道的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
     if (seq === 0 || seq === dashSeq) loading.value = false
@@ -2479,7 +2487,7 @@ async function refreshWb(seq = 0) {
     const [d, u, c] = await Promise.all([
       workbuddyApi.dashboard(r).catch((e: any) => ({ data: { accounts: [], summary: null }, __err: e })),
       client.get(`/usage/overview?days=14&channel=workbuddy${r ? `&region=${r}` : ''}`).catch((e: any) => ({ data: null, __err: e })),
-      workbuddyApi.credits(r).catch((e: any) => ({ data: { rows: [], error: e?.message || '额度查询失败' } })),
+      workbuddyApi.credits(r).catch((e: any) => ({ data: { rows: [], error: errText(e, '额度查询失败') } })),
     ])
     if (seq && seq !== dashSeq) return // 旧通道的慢响应，作废
     wbDash.value = d.data
@@ -2501,7 +2509,7 @@ async function refreshWb(seq = 0) {
   } catch (e: any) {
     // 旧通道的慢响应失败，不能把错误横幅盖到新视图上（成功路径已有同款判废）
     if (seq && seq !== dashSeq) return
-    error.value = e?.response?.data?.error || e?.message || '未知错误'
+    error.value = errText(e, '未知错误')
   } finally {
     // 序号守卫：旧通道的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
     if (seq === 0 || seq === dashSeq) loading.value = false
@@ -2546,7 +2554,7 @@ async function openSchedModal() {
     Object.assign(schedForm, await fetchKeepaliveConfig())
   } catch (e: any) {
     // 拉不到配置 → 表单停在默认值。不标错误的话保存会把真实排程覆盖成默认
-    schedLoadErr.value = e?.response?.data?.error || e?.message || '读取排程配置失败'
+    schedLoadErr.value = errText(e, '读取排程配置失败')
   }
   // 推送配置与排程同 modal 不同端点；失败静默（表单默认关，不会误推）
   try {
@@ -2556,11 +2564,13 @@ async function openSchedModal() {
     notifyForm.url = n.url || ''
     notifyForm.chat_id = n.chat_id || ''
   } catch (e: any) {
-    notifyLoadErr.value = e?.response?.data?.error || e?.message || '读取推送配置失败'
+    notifyLoadErr.value = errText(e, '读取推送配置失败')
   }
 }
 
 async function saveSched() {
+  if (!isAdmin.value) return
+  if (schedSaving.value) return
   schedSaving.value = true
   try {
     await saveKeepaliveConfig({ ...schedForm })
@@ -2568,7 +2578,7 @@ async function saveSched() {
     message.success(schedForm.enabled ? '排程已保存并启用' : '排程已保存（当前未启用）')
     await refresh(true)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '保存失败')
+    message.error(errText(e, '保存失败'))
   } finally {
     schedSaving.value = false
   }
@@ -2576,6 +2586,8 @@ async function saveSched() {
 
 // 触发式：POST 只负责点火（一轮可能跑几十秒），跑完的结果在横幅/明细里刷新可见
 async function onRunKeepalive() {
+  if (!isAdmin.value) return
+  if (kaRunning.value) return
   kaRunning.value = true
   try {
     const r = await runKeepaliveOnce()
@@ -2587,7 +2599,7 @@ async function onRunKeepalive() {
       message.info('保活轮已启动：续票 → 签到 → 查余额 → 解冻，跑完刷新本页查看结果')
     }
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '触发失败')
+    message.error(errText(e, '触发失败'))
   } finally {
     if (kaTimer) clearTimeout(kaTimer)
     kaTimer = setTimeout(() => { kaRunning.value = false }, 3000)
@@ -2607,25 +2619,29 @@ const notifyTesting = ref(false)
 const notifyForm = reactive<NotifyConfig>({ enabled: false, type: 'feishu', url: '', chat_id: '' })
 
 async function saveNotify() {
+  if (!isAdmin.value) return
+  if (notifySaving.value) return
   notifySaving.value = true
   try {
     await saveNotifyConfig({ ...notifyForm })
     message.success(notifyForm.enabled ? '推送配置已保存并启用' : '推送配置已保存（当前未启用）')
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '保存失败')
+    message.error(errText(e, '保存失败'))
   } finally {
     notifySaving.value = false
   }
 }
 
 async function onTestNotify() {
+  if (!isAdmin.value) return
+  if (notifyTesting.value) return
   notifyTesting.value = true
   try {
     const r = await testNotify()
     if (r.ok) message.success('测试消息已发送，请到对应平台查收')
     else message.error(r.error || '发送失败')
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '发送失败')
+    message.error(errText(e, '发送失败'))
   } finally {
     notifyTesting.value = false
   }
@@ -2636,9 +2652,9 @@ async function onTestNotify() {
 // 每次 refresh 领号，各分支落库前比对。
 let dashSeq = 0
 
-/** 子请求失败原因 → 给模板的 error 用（与 axios 错误同口径） */
+/** 子请求失败原因 → 给模板的 error 用（走共享 errText 口径） */
 function errMsgOf(e: any, fb = '读取失败'): string {
-  return e?.response?.data?.error || e?.message || fb
+  return errText(e, fb)
 }
 
 async function refresh(force = false) {
@@ -2685,7 +2701,7 @@ async function refresh(force = false) {
   } catch (e: any) {
     // 旧通道的慢响应失败，不能把错误横幅盖到新视图上（成功路径已有同款判废）
     if (seq && seq !== dashSeq) return
-    error.value = e?.response?.data?.error || e?.message || '未知错误'
+    error.value = errText(e, '未知错误')
   } finally {
     // 序号守卫：旧通道的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
     if (seq === dashSeq) loading.value = false
@@ -2705,6 +2721,8 @@ function renderTwChart() {
   // 窗口内变空（接口返回空/失败被兜成空）时必须清掉上一轮画布，
   // 否则图上留着旧数据，读者会以为那是当前窗口的用量
   if (!rows.length) { twReqChart?.clear(); twTokChart?.clear(); return }
+  if (!twReqChartEl.value?.clientWidth || !twReqChartEl.value?.clientHeight) return
+  if (!twTokChartEl.value?.clientWidth || !twTokChartEl.value?.clientHeight) return
   const days = rows.map((r) => r.day.slice(5))
   const xAxis = {
     type: 'category' as const,
@@ -2754,6 +2772,8 @@ let qdTokChart: ECharts | null = null
 function renderQdChart() {
   const rows = qdDaily.value
   if (!rows.length) { qdReqChart?.clear(); qdTokChart?.clear(); return }
+  if (!qdReqChartEl.value?.clientWidth || !qdReqChartEl.value?.clientHeight) return
+  if (!qdTokChartEl.value?.clientWidth || !qdTokChartEl.value?.clientHeight) return
   const days = rows.map((r) => r.day.slice(5))
   const xAxis = {
     type: 'category' as const,
@@ -2802,6 +2822,8 @@ let wbTokChart: ECharts | null = null
 function renderWbChart() {
   const rows = wbDaily.value
   if (!rows.length) { wbReqChart?.clear(); wbTokChart?.clear(); return }
+  if (!wbReqChartEl.value?.clientWidth || !wbReqChartEl.value?.clientHeight) return
+  if (!wbTokChartEl.value?.clientWidth || !wbTokChartEl.value?.clientHeight) return
   const days = rows.map((r) => r.day.slice(5))
   const xAxis = {
     type: 'category' as const,
@@ -2846,7 +2868,7 @@ let qwTokChart: ECharts | null = null
 
 function renderQwTokenChart() {
   const rows = usage.value?.daily || []
-  if (!qwTokChartEl.value) return
+  if (!qwTokChartEl.value?.clientWidth || !qwTokChartEl.value?.clientHeight) return
   if (!rows.length) { qwTokChart?.clear(); return }
   qwTokChart = ensureChart(qwTokChart, qwTokChartEl.value!)
   qwTokChart.setOption({
@@ -2872,7 +2894,7 @@ let qwChart: ECharts | null = null
 
 function renderQwChart() {
   const rows = qwDaily.value
-  if (!qwChartEl.value) return
+  if (!qwChartEl.value?.clientWidth || !qwChartEl.value?.clientHeight) return
   if (!rows.length) { qwChart?.clear(); return }
   qwChart = ensureChart(qwChart, qwChartEl.value!)
   const days = rows.map((r) => r.day.slice(5))

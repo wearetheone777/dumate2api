@@ -327,6 +327,35 @@ function catalogModels() {
 }
 
 /**
+ * 云端链路的「已知客户端路由名」并集。
+ *
+ * 本机桌面客户端的清单会随版本增删（2026-12-17 云端目录同步后从 36 缩到 21，
+ * 本机新版 opencode.json 又只剩 18），而包内默认清单（33 条）与
+ * data/dumate-catalog.json 快照记着更全的历史实测集合。
+ * toCloudModel 用这个并集做「客户端自己会在云端网关上用的名字」，
+ * 避免装了新版客户端反而把 kimi-k3 之类仍可用的名字静默兜底成 model-text。
+ * 只影响云端名空间归一，不改变 /v1/models 的暴露清单与 mapModel 的判据。
+ */
+let _cloudCatalogSet = null;
+function cloudCatalogModels() {
+  if (_cloudCatalogSet) return _cloudCatalogSet;
+  const ids = new Set(catalogModels());
+  for (const p of [
+    path.join(__dirname, 'dumate-catalog.default.json'),
+    path.join(DATA_DIR, 'dumate-catalog.json'),
+  ]) {
+    try {
+      const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (j && j.models && typeof j.models === 'object') {
+        for (const k of Object.keys(j.models)) ids.add(k);
+      }
+    } catch (e) { /* 缺文件/损坏就跳过，不影响当前清单 */ }
+  }
+  _cloudCatalogSet = ids;
+  return ids;
+}
+
+/**
  * 清单条目是否允许出现在对外模型面（/v1/models 与管理端模型信息表）。
  * `DUMATE_EXPOSE_CATALOG=0` 回到「只列 exposed」的老行为——两处必须用
  * 同一个判据，否则会出现「/v1/models 不列、管理端却显示 20 行直传」。
@@ -414,7 +443,10 @@ function toCloudModel(name) {
   // 选 qwen3.5-27b / dm-auto-model/text.L0 却拿到 deepseek 的答案，200 无
   // 从察觉（与 mapModel 的 {catalog} 同一判据，两处必须一致）。
   // 云端若真的不接受某个名字，应当如实 404 而不是静默换模型。
-  if (catalogModels().has(base)) return base;
+  // 注意：本机可能装着新版桌面客户端（清单缩到 18 条，不含 kimi-k3），而
+  // 包内默认清单（33 条）与云端目录快照是更全的历史实测集合——三者取并集，
+  // 避免「装了客户端反而把云端可用的 kimi-k3 静默兜底成 model-text」。
+  if (cloudCatalogModels().has(base)) return base;
   const viaCloud = cfg.cloud_aliases[base];
   if (viaCloud && cfg.cloud_upstream.includes(viaCloud)) return viaCloud;
   const viaAlias = cfg.aliases[base];

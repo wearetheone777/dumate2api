@@ -203,6 +203,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
@@ -298,7 +299,7 @@ async function load() {
     if (seq !== loadSeq) return // 旧请求的慢失败不能盖到新结果上
     // load() 挂在 useAutoRefresh 上：连续失败只弹第一次（10s 档坏接口 =
     // 每分钟 6 条同样的 toast），成功后复位。手动保存/评估的报错不走这里
-    loadErr.value = e?.response?.data?.error || e?.message || '读取告警配置失败'
+    loadErr.value = errText(e, '读取告警配置失败')
     quietError(message.error, 'ops-alerts', loadErr.value)
   } finally {
     if (seq === loadSeq) loading.value = false
@@ -312,6 +313,7 @@ function refresh() {
 }
 
 async function save() {
+  if (!isAdmin.value) return
   if (saving.value) return
   if (!loaded.value) {
     // 首次读取失败时 form 还是硬编码默认值；写回会把服务端配置重置成默认
@@ -324,13 +326,14 @@ async function save() {
     applyConfig(data.config)
     message.success('已保存（规则在下一轮评估生效）')
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(errText(e, '保存失败'))
   } finally {
     saving.value = false
   }
 }
 
 async function evaluate(withNotify: boolean) {
+  if (!isAdmin.value) return
   if (evaluating.value) return
   evaluating.value = true
   try {
@@ -349,20 +352,21 @@ async function evaluate(withNotify: boolean) {
       message.success(`本轮命中 ${data.candidates.length} 条，活跃 ${data.active.length} 条`)
     }
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '评估失败')
+    message.error(errText(e, '评估失败'))
   } finally {
     evaluating.value = false
   }
 }
 
 async function peekMetrics() {
+  if (metricsLoading.value) return
   metricsLoading.value = true
   try {
     // 走管理端路径（有会话），根路径在配了 token 时会 401
     const res = await client.get(metricsPaths.adminRelative, { responseType: 'text', transformResponse: [(d) => d] })
     metricsPreview.value = String(res.data).split('\n').slice(0, 20).join('\n')
   } catch (e: any) {
-    metricsPreview.value = `读取失败：${e?.response?.data?.error || e?.message || '未知原因'}`
+    metricsPreview.value = `读取失败：${errText(e, '未知原因')}`
   } finally {
     metricsLoading.value = false
   }

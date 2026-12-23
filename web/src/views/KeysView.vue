@@ -64,6 +64,8 @@
           <span class="hint-text ml-2">近 {{ data?.days ?? 30 }} 天用量</span>
           <a-tag v-if="isQw" color="cyan" class="ml-2">千问办公</a-tag>
           <a-tag v-else-if="isTw" color="purple" class="ml-2">TRAE Work</a-tag>
+          <a-tag v-else-if="isQd" color="geekblue" class="ml-2">Qoder</a-tag>
+          <a-tag v-else-if="isWb" color="magenta" class="ml-2">WorkBuddy</a-tag>
         </div>
         <a-space v-if="isAdmin">
           <a-button size="small" @click="ccDlg?.openDialog()">配置到 cc-switch</a-button>
@@ -83,7 +85,7 @@
       <a-alert type="info" show-icon class="mb-3">
         <template #message>显示全部 Key（跨通道）</template>
         <template #description>
-          网关按**模型名前缀**分流（<code>qwen/</code> → 千问办公、
+          网关按<b>模型名前缀</b>分流（<code>qwen/</code> → 千问办公、
           <code>traework/</code> → TRAE Work，无前缀 → 搭子），而不是按 key 分流。
           所以这里的 key 只要能调对应前缀的模型就可用。
           若把 key 的「通道绑定」设为「仅{{ channelLabel(channelStore.current) }}」，
@@ -219,7 +221,7 @@
       <a-form ref="keyFormRef" :model="form" layout="vertical">
         <a-form-item label="名称" name="name" required
           :rules="[{ required: true, message: '请填名称' }]">
-          <a-input v-model:value="form.name" placeholder="例如 生产环境" />
+          <a-input v-model:value="form.name" aria-label="名称" placeholder="例如 生产环境" />
         </a-form-item>
         <a-form-item label="IP 白名单">
           <a-textarea
@@ -229,7 +231,7 @@
             placeholder="每行一条，如 127.0.0.1 或 10.0.0.0/8；留空表示不限制"
           />
           <div class="text-xs text-slate-500 mt-1">
-            写错一条会让这把 key 拒绝**所有**来源（匹配不上任何 IP），保存前会校验
+            写错一条会让这把 key 拒绝<b>所有</b>来源（匹配不上任何 IP），保存前会校验
           </div>
           <a-alert v-if="ipError" type="error" :message="ipError" show-icon class="mt-2" />
         </a-form-item>
@@ -543,7 +545,7 @@ async function load() {
     loadErr.value = ''
   } catch (e: any) {
     // 失败保留旧列表；横幅说明原因，避免空表被读成「还没有 key」
-    loadErr.value = e?.response?.data?.error || e?.message || '读取 API Key 失败'
+    loadErr.value = errText(e, '读取 API Key 失败')
   } finally {
     loading.value = false
   }
@@ -598,6 +600,7 @@ function openEdit(k: ApiKey) {
 }
 
 async function save() {
+  if (!isAdmin.value) return
   if (saving.value) return
   // saving 必须在 validate 之前置位：validate 是异步往返，期间确定按钮
   // 仍可点、save 可重入——新建路径会发出两次 POST /keys，签发两把 key。
@@ -650,13 +653,14 @@ async function save() {
     modalOpen.value = false
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(errText(e, '保存失败'))
   } finally {
     saving.value = false
   }
 }
 
 async function toggle(k: ApiKey, v: boolean) {
+  if (!isAdmin.value) return
   if (keyBusy.value[k.id]) return
   keyBusy.value[k.id] = true
   try {
@@ -665,7 +669,7 @@ async function toggle(k: ApiKey, v: boolean) {
     await load()
   } catch (e: any) {
     // 失败要让开关回滚到真实状态（load 会拿服务端数据覆盖），并说明原因
-    message.error(e?.response?.data?.error || '切换失败')
+    message.error(errText(e, '切换失败'))
     await load()
   } finally {
     keyBusy.value[k.id] = false
@@ -673,6 +677,7 @@ async function toggle(k: ApiKey, v: boolean) {
 }
 
 async function remove(k: ApiKey) {
+  if (!isAdmin.value) return
   if (keyBusy.value[k.id]) return
   keyBusy.value[k.id] = true
   try {
@@ -680,7 +685,7 @@ async function remove(k: ApiKey) {
     message.success('已删除')
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '删除失败')
+    message.error(errText(e, '删除失败'))
   } finally {
     keyBusy.value[k.id] = false
   }

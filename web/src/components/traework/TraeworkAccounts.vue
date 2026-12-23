@@ -77,7 +77,7 @@
         <a-space v-if="selectedIds.length" size="6" wrap>
           <span class="text-xs text-slate-400">已选 {{ selectedIds.length }} 个</span>
           <a-button v-if="!readonly" size="small" :loading="batchBusy" @click="runBatch('checkin')">批量签到</a-button>
-          <a-button size="small" :loading="batchBusy" @click="runBatch('probe')">探活</a-button>
+          <a-button size="small" :loading="batchBusy" :disabled="batchBusy" @click="runBatch('probe')">探活</a-button>
           <a-popconfirm
             v-if="!readonly"
             :title="`暂停选中的 ${selectedIds.length} 个账号？暂停后停止签到 / 额度查询 / 请求调度，可再点「恢复」`"
@@ -86,7 +86,7 @@
             <a-button size="small" :loading="batchBusy">暂停</a-button>
           </a-popconfirm>
           <a-button v-if="!readonly" size="small" :loading="batchBusy" @click="runBatch('resume')">恢复</a-button>
-          <a-button size="small" :loading="batchBusy" @click="runBatch('export')">导出</a-button>
+          <a-button size="small" :loading="batchBusy" :disabled="batchBusy" @click="runBatch('export')">导出</a-button>
           <a-button size="small" type="link" @click="selectedIds = []">取消选择</a-button>
         </a-space>
       </div>
@@ -109,6 +109,7 @@
               <div class="min-w-0 flex items-start gap-2">
                 <!-- 批量选择（P2-14）：勾上后页头出现批量操作条 -->
                 <a-checkbox
+                  v-if="!readonly"
                   :aria-label="`选择账号 ${a.nickname || a.uid || a.id}`"
                   :checked="selectedIds.includes(a.id)"
                   class="mt-0.5 shrink-0"
@@ -346,6 +347,7 @@
         </a-alert>
         <a-textarea
           v-model:value="callbackText"
+          aria-label="回调地址"
           :rows="4"
           placeholder="把浏览器地址栏的完整 URL 粘在这里"
         />
@@ -368,6 +370,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { isEmptyPoolError } from '@/utils/accountErr'
 import { App } from '@/components/antd'
@@ -415,6 +418,7 @@ const phoneLoading = ref(false)
  * 那是正确结果，不是失败。
  */
 async function refreshPhone() {
+  if (readonly.value) return
   phoneLoading.value = true
   try {
     const { data } = await traeworkApi.refreshPhone()
@@ -426,7 +430,7 @@ async function refreshPhone() {
       message.warning('没能从昵称取到手机号——TRAE 侧无官方手机号接口')
     }
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '回填失败')
+    message.error(errText(e, '回填失败'))
   } finally {
     phoneLoading.value = false
   }
@@ -451,6 +455,7 @@ function toggleSelect(id: number, checked: boolean) {
  */
 const BATCH_LABEL: Record<string, string> = { checkin: '批量签到', probe: '探活', pause: '暂停', resume: '恢复', export: '导出' }
 async function runBatch(action: 'checkin' | 'probe' | 'pause' | 'resume' | 'export') {
+  if (readonly.value && action !== 'probe' && action !== 'export') return
   if (batchBusy.value) return
   if (!selectedIds.value.length) return
   batchBusy.value = true
@@ -489,7 +494,7 @@ async function runBatch(action: 'checkin' | 'probe' | 'pause' | 'resume' | 'expo
     }
     if (action !== 'export' && action !== 'probe') await load()
   } catch (e: any) {
-    batchNote.value = e?.response?.data?.error || '批量操作失败'
+    batchNote.value = errText(e, '批量操作失败')
     batchNoteType.value = 'error'
     message.error(batchNote.value)
   } finally {
@@ -609,25 +614,24 @@ async function load() {
     const r = regionParam() as 'cn' | 'intl' | undefined
     const [s, c] = await Promise.all([
       traeworkApi.status(r).catch((e: any) => ({
-        data: { ready: false, error: e?.message || '读取失败', accounts: 0, mode: 'multi', modeNote: '', rows: [] },
+        data: { ready: false, error: errText(e, '读取失败'), accounts: 0, mode: 'multi', modeNote: '', rows: [] },
       })),
-      traeworkApi.credits(r).catch((e: any) => {
-        creditsErr.value = e?.response?.data?.error || e?.message || '额度查询失败'
-        return { data: { count: 0, rows: [] } }
-      }),
+      traeworkApi.credits(r).catch((e: any) => ({
+        data: { count: 0, rows: [], _err: errText(e, '额度查询失败') },
+      })),
     ])
     if (seq !== loadSeq) return
     status.value = s.data as TraeworkStatus
     credits.value = c.data
     // 后端也可能 200 + {error}（上游查询失败但账号表可读）
-    if ((c.data as any)?.error) creditsErr.value = (c.data as any).error
-    else creditsErr.value = ''
+    creditsErr.value = (c.data as any)._err || (c.data as any).error || ''
   } finally {
     if (seq === loadSeq) loading.value = false
   }
 }
 
 async function toggle(a: TraeworkAccount, v: boolean) {
+  if (readonly.value) return
   // 在途防重：连续拨动开关的两次 patch 乱序到达，最终态会是先发后到的那个，
   // 而不是用户拨到的终态（别的通道同款守卫）
   if (busy[a.id]) return
@@ -637,7 +641,7 @@ async function toggle(a: TraeworkAccount, v: boolean) {
     await load()
   } catch (e: any) {
     // 失败要让开关回弹到真实状态（load 拿服务端数据覆盖）并说明原因
-    message.error(e?.response?.data?.error || e?.message || '切换失败')
+    message.error(errText(e, '切换失败'))
     await load()
   } finally {
     busy[a.id] = false
@@ -646,13 +650,14 @@ async function toggle(a: TraeworkAccount, v: boolean) {
 
 /** 模型请求开关（P0-4）：与总闸分开，关闭后账号仍能签到领积分 */
 async function toggleModel(a: TraeworkAccount, v: boolean) {
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   try {
     await traeworkApi.patchAccount(a.id, { modelEnabled: v })
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '切换失败')
+    message.error(errText(e, '切换失败'))
     await load()
   } finally {
     busy[a.id] = false
@@ -661,6 +666,7 @@ async function toggleModel(a: TraeworkAccount, v: boolean) {
 
 /** 单账号人工恢复：清冷却/熔断/401 计数并清掉 lastError 牌子 */
 async function recover(a: TraeworkAccount) {
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   try {
@@ -668,13 +674,14 @@ async function recover(a: TraeworkAccount) {
     message.success(data.revived ? '已恢复（冷却/熔断/计数已清）' : '已恢复（本来就没有冷却）')
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '恢复失败')
+    message.error(errText(e, '恢复失败'))
   } finally {
     busy[a.id] = false
   }
 }
 
 async function remove(a: TraeworkAccount) {
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   try {
@@ -682,13 +689,14 @@ async function remove(a: TraeworkAccount) {
     message.success('已移入回收站（30 天内可恢复）')
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '删除失败')
+    message.error(errText(e, '删除失败'))
   } finally {
     busy[a.id] = false
   }
 }
 
 async function checkin(a: TraeworkAccount) {
+  if (readonly.value) return
   if (busy[a.id]) return
   busy[a.id] = true
   // 失败前先清掉上一轮的签到结果：否则一次失败后旧横幅仍挂着，读成
@@ -700,13 +708,14 @@ async function checkin(a: TraeworkAccount) {
     reportCheckin(data)
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '签到失败')
+    message.error(errText(e, '签到失败'))
   } finally {
     busy[a.id] = false
   }
 }
 
 async function checkinAll() {
+  if (readonly.value) return
   if (loading.value) return
   loading.value = true
   // 同上：重跑前清旧横幅，失败时界面是「本轮没结果」而不是上一轮的结果
@@ -717,7 +726,7 @@ async function checkinAll() {
     reportCheckin(data)
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '签到失败')
+    message.error(errText(e, '签到失败'))
   } finally {
     loading.value = false
   }
@@ -855,6 +864,8 @@ async function cancelLogin() {
 }
 
 async function genLoginUrl() {
+  if (readonly.value) return
+  if (urlLoading.value) return
   urlLoading.value = true
   loginError.value = ''
   try {
@@ -879,7 +890,7 @@ async function genLoginUrl() {
     scheduleLoginPoll()
   } catch (e: any) {
     const status = e?.response?.status
-    const msg = e?.response?.data?.error || ''
+    const msg = errText(e, '')
     if (status === 503) {
       // 回环起不来（多半是端口被占用）：退回老路径，并把原因写在弹窗里
       try {
@@ -893,7 +904,7 @@ async function genLoginUrl() {
         loginError.value = `本机回调不可用（${msg}），已退回手动粘贴`
         return
       } catch (e2: any) {
-        loginError.value = e2?.response?.data?.error || '生成登录链接失败'
+        loginError.value = errText(e2, '生成登录链接失败')
         return
       }
     }
@@ -904,6 +915,7 @@ async function genLoginUrl() {
 }
 
 async function submitCallback() {
+  if (readonly.value) return
   if (submitting.value) return
   if (!callbackText.value.trim()) {
     loginError.value = '请粘贴回调地址'
@@ -933,7 +945,7 @@ async function submitCallback() {
     loginSessionId.value = ''
     await load()
   } catch (e: any) {
-    loginError.value = e?.response?.data?.error || '添加失败'
+    loginError.value = errText(e, '添加失败')
   } finally {
     submitting.value = false
   }

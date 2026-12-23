@@ -51,6 +51,67 @@ function find(id: number) {
   return ACCOUNTS.find((a) => a.id === id)
 }
 
+// /web-accounts/points-all 的派生视图：按账号的余额拆成额度包并派生
+// 来源 / 临期 / 已过期 / 每日发放（形状与 src/points-agg.js 的 aggregate 对齐）
+function packagesOf(a: any) {
+  const total = a.points?.total ?? 0
+  const used = a.points?.used ?? 0
+  if (!total) return []
+  const now = Date.now()
+  const giftTotal = total >= 1000 ? Math.min(500, Math.floor(total * 0.1)) : 0
+  const giftUsed = Math.min(giftTotal, Math.floor(giftTotal * 0.2))
+  const mainTotal = total - giftTotal
+  const mainUsed = Math.min(Math.max(used - giftUsed, 0), mainTotal)
+  const out: any[] = [
+    {
+      kind: 'subscription', package_type: 'professional_monthly', source: '专业版月度订阅',
+      total: mainTotal, used: mainUsed, left: mainTotal - mainUsed,
+      granted_at: now - 12 * DAY, expire_at: now + 18 * DAY, status: 'active',
+    },
+  ]
+  if (giftTotal > 0) {
+    out.push({
+      kind: 'incremental', package_type: 'activity_gift', source: '双十一活动礼包（限时）',
+      total: giftTotal, used: giftUsed, left: giftTotal - giftUsed,
+      granted_at: now - 20 * DAY, expire_at: now + 36 * HOUR, status: 'expiring',
+    })
+  }
+  return out
+}
+
+function derivePoints(pkgs: any[]) {
+  const sources: any[] = []
+  for (const p of pkgs) {
+    let s = sources.find((x) => x.source === p.source)
+    if (!s) {
+      s = {
+        source: p.source, count: 0, total: 0, used: 0, left: 0,
+        first_at: p.granted_at, last_at: p.granted_at, active_days: 1,
+        days_since_last: p.granted_at ? Math.floor((Date.now() - p.granted_at) / DAY) : null,
+      }
+      sources.push(s)
+    }
+    s.count++
+    s.total += p.total
+    s.used += p.used
+    s.left += p.left
+  }
+  const daily_grant = pkgs
+    .filter((p) => p.granted_at)
+    .map((p) => ({
+      day: new Date(p.granted_at).toISOString().slice(0, 10),
+      granted: p.total, used: p.used, count: 1,
+    }))
+    .sort((x, y) => (x.day < y.day ? -1 : 1))
+  return {
+    packages: pkgs,
+    expiring: pkgs.filter((p) => p.left > 0 && p.expire_at && p.expire_at > Date.now() && p.expire_at - Date.now() < 7 * DAY),
+    expired_unused: pkgs.filter((p) => p.left > 0 && p.expire_at && p.expire_at < Date.now()),
+    sources,
+    daily_grant,
+  }
+}
+
 function statusOf(a: { id: number; name: string; enabled: boolean; checkin: any; lottery: any; points: any }) {
   return {
     id: a.id,
@@ -240,6 +301,54 @@ export default [
     method: 'POST',
     path: /^\/web-accounts\/(\d+)\/probe-model$/,
     handler: () => ({ ok: true, results: [{ model: 'model-text', ok: true, status: 200, error: '' }] }),
+  },
+
+  {
+    // 所有账号的积分明细（多账号总览 + 账号切换明细）。
+    // 每个账号带完整派生视图，形状与 src/admin/routes/accounts.js 对齐。
+    method: 'GET',
+    path: '/web-accounts/points-all',
+    handler: () => {
+      const rows: any[] = ACCOUNTS.filter((a) => a.enabled).map((a) => {
+        const base = { id: a.id, name: a.name, nickname: a.nickname || '' }
+        if (a.last_error) {
+          return { ...base, ok: false, error: a.last_error, expired: false }
+        }
+        const pkgs = packagesOf(a)
+        return {
+          ...base,
+          ok: true,
+          left: a.points?.left ?? null,
+          total: a.points?.total ?? null,
+          used: a.points?.used ?? null,
+          subscribed: !!a.points?.left,
+          throttled: false,
+          cached: false,
+          ...derivePoints(pkgs),
+        }
+      })
+      const ok = rows.filter((r) => r.ok)
+      const sumOf = (key: 'left' | 'total' | 'used') => {
+        const vals = ok.map((r) => r[key]).filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+        return { sum: vals.reduce((s, v) => s + v, 0), known: vals.length }
+      }
+      const left = sumOf('left')
+      const total = sumOf('total')
+      const used = sumOf('used')
+      return {
+        accounts: rows,
+        totals: {
+          accounts: rows.length,
+          ok_accounts: ok.length,
+          left: left.sum,
+          total: total.sum,
+          used: used.sum,
+          known_accounts: left.known,
+          unknown_accounts: ok.length - left.known,
+          partial: left.known !== ok.length,
+        },
+      }
+    },
   },
 
   // ===== 回收站（通道 dumate，挂载点与账号路由一致） =====

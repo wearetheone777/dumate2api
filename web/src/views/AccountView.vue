@@ -29,7 +29,7 @@
     <!-- ============ WorkBuddy：凭证自持（OAuth / 客户端导入 / 手动 token），双区域 ============ -->
     <WorkBuddyLoginState v-else-if="isWb" />
 
-    <!-- ============ 千问办公：单账号直连，登录态在官方客户端的 auth-v2.dat ============ -->
+    <!-- ============ 千问办公：自持凭证（data/qwenwork-accounts.json），可多账号 ============ -->
     <template v-else-if="isQw">
       <a-alert type="info" show-icon message="自持凭证账号池">
         <template #description>
@@ -51,7 +51,7 @@
           message="access token 必填；refresh token 与 uid 可选（填 uid 会拉取昵称与套餐）" />
         <a-form layout="vertical" @finish="submitQwImport">
           <a-form-item label="Access Token" name="access" :rules="[{ required: true, message: '请填 access token' }]">
-            <a-textarea v-model:value="qwImportForm.access" :rows="3" placeholder="eyJ..." />
+            <a-textarea v-model:value="qwImportForm.access" aria-label="Access Token" :rows="3" placeholder="eyJ..." />
           </a-form-item>
           <a-form-item label="Refresh Token（可选）">
             <a-textarea v-model:value="qwImportForm.refresh" aria-label="Refresh Token（可选）" :rows="2" />
@@ -345,6 +345,7 @@
           :data-source="data?.install.checks ?? []"
           :columns="checkColumns"
           row-key="key"
+          :locale="{ emptyText: data?.install.platform_note || '当前平台不适用（桌面客户端仅支持 Windows）' }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'exists'">
@@ -387,6 +388,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
@@ -416,7 +418,7 @@ const accErr = ref('')
 // 搭子分支读取中：加载窗口里的「没有登录态」会被读成「客户端没登录」，
 // 方向完全相反（CLAUDE.md 的 null ≠ 0 纪律在状态层同样适用）
 const loading = ref(false)
-// 千问办公的登录态：来自官方客户端 auth-v2.dat，只读
+// 千问办公的登录态：自持凭证账号池（data/qwenwork-accounts.json）
 const qw = ref<QwLogin | null>(null)
 // A4/A5：导入登录态 + 单号换指纹
 const qwImportOpen = ref(false)
@@ -426,6 +428,7 @@ const qwImportForm = reactive({ access: '', refresh: '', uid: '' })
 const qwAccounts = computed(() => (qw.value as any)?.accounts || [])
 
 async function submitQwImport() {
+  if (!isAdmin.value) return
   if (qwImporting.value) return
   qwImporting.value = true
   try {
@@ -440,18 +443,19 @@ async function submitQwImport() {
     qwImportForm.refresh = ''
     qwImportForm.uid = ''
     await load()
-  } catch (e: any) { message.error(e?.message || '导入失败') }
+  } catch (e: any) { message.error(errText(e, '导入失败')) }
   finally { qwImporting.value = false }
 }
 
 async function rotateQwFingerprint(id: string | number | undefined) {
+  if (!isAdmin.value) return
   if (!id || qwRotating.value) return
   qwRotating.value = true
   try {
     await qwenworkApi.rotateFingerprint(id)
     message.success('指纹已更换')
     await load()
-  } catch (e: any) { message.error(e?.message || '换指纹失败') }
+  } catch (e: any) { message.error(errText(e, '换指纹失败')) }
   finally { qwRotating.value = false }
 }
 
@@ -512,7 +516,7 @@ async function load() {
       const { data: d } = await qwenworkApi.login()
       if (seq === loadSeq) qw.value = d
     } catch (e: any) {
-      if (seq === loadSeq) qw.value = { ok: false, error: e?.message || '读取失败' } as QwLogin
+      if (seq === loadSeq) qw.value = { ok: false, error: errText(e, '读取失败') } as QwLogin
     } finally {
       if (seq === loadSeq) loading.value = false
     }
@@ -528,7 +532,7 @@ async function load() {
     if (seq !== loadSeq) return
     // 千问分支有 catch，搭子分支原来裸奔：失败 = unhandled rejection +
     // 整页渲染成「未知 / 未登录」的假空态
-    accErr.value = e?.response?.data?.error || e?.message || '读取登录态失败'
+    accErr.value = errText(e, '读取登录态失败')
   } finally {
     if (seq === loadSeq) loading.value = false
   }

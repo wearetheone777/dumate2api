@@ -26,6 +26,12 @@ function rowsByRegion<T extends { region: string }>(rows: readonly T[], region: 
   return region ? rows.filter((r) => r.region === region) : [...rows]
 }
 
+/** Qoder 账号里的区域术语是 cn/global，而前端顶栏传的是 cn/intl */
+function qoderRegion(req: MockRequest): string {
+  const r = regionOf(req)
+  return r === 'intl' ? 'global' : r
+}
+
 // ---------------------------------------------------------------------------
 // Qoder
 // ---------------------------------------------------------------------------
@@ -263,7 +269,7 @@ export default [
     method: 'GET',
     path: '/qoder/status',
     handler: (req: MockRequest) => {
-      const rows = rowsByRegion(QODER_ACCOUNTS, regionOf(req))
+      const rows = rowsByRegion(QODER_ACCOUNTS, qoderRegion(req))
       return {
         ready: true,
         error: '',
@@ -284,7 +290,7 @@ export default [
     method: 'GET',
     path: '/qoder/dashboard',
     handler: (req: MockRequest) => {
-      const rows = rowsByRegion(QODER_ACCOUNTS, regionOf(req)).map((a) => ({
+      const rows = rowsByRegion(QODER_ACCOUNTS, qoderRegion(req)).map((a) => ({
         id: a.id, name: a.nickname, uid: a.uid, region: a.region, planName: a.planName,
         enabled: a.enabled, daysAlive: Math.round((NOW - (a.createdAt as number)) / DAY),
         expiresAt: a.expiresAt, refreshExpiresAt: a.refreshExpiresAt,
@@ -400,12 +406,41 @@ export default [
     path: '/qoder/model-locks',
     handler: () => ({
       region: 'cn',
-      models: QODER_LOCK_ROWS.map((r) => ({ model: r.model, label: r.label, verdict: r.verdict, locked: true, accounts: [301], expiresAt: NOW + 4 * MIN })),
+      models: [
+        {
+          model: 'qoder/gmodel',
+          accounts: ['301'],
+          accountCount: 1,
+          earliestUntil: NOW + 4 * MIN,
+          earliestInMs: 4 * MIN,
+          allClearUntil: NOW + 4 * MIN,
+          allClearInMs: 4 * MIN,
+          maxHits: 2,
+          reason: '10605 isQueued queueType:"p4" queueCount:1 serviceAvailable:true',
+          reasons: [{ text: '10605 isQueued queueType:"p4" queueCount:1 serviceAvailable:true', count: 2 }],
+          kind: 'queue',
+          queueKind: 'real',
+        },
+        {
+          model: 'qoder/free',
+          accounts: ['301'],
+          accountCount: 1,
+          earliestUntil: NOW + 25 * MIN,
+          earliestInMs: 25 * MIN,
+          allClearUntil: NOW + 25 * MIN,
+          allClearInMs: 25 * MIN,
+          maxHits: 1,
+          reason: 'Billing daily quota exhausted',
+          reasons: [{ text: 'Billing daily quota exhausted', count: 1 }],
+          kind: 'quota',
+          queueKind: '',
+        },
+      ],
       cleared: false,
       totalAccounts: 2,
       lockedAccounts: 1,
       available: 1,
-      note: '假数据：模拟一个模型在排队。',
+      note: '假数据：模拟模型级冷却（排队 + 配额各一条）。',
     }),
   },
   {
@@ -743,7 +778,7 @@ export default [
       ready: true, loggedIn: true, error: '', wasm: null,
       account: '周小舟', tier: 'pro', planId: 'plan-pro',
       tokenExpiresAt: iso(NOW + 2 * HOUR), refreshExpiresAt: iso(NOW + 8 * DAY),
-      refreshExpired: false, refreshExpiringSoon: false, acpMode: 'auto',
+      refreshExpired: false, refreshExpiringSoon: false, tokenExpired: false, acpMode: 'auto',
     }),
   },
   {
@@ -938,7 +973,9 @@ export default [
     method: 'GET',
     path: '/workbuddy/status',
     handler: (req: MockRequest) => {
-      const rows = rowsByRegion(WB_ACCOUNTS, regionOf(req).replace('cn', 'cn'))
+      const rawRegion = regionOf(req)
+      const region = rawRegion === 'intl' || rawRegion === 'global' ? 'global' : rawRegion === 'cn' ? 'cn' : ''
+      const rows = rowsByRegion(WB_ACCOUNTS, region)
       return {
         ready: true,
         error: '',
@@ -960,6 +997,7 @@ export default [
         count: rows.length,
         region: '',
         rows,
+        fefo: { at: NOW - 2 * MIN, fresh: true, accounts: rows.length, windowDays: 7 },
         error: '',
       }
     },

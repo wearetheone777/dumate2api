@@ -58,6 +58,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { tableSize } from '@/stores/table'
 import { computed, onMounted, ref, watch } from 'vue'
 import LabSelect from '@/components/LabSelect.vue'
@@ -146,7 +147,7 @@ async function load() {
     if (!channels.some((c) => c.channel === tab.value)) tab.value = channels[0]?.channel || 'qoder'
   } catch (e: any) {
     if (seq !== loadSeq) return
-    error.value = e?.response?.data?.error || e?.message || '加载失败'
+    error.value = errText(e, '加载失败')
   } finally {
     if (seq === loadSeq) loading.value = false
   }

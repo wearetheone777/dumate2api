@@ -73,6 +73,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { RightOutlined } from '@ant-design/icons-vue'
@@ -128,7 +129,7 @@ async function load(force = false) {
   } catch (e: any) {
     if (seq !== loadSeq) return
     // 卡片拉不到不影响仪表盘其他区块；横幅说明原因，下次刷新再试
-    loadErr.value = e?.response?.data?.error || e?.message || '读取通道额度快照失败'
+    loadErr.value = errText(e, '读取通道额度快照失败')
   } finally {
     if (seq === loadSeq) loading.value = false
   }

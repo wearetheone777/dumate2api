@@ -207,6 +207,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
@@ -257,7 +258,7 @@ async function loadUsage() {
       message.warning(usageErr.value)
     }
   } catch (e: any) {
-    usageErr.value = e?.response?.data?.error || '读取用量失败'
+    usageErr.value = errText(e, '读取用量失败')
     message.error(usageErr.value)
   } finally { usageLoading.value = false }
 }
@@ -327,7 +328,7 @@ async function load() {
     loadErr.value = ''
     copyForm(data.config)
   } catch (e: any) {
-    loadErr.value = e?.response?.data?.error || '读取运行配置失败'
+    loadErr.value = errText(e, '读取运行配置失败')
   } finally {
     loading.value = false
   }
@@ -367,6 +368,7 @@ function removeReasoningRow(i: number) {
 
 /** @returns true = 已保存；false = 失败（调用方可据此回滚本地状态） */
 async function save(): Promise<boolean> {
+  if (!isAdmin.value) return false
   if (saving.value) return false
   saving.value = true
   try {
@@ -375,7 +377,7 @@ async function save(): Promise<boolean> {
     message.success('已保存，网关按 mtime 热读生效')
     return true
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(errText(e, '保存失败'))
     return false
   } finally {
     saving.value = false
@@ -383,6 +385,7 @@ async function save(): Promise<boolean> {
 }
 
 async function pauseNow() {
+  if (!isAdmin.value) return
   if (saving.value) return
   const prev = form.gatewayPaused
   // 先翻转再保存：失败必须回滚，否则界面显示「已暂停」而服务端没暂停，
@@ -409,13 +412,14 @@ async function detect() {
     // 结果只在卡片小字里出现，用户容易以为「点了没反应」
     message.success(`检测到 ${data.total ?? data.models?.length ?? 0} 个模型，其中 ${data.models?.length ?? 0} 个声明 max_mode`)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '检测失败')
+    message.error(errText(e, '检测失败'))
   } finally {
     detecting.value = false
   }
 }
 
 async function applyMax() {
+  if (!isAdmin.value) return
   if (applying.value) return
   const reg = regionParam()
   applying.value = true
@@ -433,7 +437,7 @@ async function applyMax() {
     maxProbe.value = { ok: true, total: data.applied?.length || 0, models: (data.applied || []).map((id: string) => ({ id })), error: data.error }
     message.success(`已加入 ${data.applied?.length || 0} 个模型（已写入白名单；开关仍需单独保存）`)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '应用失败')
+    message.error(errText(e, '应用失败'))
   } finally {
     applying.value = false
   }

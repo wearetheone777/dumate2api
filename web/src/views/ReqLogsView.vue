@@ -436,6 +436,13 @@
           <div class="detail-label">映射模型</div>
           <div class="detail-value font-mono text-xs">{{ detail.mapped_model || '—' }}</div>
 
+          <!-- 上游真实模型：云端网关回传 X-Dumate-Gw-Realmodel，上游静默改路由
+               时只有它能揭开；桌面链路拿不到该头，如实显示「—」 -->
+          <template v-if="detail.real_model">
+            <div class="detail-label">真实后端</div>
+            <div class="detail-value font-mono text-xs">{{ detail.real_model }}</div>
+          </template>
+
           <!-- 上游指纹（P1-3）：Qoder 的响应 model 恒为 auto，只有
                system_fingerprint 能区分真实后端。它是哈希不是名字，如实标「指纹」。 -->
           <template v-if="detail.upstream_fingerprint">
@@ -619,7 +626,7 @@
             <template v-else-if="detail.upstream">
               <a-tag>{{ detail.upstream }}</a-tag>
             </template>
-            <span v-else class="text-slate-400">桌面后端（9080 / 9082）</span>
+            <span v-else class="text-slate-400">桌面后端（旧日志未记录链路来源）</span>
           </div>
 
           <div class="detail-label">流式</div>
@@ -637,6 +644,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
@@ -1017,7 +1025,7 @@ async function load() {
     if (seq !== reqlogSeq) return // 旧条件的慢失败不能盖到新结果的横幅
     // load() 挂在 useAutoRefresh 上：连续失败只弹第一次 + 顶横幅明示
     // （原实现没有 catch，失败变成游离 rejection 只留 console）
-    loadError.value = e?.response?.data?.error || '读取请求日志失败'
+    loadError.value = errText(e, '读取请求日志失败')
     quietError(message.error, 'reqlogs', loadError.value)
   } finally {
     // 序号守卫：旧条件的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
@@ -1048,7 +1056,7 @@ async function loadPoints() {
     pointsError.value = ''
   } catch (e: any) {
     if (seq !== pointsSeq) return
-    pointsError.value = e?.response?.data?.error || '读取积分消费明细失败'
+    pointsError.value = errText(e, '读取积分消费明细失败')
     quietError(message.error, 'reqlogs-points', pointsError.value)
   } finally {
     // 序号守卫：旧条件的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
@@ -1073,7 +1081,7 @@ async function loadSessions() {
     sessionsError.value = ''
   } catch (e: any) {
     if (seq !== sessionsSeq) return
-    sessionsError.value = e?.response?.data?.error || '读取会话分组失败'
+    sessionsError.value = errText(e, '读取会话分组失败')
     quietError(message.error, 'reqlogs-sessions', sessionsError.value)
   } finally {
     if (seq === sessionsSeq) sessionsLoading.value = false

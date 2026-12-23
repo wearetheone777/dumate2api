@@ -225,11 +225,11 @@
       <a-form ref="createFormRef" :model="createForm" layout="vertical">
         <a-form-item label="用户名" name="username" required extra="2-32 位字母/数字/下划线/连字符"
           :rules="[{ required: true, message: '请填用户名' }, { pattern: /^[A-Za-z0-9_-]{2,32}$/, message: '2-32 位，只允许字母/数字/下划线/连字符' }]">
-          <a-input v-model:value="createForm.username" placeholder="如 ops-01" />
+          <a-input v-model:value="createForm.username" aria-label="用户名" placeholder="如 ops-01" />
         </a-form-item>
         <a-form-item label="密码" name="password" required extra="至少 8 位"
           :rules="[{ required: true, message: '请填密码' }, { min: 8, message: '密码至少 8 位' }]">
-          <a-input-password v-model:value="createForm.password" />
+          <a-input-password v-model:value="createForm.password" aria-label="密码" />
         </a-form-item>
         <a-form-item label="角色" name="role" required
           :rules="[{ required: true, message: '请选角色' }]">
@@ -243,7 +243,7 @@
       <a-form ref="pwdFormRef" :model="pwdForm" layout="vertical">
         <a-form-item label="新密码" name="password" required extra="至少 8 位；保存后该账户的现有登录会立即失效"
           :rules="[{ required: true, message: '请填新密码' }, { min: 8, message: '密码至少 8 位' }]">
-          <a-input-password v-model:value="pwdForm.password" />
+          <a-input-password v-model:value="pwdForm.password" aria-label="新密码" />
         </a-form-item>
       </a-form>
     </a-modal>
@@ -260,6 +260,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import client from '@/api/client'
 import { auth } from '@/stores/auth'
 import { fmtTimeCompact } from '@/utils/format'
+import { errText } from '@/utils/errText'
 import { debounce } from '@/utils/debounce'
 
 // message 走 App.useApp() 的上下文实例（App.vue 已包 <a-app>）。
@@ -314,7 +315,7 @@ async function load() {
     loadErr.value = ''
   } catch (e: any) {
     // 读取失败不能只靠 toast：toast 几秒消失，空表会被读成「没有账户」
-    loadErr.value = e?.response?.data?.error || e?.message || '账户列表加载失败'
+    loadErr.value = errText(e, '账户列表加载失败')
     message.error(loadErr.value)
   } finally {
     loading.value = false
@@ -329,6 +330,7 @@ function openCreate() {
 }
 
 async function submitCreate() {
+  if (!isAdmin.value) return
   // 前端先校验：空用户名/短密码不该先发请求再回一句后端错误
   try {
     await createFormRef.value?.validate()
@@ -343,7 +345,7 @@ async function submitCreate() {
     createOpen.value = false
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '创建失败')
+    message.error(errText(e, '创建失败'))
   } finally {
     saving.value = false
   }
@@ -356,6 +358,7 @@ function openPassword(u: AdminUser) {
 }
 
 async function submitPassword() {
+  if (!isAdmin.value) return
   if (!pwdTarget.value) return
   try {
     await pwdFormRef.value?.validate()
@@ -370,13 +373,14 @@ async function submitPassword() {
     pwdOpen.value = false
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '修改失败')
+    message.error(errText(e, '修改失败'))
   } finally {
     saving.value = false
   }
 }
 
 async function setRole(u: AdminUser, role: 'admin' | 'viewer') {
+  if (!isAdmin.value) return
   const key = `${u.username}:role`
   if (opBusy.value) return
   opBusy.value = key
@@ -385,13 +389,14 @@ async function setRole(u: AdminUser, role: 'admin' | 'viewer') {
     message.success(`已将 ${u.username} 设为 ${role === 'admin' ? '管理员' : '只读'}`)
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '修改失败')
+    message.error(errText(e, '修改失败'))
   } finally {
     opBusy.value = ''
   }
 }
 
 async function removeUser(u: AdminUser) {
+  if (!isAdmin.value) return
   const key = `${u.username}:del`
   if (opBusy.value) return
   opBusy.value = key
@@ -400,7 +405,7 @@ async function removeUser(u: AdminUser) {
     message.success(`已删除 ${u.username}`)
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '删除失败')
+    message.error(errText(e, '删除失败'))
   } finally {
     opBusy.value = ''
   }
@@ -472,7 +477,7 @@ async function loadAudit() {
     } else {
       auditRows.value = []
       auditTotal.value = 0
-      auditError.value = e?.response?.data?.error || e?.message || '审计加载失败'
+      auditError.value = errText(e, '审计加载失败')
       message.error(auditError.value)
     }
   } finally {
@@ -497,18 +502,19 @@ async function loadLive() {
   } catch (e: any) {
     // 不能静默：saveLive 是整包 PUT，表单停在默认值时保存 = 把真实配置
     // 覆盖成默认。标记失败并禁用保存按钮（模板）。
-    liveLoadErr.value = e?.response?.data?.error || e?.message || '读取热配置失败'
+    liveLoadErr.value = errText(e, '读取热配置失败')
   }
 }
 
 async function saveLive() {
+  if (!isAdmin.value) return
   if (liveSaving.value) return
   liveSaving.value = true
   try {
     await client.put('/system/config', { ...liveForm })
     message.success('已保存，即时生效（网关按 mtime 重读，无需重启）')
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(errText(e, '保存失败'))
   } finally {
     liveSaving.value = false
   }
@@ -540,17 +546,19 @@ async function loadVersion() {
 }
 
 async function reviveAll() {
+  if (!isAdmin.value) return
   if (opsBusy.revive) return
   opsBusy.revive = true
   try {
     const { data } = await client.post('/system/pool-revive-all')
     message.success(`已复位 ${data.revived}/${data.sick} 个账号`)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '复位失败')
+    message.error(errText(e, '复位失败'))
   } finally { opsBusy.revive = false }
 }
 
 async function relaunchUpstream() {
+  if (!isAdmin.value) return
   if (opsBusy.relaunch) return
   opsBusy.relaunch = true
   try {
@@ -558,7 +566,7 @@ async function relaunchUpstream() {
     if (data.ok) message.success(data.detail)
     else message.error(data.detail || '失败')
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '触发失败')
+    message.error(errText(e, '触发失败'))
   } finally { opsBusy.relaunch = false }
 }
 
@@ -575,7 +583,7 @@ async function downloadBackup() {
     URL.revokeObjectURL(url)
     message.success('备份已下载（含 key 明文，按敏感凭据保管）')
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '导出失败')
+    message.error(errText(e, '导出失败'))
   } finally { opsBusy.backup = false }
 }
 
@@ -586,6 +594,7 @@ async function downloadBackup() {
  * 服务端恢复前自动备份当前配置，界面把备份文件名摊出来——这是可回退依据。
  */
 async function restoreBackup(file: File) {
+  if (!isAdmin.value) return false
   if (opsBusy.restore) return false
   let payload: any
   try {
@@ -618,7 +627,7 @@ async function restoreBackup(file: File) {
     message.success(`已恢复 ${data.restored.length} 个配置文件；当前态已备份为 ${data.backup}`)
     await loadLive()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '恢复失败')
+    message.error(errText(e, '恢复失败'))
   } finally { opsBusy.restore = false }
   return false
 }

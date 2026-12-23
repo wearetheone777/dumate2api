@@ -79,6 +79,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { tableSize } from '@/stores/table'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -154,9 +155,9 @@ async function load() {
     loadErr.value = ''
   } catch (e: any) {
     if (seq !== loadSeq) return
-    loadErr.value = e?.response?.data?.error || e?.message || '读取失败'
+    loadErr.value = errText(e, '读取失败')
     status.value = {
-      ready: false, error: e?.message || '读取失败', accounts: 0,
+      ready: false, error: errText(e, '读取失败'), accounts: 0,
       mode: 'multi', modeNote: '', rows: [],
     }
   } finally {

@@ -287,7 +287,7 @@
               —— 只统计经过本网关转发的请求，按 req_id 逐条实测（前后余额差值）。
             </div>
             <div class="text-slate-400">
-              在千问客户端 / 网页里直接对话的消耗**不经过本网关**，这里看不到。
+              在千问客户端 / 网页里直接对话的消耗<b>不经过本网关</b>，这里看不到。
               上游已停止发放每日免费额度（2026-11-01 起 daily 池恒 0），
               因此也无法再用「上限 − 余额」推算全天消耗。
             </div>
@@ -433,7 +433,7 @@
               （计费 {{ qdPeriod.billedRequests }} 次<template v-if="qdPeriod.avgPerBilledRequest != null">，
               均价 {{ fmtQw(qdPeriod.avgPerBilledRequest) }}/次</template>）
               <template v-if="qdPeriod.bounded === false">
-                <span class="text-slate-500">· 部分账号未观察到周期边界，此为**全量累计**口径</span>
+                <span class="text-slate-500">· 部分账号未观察到周期边界，此为<b>全量累计</b>口径</span>
               </template>
             </div>
           </template>
@@ -835,6 +835,9 @@
           </span>
         </template>
         <div v-if="!wbWindows" class="text-xs text-slate-400">尚未读取</div>
+        <a-alert v-else-if="wbWindows.error" type="error" show-icon
+          :message="`窗口表读取失败：${wbWindows.error}`"
+          description="窗口表是本地 JSON 读数，读取失败不代表没有窗口；可点「刷新」重试。" />
         <div v-else-if="!wbWindows.windows.length" class="text-xs text-slate-400">
           没有已登记的窗口——只有撞过 6004 model_cap 的 账号+模型 组合才会登记，空表是正常态不是故障
         </div>
@@ -1255,7 +1258,7 @@
       <template v-else>还没有添加网页账号。到「账号管理」里添加后，可与本地后端账号一起切换查看。</template>
     </div>
 
-    <ErrorBanner type="warning" :message="`积分获取失败：${currentError}`" />
+    <ErrorBanner v-if="currentError" type="warning" :message="`积分获取失败：${currentError}`" />
 
     <!-- 明细区按账号 key 化：切换时整块重新挂载并淡入，视觉上能确认「换了一份数据」 -->
     <div :key="selectedId" class="detail-block">
@@ -1560,8 +1563,9 @@ import { throttle } from '@/utils/debounce'
 import { remainText } from '@/utils/remain'
 import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
+import LabSelect from '@/components/LabSelect.vue'
 import { exportRowsCsv } from '@/utils/exportCsv'
-import { withActionHint } from '@/utils/errText'
+import { errText, withActionHint } from '@/utils/errText'
 
 // message 走 App.useApp() 的上下文实例（App.vue 已包 <a-app>）
 const { message } = App.useApp()
@@ -1671,10 +1675,10 @@ async function loadTw() {
     const r = regionParam() as 'cn' | 'intl' | undefined
     const [s, c] = await Promise.all([
       traeworkApi.status(r).catch((e: any) => ({
-        data: { ready: false, error: e?.message || '读取失败', accounts: 0, mode: 'multi', modeNote: '', rows: [] },
+        data: { ready: false, error: errText(e, '读取失败'), accounts: 0, mode: 'multi', modeNote: '', rows: [] },
       })),
       traeworkApi.credits(r).catch((e: any) => ({
-        data: { count: 0, rows: [], error: e?.response?.data?.error || e?.message || '额度查询失败' },
+        data: { count: 0, rows: [], error: errText(e, '额度查询失败') },
       })),
     ])
     if (seq !== ptsSeq) return // 旧通道的慢响应，作废
@@ -1686,7 +1690,7 @@ async function loadTw() {
     // 逐笔明细单独拉：额度表与明细是两个端点，一个失败不该拖垮另一个
     let recErr = ''
     const rec = await traeworkApi.creditRecords(200, r)
-      .catch((e: any) => { recErr = e?.response?.data?.error || e?.message || '逐笔明细读取失败'; return { data: { rows: [], window: { cost: 0, requests: 0, exact: 0 } } } })
+      .catch((e: any) => { recErr = errText(e, '逐笔明细读取失败'); return { data: { rows: [], window: { cost: 0, requests: 0, exact: 0 } } } })
     if (seq !== ptsSeq) return // 第二个 await 后同样要判，否则旧区域明细覆盖新区域
     twRecordErr.value = recErr
     twRecords.value = rec.data.rows || []
@@ -1775,7 +1779,7 @@ async function loadQdUsage() {
     if (seq === subCardSeq.qdUsage) { qdUsage.value = r.data; qdUsageErr.value = '' }
   } catch (e: any) {
     // 读不到不挡本页其它卡，但本卡不能把失败说成「还没有请求」——记错误态
-    if (seq === subCardSeq.qdUsage) qdUsageErr.value = e?.response?.data?.error || e?.message || '用量读取失败'
+    if (seq === subCardSeq.qdUsage) qdUsageErr.value = errText(e, '用量读取失败')
   }
   finally { if (seq === subCardSeq.qdUsage) qdUsageLoading.value = false }
 }
@@ -1843,11 +1847,11 @@ async function loadQd() {
           summary: { total: 0, valid: 0, unknown: 0, checkedIn: 0, addOnTotal: 0, userTotal: 0, exceeded: 0, expiringCount: 0, expiringAmount: 0, expiringEstimated: false, expiringGrantedAmount: 0 },
           note: '',
           // 失败必须带原因：空 rows + 空 error 会被空态说成「还没有 Qoder 账号」
-          error: e?.response?.data?.error || e?.message || '额度查询失败',
+          error: errText(e, '额度查询失败'),
         },
       })),
       qoderApi.creditRecords(200, r).catch((e: any) => {
-        if (seq === ptsSeq) qdRecordErr.value = e?.response?.data?.error || e?.message || '逐笔明细读取失败'
+        if (seq === ptsSeq) qdRecordErr.value = errText(e, '逐笔明细读取失败')
         return {
           data: { rows: [] as QoderCreditRecord[], window: { cost: 0, requests: 0, exact: 0 }, since: null, recorded: 0 },
         }
@@ -1873,7 +1877,7 @@ async function loadQd() {
     if (seq !== ptsSeq) return // 旧通道的慢响应失败，不能写新视图的错误态
     qdRows.value = []
     qdRecords.value = []
-    qdRecordErr.value = e?.response?.data?.error || e?.message || '读取 Qoder 积分失败'
+    qdRecordErr.value = errText(e, '读取 Qoder 积分失败')
     qdError.value = qdRecordErr.value
     qdLoaded.value = true
   } finally {
@@ -1990,7 +1994,7 @@ async function loadWb(uids?: number[]) {
     if (seq !== ptsSeq) return
     if (!uids || !uids.length) wbRows.value = []
     wbFefo.value = uids && uids.length ? wbFefo.value : null
-    wbError.value = e?.response?.data?.error || e?.message || '读取 WorkBuddy 额度失败'
+    wbError.value = errText(e, '读取 WorkBuddy 额度失败')
     wbLoaded.value = true
   } finally {
     if (seq === ptsSeq) loading.value = false
@@ -2024,7 +2028,7 @@ const wbProbeNote = ref('')
 // 窗口探针逐条结果：sent 计数把限流/失败也算进去，必须逐条展示
 const wbProbeResults = ref<Array<{ label: string; detail: string; ok: boolean }>>([])
 const wbWindowColumns = [
-  { title: '账号', key: 'accountId', width: 70 },
+  { title: '账号', dataIndex: 'accountId', key: 'accountId', width: 70 },
   { title: '区域', dataIndex: 'region', width: 70 },
   { title: '模型', dataIndex: 'model' },
   { title: '尝试次数', dataIndex: 'attempts', width: 90 },
@@ -2066,7 +2070,7 @@ async function loadWbUsageOfficial() {
       start: '', end: '',
       totals: { requests: 0, credits: 0, creditsUnknown: 0, accounts: 0, active: 0, truncated: false },
       by_account: [], by_model: [], series: [],
-      errors: [{ id: 0, name: '', error: e?.response?.data?.error || e?.message || '拉取失败' }],
+      errors: [{ id: 0, name: '', error: errText(e, '拉取失败') }],
     }
   } finally {
     if (seq === subCardSeq.wbUsageOfficial) wbUsageOfficialLoading.value = false
@@ -2086,7 +2090,7 @@ async function loadWbGrowth() {
     wbGrowth.value = {
       ok: false, region: 'cn', streak: null, heatmap: null, tasks: null,
       energy: null, buddyQuota: null, errors: {},
-      error: e?.response?.data?.error || e?.message || '查询失败', note: '', at: Date.now(),
+      error: errText(e, '查询失败'), note: '', at: Date.now(),
     }
   } finally {
     if (seq === subCardSeq.WbGrowth) wbGrowthLoading.value = false
@@ -2106,7 +2110,7 @@ async function loadWbBusy() {
     wbBusy.value = {
       ok: false, region: 'cn', models: [], levels: {}, crowded: [],
       unsupported: false, guardEnabled: false,
-      error: e?.response?.data?.error || e?.message || '探测失败', note: '', at: Date.now(),
+      error: errText(e, '探测失败'), note: '', at: Date.now(),
     }
   } finally {
     if (seq === subCardSeq.WbBusy) wbBusyLoading.value = false
@@ -2119,12 +2123,17 @@ async function loadWbWindows() {
   try {
     const { data } = await workbuddyApi.windows()
     if (seq !== subCardSeq.WbWindows) return
-    wbWindows.value = data
+    // 行键：后端窗口记录没有 rowKey 字段，表格原来 row-key="rowKey" 全为 undefined；
+    // 用 (账号, 模型, 区域, 序号) 稳定拼一个，避免表格复用错行。
+    wbWindows.value = {
+      ...data,
+      windows: (data.windows || []).map((w, i) => ({ ...w, rowKey: `${w.accountId}-${w.model}-${w.region}-${i}` })),
+    }
   } catch (e: any) {
     if (seq !== subCardSeq.WbWindows) return
     wbWindows.value = {
       ok: false, enabled: false, next_due_in_ms: null, windows: [],
-      error: e?.response?.data?.error || e?.message || '读取失败',
+      error: errText(e, '读取失败'),
     }
   } finally {
     if (seq === subCardSeq.WbWindows) wbWindowsLoading.value = false
@@ -2132,6 +2141,7 @@ async function loadWbWindows() {
 }
 
 async function runWbWindowProbe() {
+  if (!isAdmin.value || wbProbeRunning.value) return
   wbProbeRunning.value = true
   wbProbeNote.value = ''
   try {
@@ -2163,7 +2173,7 @@ async function runWbWindowProbe() {
     // 探完重读窗口表：resetAt 已被探针更新
     await loadWbWindows()
   } catch (e: any) {
-    const err = e?.response?.data?.error || e?.message || '探针失败'
+    const err = errText(e, '探针失败')
     wbProbeNote.value = err
     message.error(err)
   } finally {
@@ -2185,7 +2195,7 @@ async function refreshWbMissing() {
     // 会被读成「点了没反应」，这里补一条明确失败反馈
     if (wbError.value) message.error(wbError.value || '补刷失败')
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '补刷失败')
+    message.error(errText(e, '补刷失败'))
   } finally {
     wbRefreshing.value = false
   }
@@ -2301,9 +2311,10 @@ async function loadOps() {
       rows: (data.rows || []).map((r: any, i: number) => ({ ...r, rowKey: `${r.ts}-${r.type}-${i}` })),
     }
   } catch (e: any) {
+    if (seq !== opSeq) return // 旧筛选的慢失败不能盖到新筛选的错误横幅与空表上
     // 取不到要如实说「拉取失败」，不能渲染成「还没有操作记录」——
     // 那是把一次失败断言成「确实没签到过」，用户会据此以为账号没问题
-    opError.value = e?.response?.data?.error || e?.message || '操作流水加载失败'
+    opError.value = errText(e, '操作流水加载失败')
     ops.value = null
   } finally {
     // 序号守卫：旧筛选的慢响应已在上面 return，不能顺带把新请求的 spinner 关掉
@@ -2336,10 +2347,10 @@ async function loadQw() {
   qwRecordErr.value = ''
   try {
     const [credits, records] = await Promise.all([
-      qwenworkApi.credits().catch((e: any) => ({ data: { ok: false, error: e?.message || '取不到千问积分' } })),
+      qwenworkApi.credits().catch((e: any) => ({ data: { ok: false, error: errText(e, '取不到千问积分') } })),
       qwenworkApi.creditRecords(200).catch((e: any) => {
         // 旧通道的慢失败不能写进新通道的逐笔错误态（与 loadQd 同款判废）
-        if (seq === ptsSeq) qwRecordErr.value = e?.response?.data?.error || e?.message || '逐笔明细读取失败'
+        if (seq === ptsSeq) qwRecordErr.value = errText(e, '逐笔明细读取失败')
         return { data: { rows: [], window: { total: 0, requests: 0 } } }
       }),
     ])
@@ -2476,11 +2487,13 @@ const dateTimeText = (ts: number | null) => fmtTime(ts)
 // 每日发放与消耗。两个序列同量纲（积分），共用一个 Y 轴与图例。
 function renderGrantChart() {
   if (!grantChartEl.value) return
+  const rows = recentDaily.value
+  // 先判数据与尺寸再 init：容器在 v-else 里，空数据/隐藏时宽高为 0，
+  // 先 ensureChart 会触发 ECharts 零宽告警并留下无效实例
+  if (!rows.length || !grantChartEl.value.clientWidth || !grantChartEl.value.clientHeight) return
   // 局部变量接住实例：模块级 let 被卸载回调赋值过，TS 不在此窄化
   const chart = ensureChart(grantChart, grantChartEl.value!)
   grantChart = chart
-  const rows = recentDaily.value
-  if (!rows.length) return
 
   chart.setOption({
     grid: { left: 60, right: 12, top: 34, bottom: 26 },
@@ -2546,7 +2559,7 @@ async function load(force = false) {
       // 清掉旧的多账号表：否则页面会继续显示上一次成功读取的余额，且
       // allPointsErr 只在空表分支渲染，用户看不到任何「这是旧数据」的提示。
       allPoints.value = null
-      allPointsErr.value = e?.response?.data?.error || e?.message || '账号列表读取失败'
+      allPointsErr.value = errText(e, '账号列表读取失败')
     }
 
     try {
@@ -2556,7 +2569,7 @@ async function load(force = false) {
     } catch (e: any) {
       if (seq !== ptsSeq) return
       // 本地后端起不来时不能把整页判死：网页账号的明细照样要看得到
-      error.value = e?.response?.data?.error || e?.message || '未知错误'
+      error.value = errText(e, '未知错误')
     }
 
     // 首次加载默认选中第一个可用账号（网页账号优先）。之后刷新保留用户选择，

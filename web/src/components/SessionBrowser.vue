@@ -224,6 +224,7 @@
 </template>
 
 <script setup lang="ts">
+import { errText } from '@/utils/errText'
 import { tableSize } from '@/stores/table'
 import { computed, onMounted, ref } from 'vue'
 import { ArrowLeftOutlined, FileTextOutlined, FolderOutlined } from '@ant-design/icons-vue'
@@ -299,7 +300,7 @@ async function loadAll() {
 
 // 后端错误形态（{ ok:false, error } 在 200 里返回）与 HTTP 失败统一成空形状
 function errShape<T extends { ok: boolean; error?: string }>(e: any): T {
-  const msg = e?.response?.data?.error || e?.message || '请求失败'
+  const msg = errText(e, '请求失败')
   return { ok: false, error: msg } as T
 }
 
@@ -349,7 +350,7 @@ async function loadLocalDir(dir: string, rel = '') {
       localEntries.value = []
     }
   } catch (e: any) {
-    if (seq === localSeq) localError.value = e?.response?.data?.error || e?.message || '读取失败'
+    if (seq === localSeq) localError.value = errText(e, '读取失败')
   } finally {
     if (seq === localSeq) localLoading.value = false
   }
@@ -377,7 +378,7 @@ function previewLocalFile(name: string) {
       localError.value = r.error || '读取失败'
     }
   }).catch((e: any) => {
-    if (seq === localSeq) localError.value = e?.response?.data?.error || e?.message || '读取失败'
+    if (seq === localSeq) localError.value = errText(e, '读取失败')
   }).finally(() => { if (seq === localSeq) localLoading.value = false })
 }
 

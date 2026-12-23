@@ -56,9 +56,9 @@
           </template>
           <template v-else-if="column.key === 'action'">
             <a-space :size="4">
-              <a-button size="small" class="ghost-btn" @click="openEdit(record)">编辑</a-button>
-              <a-button size="small" class="ghost-btn" @click="openApply(record)">应用到账号</a-button>
-              <a-popconfirm title="删除规则会从所有账号上摘掉引用，确定？" @confirm="removeRule(record)">
+              <a-button v-if="isAdmin" size="small" class="ghost-btn" @click="openEdit(record)">编辑</a-button>
+              <a-button v-if="isAdmin" size="small" class="ghost-btn" @click="openApply(record)">应用到账号</a-button>
+              <a-popconfirm v-if="isAdmin" title="删除规则会从所有账号上摘掉引用，确定？" @confirm="removeRule(record)">
                 <a-button size="small" danger class="ghost-btn">删除</a-button>
               </a-popconfirm>
             </a-space>
@@ -106,7 +106,7 @@
             <span v-else class="text-xs text-slate-400">未挂规则（不受模型限制）</span>
           </template>
           <template v-else-if="column.key === 'action'">
-            <a-button size="small" class="ghost-btn" @click="openAssign(record)">配置</a-button>
+            <a-button v-if="isAdmin" size="small" class="ghost-btn" @click="openAssign(record)">配置</a-button>
           </template>
         </template>
       </a-table>
@@ -229,6 +229,7 @@ import { regionStore } from '@/stores/region'
 import { workbuddyApi, type WorkBuddyAccount, type WorkBuddyModelRule } from '@/api/workbuddy'
 import { type WorkBuddyModel } from '@/api/workbuddy'
 import { fmtTime } from '@/utils/format'
+import { errText } from '@/utils/errText'
 
 const loading = ref(false)
 const err = ref('')
@@ -315,7 +316,7 @@ async function loadAll() {
     catalog.value = [...(cn.data.models || []), ...(gl.data.models || [])]
   } catch (e: any) {
     if (seq !== loadSeq) return
-    err.value = e?.response?.data?.error || e?.message || '加载失败'
+    err.value = errText(e, '加载失败')
   } finally {
     if (seq === loadSeq) loading.value = false
   }
@@ -332,6 +333,7 @@ const form = reactive<{ id?: string; name: string; mode: 'deny' | 'allow'; model
 })
 
 function openCreate() {
+  if (!isAdmin.value) return
   editing.value = null
   form.id = undefined
   form.name = ''
@@ -342,6 +344,7 @@ function openCreate() {
 }
 
 function openEdit(r: WorkBuddyModelRule) {
+  if (!isAdmin.value) return
   editing.value = r
   form.id = r.id
   form.name = r.name
@@ -352,6 +355,7 @@ function openEdit(r: WorkBuddyModelRule) {
 }
 
 async function saveRule() {
+  if (!isAdmin.value) return
   if (saving.value) return
   if (!form.name.trim()) {
     message.error('规则名不能为空')
@@ -374,19 +378,20 @@ async function saveRule() {
     editOpen.value = false
     await loadAll()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(errText(e, '保存失败'))
   } finally {
     saving.value = false
   }
 }
 
 async function removeRule(r: WorkBuddyModelRule) {
+  if (!isAdmin.value) return
   try {
     await workbuddyApi.deleteModelRule(r.id)
     message.success('已删除（引用已从账号上摘掉）')
     await loadAll()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '删除失败')
+    message.error(errText(e, '删除失败'))
   }
 }
 
@@ -396,12 +401,14 @@ const assignTarget = ref<WorkBuddyAccount | null>(null)
 const assignIds = ref<string[]>([])
 
 function openAssign(a: WorkBuddyAccount) {
+  if (!isAdmin.value) return
   assignTarget.value = a
   assignIds.value = [...ruleIdsOf(a.id)]
   assignOpen.value = true
 }
 
 async function saveAssign() {
+  if (!isAdmin.value) return
   if (saving.value) return
   if (!assignTarget.value) return
   saving.value = true
@@ -411,7 +418,7 @@ async function saveAssign() {
     assignOpen.value = false
     await loadAll()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(errText(e, '保存失败'))
   } finally {
     saving.value = false
   }
@@ -423,6 +430,7 @@ const applyTarget = ref<WorkBuddyModelRule | null>(null)
 const applyIds = ref<number[]>([])
 
 function openApply(r: WorkBuddyModelRule) {
+  if (!isAdmin.value) return
   applyTarget.value = r
   // 预勾当前挂着这条的账号，改起来是「在现状基础上增删」。
   // **只勾当前区域可见的账号**：assignments 是全区域的，而弹窗只渲染
@@ -436,6 +444,7 @@ function openApply(r: WorkBuddyModelRule) {
 }
 
 async function saveApply(assigned: boolean) {
+  if (!isAdmin.value) return
   if (saving.value) return
   if (!applyTarget.value) return
   saving.value = true
@@ -445,7 +454,7 @@ async function saveApply(assigned: boolean) {
     applyOpen.value = false
     await loadAll()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '应用失败')
+    message.error(errText(e, '应用失败'))
   } finally {
     saving.value = false
   }
