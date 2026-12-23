@@ -17,6 +17,8 @@ const modelmap = require('./modelmap');
 const { markFirstToken } = require('./reqlog');
 const images = require('./images');
 const { cachedTokensOf } = require('./usage-norm');
+// 嵌入默认模型（bge-m3）单一来源在 workbuddy/embeddings.js——不要在这里再写一遍字面量
+const { DEFAULT_MODEL: EMBED_DEFAULT_MODEL } = require('./workbuddy/embeddings');
 
 // 回落名由 modelmap 决定，不再在本模块另立一个常量——两处常量必然漂移
 const DEFAULT_MODEL = modelmap.DEFAULTS.fallback;
@@ -125,6 +127,101 @@ function estimateGoogleTokens(body) {
     total += t4(JSON.stringify(tool));
   }
   return total;
+}
+
+// ==================== Google Embeddings（P5 批 B 项）====================
+// Gemini SDK 的 models.embedContent() / embedContentBatch() 打
+//   POST /v1beta/models/{model}:embedContent       → { embedding: { values } }
+//   POST /v1beta/models/{model}:batchEmbedContents → { embeddings: [{ values }...] }
+// 上游只有 WorkBuddy 的 bge-m3 嵌入（src/workbuddy/embeddings.js，/v1/embeddings
+// 已接）。本模块只做协议形状翻译；上游调用与错误分诊在 embeddings.js。
+//
+// 三条边界：
+//   1. 模型名归一化：`models/`、`workbuddy/` 前缀剥掉，空 → bge-m3；其它名字原样传，
+//      由 sendEmbeddings 的 11351 分诊回 400「实测可用：bge-m3」。
+//   2. `outputDimensionality`：上游 bge-m3 固定 1024 维、无降维参数——给了且与
+//      实际维度不符回 400（不静默返回被忽略的维度）。`taskType` / `title` 上游无
+//      对应检索参数，忽略（不能让 SDK 的默认配置报错）。
+//   3. batch：上游单模型调用，混合模型 / 维度不一致回 400；输入保持请求顺序。
+
+/** 归一化嵌入模型名：去 `models/`、`workbuddy/` 前缀，空 → bge-m3 */
+function normalizeEmbedModel(raw) {
+  let s = String(raw == null ? '' : raw).trim();
+  s = s.replace(/^models\//, '');
+  s = s.replace(/^workbuddy\//, '');
+  return s || EMBED_DEFAULT_MODEL;
+}
+
+/** Google content（{parts:[{text}|字符串]}）→ 文本（多 part 用换行连接）；没有非空 text → null */
+function googleEmbedText(content) {
+  if (!content || typeof content !== 'object') return null;
+  const parts = content.parts;
+  if (!Array.isArray(parts)) return null;
+  const texts = parts
+    .map((p) => (typeof p === 'string' ? p : (p && typeof p.text === 'string' ? p.text : '')))
+    .filter((t) => String(t).trim() !== '');
+  if (!texts.length) return null;
+  return texts.join('\n');
+}
+
+/**
+ * 解析 embedContent（isBatch=false）/ batchEmbedContents（isBatch=true）请求体。
+ * @returns {{error:string}|{model:string,inputs:string[],outputDimensionality:number|null}}
+ */
+function parseGoogleEmbedRequest(body, pathModel, isBatch) {
+  const b = (body && typeof body === 'object') ? body : {};
+  const topDim = b.outputDimensionality;
+  let dim = null;
+  if (topDim != null) {
+    if (!Number.isInteger(topDim) || topDim < 1) return { error: 'outputDimensionality 必须是正整数' };
+    dim = topDim;
+  }
+  if (!isBatch) {
+    const text = googleEmbedText(b.content);
+    if (!text) return { error: 'content.parts 需要至少一个 text' };
+    return { model: normalizeEmbedModel(pathModel || b.model), inputs: [text], outputDimensionality: dim };
+  }
+  const reqs = b.requests;
+  if (!Array.isArray(reqs) || !reqs.length) return { error: 'requests 必须是非空数组' };
+  const inputs = [];
+  const models = new Set();
+  const dims = new Set();
+  for (let i = 0; i < reqs.length; i++) {
+    const r = (reqs[i] && typeof reqs[i] === 'object') ? reqs[i] : {};
+    const text = googleEmbedText(r.content);
+    if (!text) return { error: `requests[${i}].content.parts 需要至少一个 text` };
+    inputs.push(text);
+    models.add(normalizeEmbedModel(r.model || pathModel));
+    const d = r.outputDimensionality;
+    if (d != null) {
+      if (!Number.isInteger(d) || d < 1) return { error: `requests[${i}].outputDimensionality 必须是正整数` };
+      dims.add(d);
+    }
+  }
+  if (models.size > 1) return { error: `batchEmbedContents 不支持混合模型：${[...models].join(', ')}` };
+  if (dim != null) dims.add(dim);
+  const dimList = [...dims];
+  if (dimList.length > 1) return { error: `outputDimensionality 不一致：${dimList.join(', ')}` };
+  return { model: [...models][0], inputs, outputDimensionality: dimList.length ? dimList[0] : null };
+}
+
+/**
+ * WorkBuddy 嵌入结果（OpenAI 形状 {data:[{embedding}]}）→ Google 形状。
+ * single: { embedding: { values } }；batch: { embeddings: [{ values }...] }
+ * 维度与请求的 outputDimensionality 不符 / 缺 embedding → { error }（不静默错位）。
+ */
+function openAIEmbedToGoogle(result, opts = {}) {
+  const data = (result && Array.isArray(result.data)) ? result.data : [];
+  const vectors = data.map((d) => (d && Array.isArray(d.embedding)) ? d.embedding : null);
+  if (!vectors.length || vectors.some((v) => !v)) return { error: '上游嵌入响应缺少 embedding 数组' };
+  const len = vectors[0].length;
+  if (opts.outputDimensionality != null && len !== opts.outputDimensionality) {
+    return {
+      error: `outputDimensionality=${opts.outputDimensionality} 不受支持：上游模型 ${(result && result.model) || EMBED_DEFAULT_MODEL} 固定 ${len} 维`,
+    };
+  }
+  if (opts.batch) return { response: { embeddings: vectors.map((v) => ({ values: v })) } };
+  return { response: { embedding: { values: vectors[0] } } };
 }
 
 // Google request -> OpenAI chat request
@@ -400,4 +497,7 @@ function translateStreamToGoogle(upstreamRes, res, originalModel, onDone) {
   });
 }
 
-module.exports = { DEFAULT_MODEL, mapModel, googleToOpenAI, openAIToGoogle, translateStreamToGoogle, estimateGoogleTokens };
+module.exports = {
+  DEFAULT_MODEL, mapModel, googleToOpenAI, openAIToGoogle, translateStreamToGoogle, estimateGoogleTokens,
+  normalizeEmbedModel, parseGoogleEmbedRequest, openAIEmbedToGoogle,
+};

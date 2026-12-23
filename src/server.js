@@ -2,7 +2,8 @@
 const http = require('http');
 const { discoverPort, verifyPort } = require('./discovery');
 const { mapModel, anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = require('./anthropic');
-const { googleToOpenAI, openAIToGoogle, translateStreamToGoogle, estimateGoogleTokens } = require('./google');
+const { googleToOpenAI, openAIToGoogle, translateStreamToGoogle, estimateGoogleTokens,
+  normalizeEmbedModel, parseGoogleEmbedRequest, openAIEmbedToGoogle } = require('./google');
 const { responsesToOpenAI, openAIToResponse, translateStreamToResponses } = require('./responses');
 const images = require('./images');
 const dumateCaps = require('./dumate-caps');
@@ -2755,6 +2756,65 @@ async function handleGoogleCountTokens(req, res) {
   return sendJSON(res, 200, { totalTokens: estimateGoogleTokens(pg.value) });
 }
 
+// Google 错误封套（:embedContent / :batchEmbedContents 用）：{ error: { code, message, status } }。
+// status 按 HTTP 状态码映射——Gemini SDK 按它决定重试（UNAVAILABLE/RESOURCE_EXHAUSTED 重试，
+// INVALID_ARGUMENT 不重试）。
+const GOOGLE_ERROR_STATUS = {
+  400: 'INVALID_ARGUMENT', 403: 'PERMISSION_DENIED', 404: 'NOT_FOUND',
+  413: 'INVALID_ARGUMENT', 429: 'RESOURCE_EXHAUSTED', 503: 'UNAVAILABLE',
+};
+function sendGoogleError(res, status, message) {
+  const code = Number(status) || 500;
+  const st = GOOGLE_ERROR_STATUS[code] || (code >= 500 ? 'UNAVAILABLE' : 'UNKNOWN');
+  return sendJSON(res, code, { error: { code, message: String(message || '').slice(0, 500), status: st } });
+}
+
+// Google Embeddings（P5 批 B 项）：`:embedContent` / `:batchEmbedContents` 桥接 WorkBuddy
+// 嵌入（bge-m3）——与 `/v1/embeddings` 同一条上游链路（src/workbuddy/embeddings.js），
+// 只是把 Gemini 协议形状翻译进来/出去。模型名归一化/维度校验/响应映射在 src/google.js
+// 纯函数里（parseGoogleEmbedRequest / openAIEmbedToGoogle），这里只管 I/O 与埋点。
+async function handleGoogleEmbedContent(req, res, isBatch, pathModel) {
+  const startedAt = Date.now();
+  req._logPath = isBatch ? '/v1beta:batchEmbedContents' : '/v1beta:embedContent';
+  req._channel = 'workbuddy';
+  const bodyStr = await readBody(req);
+  if (bodyStr == null) return sendGoogleError(res, 413, 'Request body too large');
+  const pb = parseJsonBody(bodyStr);
+  if (pb.err) {
+    const msg = invalidJsonMessage(pb);
+    logRequest(req, res, startedAt, { model: `workbuddy/${normalizeEmbedModel(pathModel)}`, stream: false, messages: 0 },
+      400, null, { media: 'embeddings', error: msg });
+    return sendGoogleError(res, 400, msg);
+  }
+  const parsed = parseGoogleEmbedRequest(pb.value, pathModel, isBatch);
+  if (parsed.error) {
+    logRequest(req, res, startedAt, { model: `workbuddy/${normalizeEmbedModel(pathModel)}`, stream: false, messages: 0 },
+      400, null, { media: 'embeddings', error: parsed.error });
+    return sendGoogleError(res, 400, parsed.error);
+  }
+  const emb = require('./workbuddy/embeddings');
+  const region = req._apiKeyRegion === 'intl' ? 'global' : (req._apiKeyRegion || 'cn');
+  try {
+    const r = await emb.sendEmbeddings({ input: parsed.inputs, model: parsed.model }, { region });
+    const mapped = openAIEmbedToGoogle(r, { batch: isBatch, outputDimensionality: parsed.outputDimensionality });
+    if (mapped.error) {
+      logRequest(req, res, startedAt, { model: `workbuddy/${parsed.model}`, stream: false, messages: 0 },
+        400, null, { media: 'embeddings', error: mapped.error });
+      return sendGoogleError(res, 400, mapped.error);
+    }
+    logRequest(req, res, startedAt, { model: `workbuddy/${r.model}`, stream: false, messages: 0 }, 200, null, {
+      media: 'embeddings', items: parsed.inputs.length,
+      prompt_tokens: r.usage ? r.usage.prompt_tokens : null,
+    });
+    return sendJSON(res, 200, mapped.response);
+  } catch (e) {
+    const status = Number(e.statusCode) || 502;
+    logRequest(req, res, startedAt, { model: `workbuddy/${parsed.model}`, stream: false, messages: 0 },
+      status, null, { media: 'embeddings', error: e.message });
+    return sendGoogleError(res, status, e.message);
+  }
+}
+
 async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
   const startedAt = Date.now();
   const bodyStr = await readBody(req);
@@ -3694,7 +3754,12 @@ const server = http.createServer(async (req, res) => {
       // 解析不出来（如 GET /v1/models）就不传通道，validate 会跳过这条规则
       // ——不该因为「无法判定通道」把只读请求拒掉。
       let reqChannel = '';
-      if (req.method === 'POST' && /^\/(v1\/)?(search\/agenttool|webfetch|embeddings)/.test(url)) {
+      if (req.method === 'POST' && /^\/v1beta\/models\/[^:?]+:(?:embedContent|batchEmbedContents)$/.test(url)) {
+        // Google embeddings（P5 批 B 项）：模型名在 URL 路径里且是嵌入注册表名
+        // （bge-m3），按它 resolve 会落 dumate 兜底把通道绑定 key 误杀 403。
+        // 与 /v1/embeddings 同一归属：workbuddy（先于 body.model resolve）。
+        reqChannel = 'workbuddy';
+      } else if (req.method === 'POST' && /^\/(v1\/)?(search\/agenttool|webfetch|embeddings)/.test(url)) {
         // WorkBuddy agenttool（批次八）路径归通道，**优先于 body.model**：
         // /v1/embeddings 的 body 带 model:'bge-m3'（嵌入注册表的名字，不是
         // 对话模型），按它 resolve 会落 dumate 兜底，区域/通道绑定的 key
@@ -3848,6 +3913,7 @@ const server = http.createServer(async (req, res) => {
     const googleModels = url.match(/^\/v1beta\/models$/);
     const googleGenerate = url.match(/^\/v1beta\/models\/([^:?]+):(generateContent|streamGenerateContent)$/);
     const googleCountTokens = url.match(/^\/v1beta\/models\/([^:?]+):countTokens$/);
+    const googleEmbed = url.match(/^\/v1beta\/models\/([^:?]+):(embedContent|batchEmbedContents)$/);
     if (googleModels && req.method === 'GET') {
       return await handleGoogleModels(req, res);
     }
@@ -3860,6 +3926,12 @@ const server = http.createServer(async (req, res) => {
       // 与 :generateContent / 单模型检索同口径：坏编码 400，不在 handler 里 500
       if (decodeGoogleModelPath(googleCountTokens[1]) == null) return sendGoogleInvalidModel(res);
       return await handleGoogleCountTokens(req, res);
+    }
+    if (googleEmbed && req.method === 'POST') {
+      // P5 批 B 项：与 :generateContent / :countTokens 同口径的路径解析（坏编码 400）
+      const em = decodeGoogleModelPath(googleEmbed[1]);
+      if (em == null) return sendGoogleInvalidModel(res);
+      return await handleGoogleEmbedContent(req, res, googleEmbed[2] === 'batchEmbedContents', em);
     }
     const googleRetrieve = url.match(/^\/v1beta\/models\/([^:?]+)$/);
     if (googleRetrieve && req.method === 'GET') {
