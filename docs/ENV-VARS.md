@@ -88,6 +88,12 @@
 | `DUMATE_DUMATE_INFLIGHT_MAX` | `0`（= 池默认 4） | **搭子单号在途并发帽**（P1-1，消费点 `src/web-pool.js`）。上游暗改倍率时唯一可操作面是把消耗摊平、别让号被打爆（issue #32）；设 `1` = 单号串行。`0` 与未设同义（0 个在途名额是死锁）。面板「通道风控 → 搭子」优先于本变量 |
 | `DUMATE_DUMATE_MIN_INTERVAL_MS` | `0`（关） | 搭子单号**最小发射间隔**（ms）。判据是「上次被选中发射」的时刻（`pool.js` 的 `last_pick_at`，不是请求结束），所以约束的是节奏不是时长。**只约束新会话首轮**：带 exclude 的故障转移/换号轮完全不看它（否则两个号会变成「没有可用账号」）；且全部候选都在间隔内时**放宽一次照常给号**——搭子号少，硬拦会把「慢点发」变成用户看得见的 503。面板优先于本变量 |
 | （**没有** `DUMATE_DUMATE_REPAIR_RETRY`） | — | 不是遗漏：`retryMax` 喂的是 `src/repair.js` 的**播报修复重试**，而搭子链路（`web-pool.js` / `fallback-web.js`）里根本没有 repair 环节——已 grep 确认只有千问/TRAE/Qoder/WorkBuddy 四个 provider 在用。所以面板与 env 都不给这个旋钮（`throttle.KNOBS_BY_CHANNEL.dumate` 只有两条），设了也不读、写面板会被 strict 清洗拒绝。**将来若给搭子接上播报修复，再同时加旋钮 + 消费点 + 界面列**，别先留个空位 |
+| `DUMATE_RATE_MONITOR_INTERVAL_DAYS` | `7` | 实测倍率自动重测周期（天，1-90）。**只在没保存过配置时生效**——管理端 PUT `/dumate-rate-monitor/config` 一旦保存就以落盘的 `data/dumate-rate-monitor.json` 为准。默认 7 的依据：#32 那次真机调价是「一次 +16.6%」量级，7 天足够早发现，又不至于让监控自己成为新的消耗源 |
+| `DUMATE_RATE_MONITOR_HOUR` / `DUMATE_RATE_MONITOR_MINUTE` | `4` / `30` | 重测时点（本地时区，**两个都要设**，同 `DUMATE_AUTO_CHECKIN_*` 的规矩）。排程抖动只在 0~10%（上限 12h）之间**延后**、绝不提前——提前会让「刚保存配置」立刻撞上一次计费探针 |
+| `DUMATE_RATE_MONITOR_DAILY_CAP` | `2` | **每账号每日探针次数上限**（1-20）。独立计数落 `data/dumate-rate-caps.json`，按**北京日界**归零（没复用 `task-caps` 的 KINDS——那套是给任务/抽奖的，混用会让两个语义互相踩）。成本账：出厂值下最坏约 17 次调用/月、<2 积分 |
+| `DUMATE_RATE_MONITOR_MAX_PER_ROUND` | `4` | 单轮最多重测几个模型（1-20）。**与日上限相互作用**：模型数 > 账号数 × 日上限时一轮测不完，多出的记 `capped` 等下一轮——界面 `rationale` 里有这句，别只看到「一直触顶」 |
+| `DUMATE_RATE_MONITOR_MODELS` | `qwen38-flash` | 默认待测清单（逗号分隔，取前 `MAX_PER_ROUND` 个）。只影响未保存配置时的默认值。探针走网页池，清单路由名直传并记在**真实后端**上（与 `dumate-rate-cache.json` 的键归一口径一致） |
+| （**没有** `DUMATE_RATE_MONITOR=1` 这类强制开启项） | — | 不是遗漏：`enabled` 出厂 `false`，**唯一开启入口**是管理端 `PUT /api/admin/dumate-rate-monitor/config`（且落审计）。`DUMATE_BALANCE_REFRESH` 有 env 后门，但那条是纯读接口不花钱；本模块每跑一次都是真实计费请求，所以刻意不提供「用环境变量默默打开」的路径 |
 
 ## 千问办公
 
@@ -205,6 +211,11 @@
 - 表里 `_RELEASE_VERSION` / `_MINUTE` 这类缩写接前一个全名读（`DUMATE_QWENWORK_RELEASE_VERSION`、
   `DUMATE_QODER_CHECKIN_MINUTE`）；直接 grep 下划线开头的片段搜不到。
 - `DUMATE_WORKBUDDY_DUMP_11_128` 含数字段，写正则别用 `[A-Z_]+$` 收尾漏掉它。
+- **倍率监控的变量名不带通道前缀**：是 `DUMATE_RATE_MONITOR_*`，**不是** `DUMATE_DUMATE_RATE_MONITOR_*`。
+  同族的 `DUMATE_DUMATE_INFLIGHT_MAX` / `DUMATE_DUMATE_MIN_INTERVAL_MS` 走的是 throttle.js 的
+  「`DUMATE_<通道大写>_<旋钮>`」动态拼接规则（所以下面会双写 DUMATE），而倍率监控是独立模块、
+  自己直接读固定名。**两种命名并存是事实**，别去"统一"它们：throttle 那族是自动派生的
+  （加通道不用改代码），监控这族是手写死的（六个变量各有语义，不值得为它建一套规则）。
 
 ## 还没进这份表的变量（如实记缺口，不是遗漏的 bug）
 

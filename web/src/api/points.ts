@@ -226,3 +226,95 @@ export const rateLedgerApi = {
   /** 全量账本（按积分/千out 降序，最贵在前） */
   get: () => client.get<RateLedger>('/points/rate-ledger'),
 }
+
+// ---- 倍率自动重测监控（P1-2，后端 src/dumate-rate-probe.js + routes/dumate-rate.js）----
+//
+// ⚠ **探针是计费请求**（本仓没有免费模型）。`enabled` 出厂 false，唯一开启入口
+// 是这个 PUT 端点，没有环境变量后门。所以界面上：
+//   - 保存配置**不会**跑一轮（点保存 ≠ 授权我现在就花钱）；
+//   - 「立即重测」是单独按钮 + 显式确认，且明确告知会消耗积分。
+
+export interface RateMonitorStep {
+  key: 'probe' | 'evaluate' | 'notify'
+  label: string
+  on: boolean
+  env?: string
+}
+
+export interface RateMonitorSnapshot {
+  ok: boolean
+  enabled: boolean
+  running: boolean
+  interval_days: number
+  hour: number
+  minute: number
+  last_run_at: number | null
+  last_run_day: string
+  next_run_at: number | null
+  next_due_at: number | null
+  catchup_reason: string
+  schedule_active: boolean
+  last_result: {
+    trigger: string
+    at: number
+    attempted: number
+    measured: number
+    skipped: number
+    capped: number
+    errors: number
+    gate?: string
+    note?: string
+    results: Array<{
+      model: string
+      mapped: string
+      ok: boolean
+      state: string
+      billed: number | null
+      cost: number | null
+      tokens: number | null
+      unit?: string
+      unitText?: string
+      account?: string | null
+      error?: string
+      elapsedMs?: number
+      drift?: { prev: number; prevAt: number; deltaPct: number } | null
+    }>
+  } | null
+  models: string[]
+  max_models_per_round: number
+  daily_per_account_cap: number
+  per_model_delay_ms: number
+  config_file: string
+  caps_file: string
+  /** 每账号当日探针余量（日上限按北京日界归零） */
+  caps: Array<{ id: number; name: string; used: number; remaining: number; day: string }>
+  /** 本轮会测哪些 / 为什么跳过 */
+  due: Array<{ model: string; due: boolean | null; reason: string; ageDays: number | null; error?: string }>
+  drift_alert: { enabled: boolean | null; threshold_pct: number | null; lookback_days: number | null; source: string }
+  /** 三把开关：缺哪一步界面就能直接说「你还差第几步」 */
+  alert_pipeline: { complete: boolean; missing: string[]; steps: RateMonitorStep[]; note: string }
+  note: string
+  /** 出厂参数的依据（含「模型数 > 账号数 × 日上限 → 一轮测不完」这条相互作用） */
+  rationale: string[]
+}
+
+export interface RateMonitorConfig {
+  enabled?: boolean
+  intervalDays?: number
+  hour?: number
+  minute?: number
+  dailyPerAccountCap?: number
+  maxModelsPerRound?: number
+  models?: string[]
+}
+
+export const rateMonitorApi = {
+  /** 只读：零上游调用、零积分消耗，可放心轮询 */
+  get: () => client.get<RateMonitorSnapshot>('/dumate-rate-monitor'),
+  /** 写配置（保存不会立刻跑一轮） */
+  save: (patch: RateMonitorConfig) =>
+    client.put<RateMonitorSnapshot>('/dumate-rate-monitor/config', patch),
+  /** 显式触发一轮 —— 会发计费请求，调用方必须二次确认 */
+  run: (models?: string[]) =>
+    client.post<Record<string, unknown>>('/dumate-rate-monitor/run', models ? { models } : {}, { timeout: 600000 }),
+}

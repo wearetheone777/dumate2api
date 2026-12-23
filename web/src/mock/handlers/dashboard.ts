@@ -1294,6 +1294,82 @@ function reconcile(req: MockRequest) {
 
 // ---------------------------------------------------------------------------
 
+
+// 监控卡的可变状态（PUT 写它、GET 读它），出厂值照后端 loadConfig 的默认
+const monitor = {
+  enabled: false,
+  running: false,
+  interval_days: 7,
+  hour: 4,
+  minute: 30,
+  last_run_at: 0,
+  last_run_day: '',
+  next_run_at: null as number | null,
+  next_due_at: 0,
+  schedule_active: false,
+  last_result: null as Record<string, unknown> | null,
+  models: ['qwen38-flash'],
+  max_models_per_round: 4,
+  daily_per_account_cap: 2,
+  caps: [{ id: 7, name: '主号', used: 1, remaining: 1, day: '2026-12-24' }],
+}
+
+function clamp(v: unknown, lo: number, hi: number) {
+  const n = Math.round(Number(v))
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : lo
+}
+
+function rateMonitorMock() {
+  const steps = [
+    { key: 'probe', label: '自动重测（会消耗积分）', on: monitor.enabled },
+    { key: 'evaluate', label: '告警自动评估', on: false, env: 'DUMATE_ALERTS_SCHEDULE_MINUTES' },
+    { key: 'notify', label: '告警推送（webhook）', on: false },
+  ]
+  return {
+    ok: true,
+    enabled: monitor.enabled,
+    running: monitor.running,
+    interval_days: monitor.interval_days,
+    hour: monitor.hour,
+    minute: monitor.minute,
+    last_run_at: monitor.last_run_at || null,
+    last_run_day: monitor.last_run_day,
+    next_run_at: monitor.next_run_at,
+    next_due_at: monitor.schedule_active ? monitor.next_due_at : null,
+    catchup_reason: '',
+    schedule_active: monitor.schedule_active,
+    last_result: monitor.last_result,
+    models: [...monitor.models],
+    max_models_per_round: monitor.max_models_per_round,
+    daily_per_account_cap: monitor.daily_per_account_cap,
+    per_model_delay_ms: 2000,
+    config_file: 'dumate-rate-monitor.json',
+    caps_file: 'dumate-rate-caps.json',
+    caps: monitor.caps.map((c) => ({ ...c })),
+    due: monitor.models.map((m, i) => ({
+      model: m,
+      due: i === 0,
+      reason: i === 0 ? 'interval_elapsed' : 'fresh',
+      ageDays: i === 0 ? 8 : 1,
+    })),
+    drift_alert: { enabled: true, threshold_pct: 15, lookback_days: 0, source: 'alerts-config' },
+    alert_pipeline: {
+      complete: false,
+      missing: steps.filter((x) => !x.on).map((x) => x.key),
+      steps,
+      note: '②③ 开 + 缓存里有可比历史 = 会告警；① 只是让重测也自动化（要花钱）。',
+    },
+    note: '示例数据（开发者模式）。真实探针是计费请求，enabled 出厂 false 且无环境变量后门。',
+    rationale: [
+      `频率：每 ${monitor.interval_days} 天一轮`,
+      `单轮上界：最多 ${monitor.max_models_per_round} 个模型；每账号每日最多 ${monitor.daily_per_account_cap} 次探针`,
+      '注意：模型数超过「账号数 × 日上限」时一轮测不完（多出的记 capped，等下一轮）',
+      '只重测「新鲜度超期」的模型——已新鲜的再测一遍是纯烧积分',
+      '开启后首次不补跑：等下一个时点或手动触发',
+    ],
+  }
+}
+
 /** 账本 mock 数据（纯函数，形状与后端 ledger() 一致） */
 function rateLedgerMock() {
   const mk = (at: number, value: number, tokens?: string) => ({ at, value, ...(tokens ? { tokens } : {}) })
@@ -1669,6 +1745,52 @@ export default [
       const limit = qint(req.query, 'limit', 0)
       const all = allEvents().filter((r) => (!want || r.account === want) && r.ts >= from && r.ts <= to)
       return { ok: true, rows: limit > 0 ? all.slice(0, limit) : all, hasMore: limit > 0 && all.length > limit }
+    },
+  },
+
+  // 倍率自动重测监控（P1-2）。三个端点里只有 GET 不花钱——mock 必须保持
+  // 这个差别：`run` 若随便返回成功，开发者模式下就看不出「点保存会不会跑一轮」
+  // 与「run 是显式计费入口」这两条语义。
+  {
+    method: 'GET',
+    path: '/dumate-rate-monitor',
+    handler: () => rateMonitorMock(),
+  },
+  {
+    method: 'PUT',
+    path: '/dumate-rate-monitor/config',
+    handler: (req: MockRequest) => {
+      const b = (req.body || {}) as Record<string, unknown>
+      if (b.enabled !== undefined) monitor.enabled = b.enabled === true
+      if (b.intervalDays != null) monitor.interval_days = clamp(b.intervalDays, 1, 90)
+      if (b.hour != null) monitor.hour = clamp(b.hour, 0, 23)
+      if (b.minute != null) monitor.minute = clamp(b.minute, 0, 59)
+      if (b.dailyPerAccountCap != null) monitor.daily_per_account_cap = clamp(b.dailyPerAccountCap, 1, 20)
+      if (b.maxModelsPerRound != null) monitor.max_models_per_round = clamp(b.maxModelsPerRound, 1, 20)
+      if (Array.isArray(b.models)) monitor.models = (b.models as unknown[]).map(String)
+      // 与后端一致：保存不立刻跑一轮，也不改 last_run_at
+      monitor.next_due_at = NOW + monitor.interval_days * DAY
+      return rateMonitorMock()
+    },
+  },
+  {
+    method: 'POST',
+    path: '/dumate-rate-monitor/run',
+    handler: () => {
+      if (monitor.running) return { ok: false, skipped: 'already_running' }
+      monitor.last_run_at = NOW
+      monitor.last_result = {
+        trigger: 'manual', at: NOW, attempted: 1, measured: 1, skipped: 0, capped: 0, errors: 0,
+        note: '示例数据（开发者模式）。真实一轮会发计费请求。',
+        results: [{
+          model: 'qwen38-flash', mapped: 'qwen3.8-flash', ok: true, state: 'ok',
+          billed: 0.106, cost: 0.2, tokens: 120, unit: 'pts/1k_tok', unitText: '积分/千tok',
+          account: '主号', error: '', elapsedMs: 1840,
+          drift: { prev: 0.0909, prevAt: NOW - 16 * DAY, deltaPct: 16.61 },
+        }],
+      }
+      monitor.caps = monitor.caps.map((c) => ({ ...c, used: c.used + 1, remaining: Math.max(0, c.remaining - 1) }))
+      return { ok: true, attempted: 1, measured: 1, skipped: 0, capped: 0, errors: 0, results: monitor.last_result.results }
     },
   },
 

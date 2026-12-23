@@ -143,9 +143,9 @@
                 :aria-label="`${f.label}${f.unit ? `（${f.unit}）` : ''}`"
                 v-model:value="form[f.key] as number"
                 :min="0"
-                :max="f.key === 'errorRate' ? 1 : f.key === 'offHoursStart' || f.key === 'offHoursEnd' ? 23 : undefined"
+                :max="RATIO_KEYS.has(f.key) ? 1 : (f.key === 'offHoursStart' || f.key === 'offHoursEnd') ? 23 : undefined"
                 :step="f.step ?? 1"
-                :precision="f.key === 'errorRate' ? 2 : 0"
+                :precision="RATIO_KEYS.has(f.key) ? 2 : 0"
                 :disabled="!isAdmin"
                 size="small"
                 style="width: 130px"
@@ -240,12 +240,26 @@ const metricsLoading = ref(false)
 const origin = typeof window !== 'undefined' ? window.location.origin : ''
 
 // 阈值用 reactive 持有全量；保存时整包提交（服务端逐字段校验非负数字）
+// 初值与后端 `src/admin/alerts.js` 的 defaults() 一致。这里只是「首屏读到
+// 配置之前」的兜底显示，真正生效的是服务端返回值（applyConfig 整包回填）。
+// 缺字段会被 vue-tsc 直接拦下——这条 union 不是装饰，忘了补就是编译错误。
 const form = reactive<AlertConfig>({
   minUsable: 1, taskFailStreak: 2, tokenWarnHours: 24,
   errorRate: 0.5, errorMinRequests: 5, keyBurst: 500,
   offHoursStart: 1, offHoursEnd: 6, budget: 1000000,
+  qoderRejectedMin: 3,
+  upstreamTtfbMs: 8000, upstreamTtfbRatio: 0.3, upstream5xxRatio: 0.1,
+  upstreamWindowMs: 300000, upstreamMinRequests: 3,
+  rateDriftPct: 15, rateDriftLookbackDays: 0, rateDriftEnabled: 1,
   windowMs: 3600000, silenceMs: 3600000, hysteresis: 2,
 })
+
+/**
+ * 0–1 比例类字段。写死白名单而不是「看 step 是不是小数」：填成 30 的 0.3 会让
+ * 规则**永不触发**且服务端照单全收（errorRate 已有同样的坑，注释在那条 field 上）。
+ * upstreamTtfbRatio / upstream5xxRatio 是新加的同族字段，必须一起进来。
+ */
+const RATIO_KEYS = new Set<string>(['errorRate', 'upstreamTtfbRatio', 'upstream5xxRatio'])
 
 // 「表单里有没有用户未保存的修改」。自动刷新（useAutoRefresh(load)）和
 // 手动刷新都会整包 Object.assign 回填——不拦的话用户改到一半会被静默还原，

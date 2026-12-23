@@ -136,6 +136,12 @@
       </a-table>
     </a-card>
 
+    <!-- 自动重测 + 漂移告警（P1-2）：账本给「已经涨了多少」，这张卡给
+         「要不要自动继续盯」。放同一页而不是拆到告警页——用户在这儿看完
+         涨幅，下一个动作就是想不想让它自动盯着。
+         卡片自身只读（GET 零上游零消耗）；花钱的两个入口在里面且各自带确认。 -->
+    <RateMonitorCard />
+
     <a-card :bordered="false" title="按后端合并说明" size="small" class="mt-3">
       <div class="text-xs text-slate-400 leading-6">
         账本的键是<b>真实后端</b>（如 deepseek-v4.1-flash-low-latency），不是调用名。
@@ -163,6 +169,7 @@ import { tableSize } from '@/stores/table'
 import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import EmptyState from '@/components/EmptyState.vue'
+import RateMonitorCard from '@/components/RateMonitorCard.vue'
 import { App } from '@/components/antd'
 import { rateLedgerApi } from '@/api/points'
 import type { RateLedgerRow, RateUnitView, RateSample } from '@/api/points'
