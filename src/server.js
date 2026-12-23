@@ -3423,6 +3423,53 @@ function anthErrorType(status, message) {
   return 'api_error';
 }
 
+/**
+ * P4 批 C 项：这个请求该用 Anthropic 的错误封套吗？
+ *   - `/messages` / `/v1/messages` / `/api/v1/messages`（含 count_tokens 等子路径）→ 是
+ *   - `/v1/models*` → 仅当带 `anthropic-version` 头（与 A 项 Anthropic 形状同一判据）
+ *   - 其余（OpenAI / Google）→ 否，保持原 OpenAI 形状（逐字段回归在单测里锁住）
+ */
+function wantsAnthropicErrorShape(req, url) {
+  const path = String(url || '');
+  if (/^(?:\/api\/v1|\/v1)?\/messages(?:\/|$)/.test(path)) return true;
+  if (/^\/v1\/models(?:\/|$)/.test(path)) {
+    return !!(req && req.headers && req.headers['anthropic-version']);
+  }
+  return false;
+}
+
+/**
+ * 网关自身产生的错误（鉴权失败 / 配额超限 / 全站暂停 / 未命中 / 兜底 500）。
+ * Anthropic 路径用 `{type:'error', error:{type, message}}`（error.type 取
+ * `anthErrorType`，客户端据此决定是否退避重试）；其它路径保持现有 OpenAI 形状。
+ * `oaiType` 缺省按状态码取：429→rate_limit_error，401/403→authentication_error，
+ * 其余→api_error（与原有各调用点逐字段一致）。
+ */
+function sendGatewayError(req, res, url, status, opts = {}) {
+  const message = opts.message;
+  const oaiType = opts.oaiType
+    || (status === 429 ? 'rate_limit_error' : (status === 401 || status === 403 ? 'authentication_error' : 'api_error'));
+  if (wantsAnthropicErrorShape(req, url)) {
+    return sendJSON(res, status, {
+      type: 'error',
+      error: {
+        type: anthErrorType(status, message),
+        message,
+        ...(opts.code ? { code: opts.code } : {}),
+        ...(opts.extra || {}),
+      },
+    });
+  }
+  return sendJSON(res, status, {
+    error: {
+      message,
+      type: oaiType,
+      ...(opts.code ? { code: opts.code } : {}),
+      ...(opts.extra || {}),
+    },
+  });
+}
+
 // ==================== Server ====================
 
 const server = http.createServer(async (req, res) => {
@@ -3449,7 +3496,7 @@ const server = http.createServer(async (req, res) => {
   const fail = (err) => {
     log('Error:', err.message);
     if (!res.headersSent) {
-      sendJSON(res, 500, { error: { message: err.message, type: 'api_error' } });
+      sendGatewayError(req, res, url, 500, { message: err.message });
     } else {
       res.end();
     }
@@ -3592,8 +3639,9 @@ const server = http.createServer(async (req, res) => {
     // 「服务在、只是被暂停」）。显式 503 + 可读原因，不伪装成上游故障。
     // 放在鉴权之前：暂停时连 key 都不该被消费/计数。
     if (url !== '/health' && url !== '/ping' && traeRuntime.Load().gatewayPaused) {
-      return sendJSON(res, 503, {
-        error: { message: '服务已暂停（管理端 → 运行时开关解除）', type: 'api_error', code: 'service_paused' },
+      return sendGatewayError(req, res, url, 503, {
+        message: '服务已暂停（管理端 → 运行时开关解除）',
+        code: 'service_paused',
       });
     }
 
@@ -3701,25 +3749,19 @@ const server = http.createServer(async (req, res) => {
         // 403 会让客户端当硬失败直接放弃。
         if (verdict.reason === 'quota_exceeded') {
           req._logPath = url;
-          return sendJSON(res, 429, {
-            error: {
-              message: `Daily quota exceeded: ${verdict.detail}`,
-              type: 'rate_limit_error',
-              code: 'quota_exceeded',
-              reset_at: verdict.reset_at,
-            },
+          return sendGatewayError(req, res, url, 429, {
+            message: `Daily quota exceeded: ${verdict.detail}`,
+            code: 'quota_exceeded',
+            extra: { reset_at: verdict.reset_at },
           });
         }
         const status = key ? 403 : 401;
         req._logPath = url;
-        return sendJSON(res, status, {
-          error: {
-            message: verdict.reason === 'unknown_key'
-              ? 'Invalid or missing API key'
-              : `API key rejected: ${verdict.reason}`,
-            type: 'authentication_error',
-            code: verdict.reason,
-          },
+        return sendGatewayError(req, res, url, status, {
+          message: verdict.reason === 'unknown_key'
+            ? 'Invalid or missing API key'
+            : `API key rejected: ${verdict.reason}`,
+          code: verdict.reason,
         });
       }
       req._apiKey = key;
@@ -3865,6 +3907,12 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (wantsAnthropicErrorShape(req, url)) {
+      return sendJSON(res, 404, {
+        type: 'error',
+        error: { type: 'not_found_error', message: `Not found: ${url}` },
+      });
+    }
     sendJSON(res, 404, { error: { message: `Not found: ${url}`, type: 'invalid_request_error' } });
   } catch (err) {
     fail(err);
