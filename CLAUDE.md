@@ -68,6 +68,7 @@ TRAE 单一 credits + 签到体系。两者差别不在「能不能加账号」�
 | 完整使用说明（面向使用者，非开发向） | `docs/USER_MANUAL.md` |
 | **2026-11 各落地批次全文**（实测依据、验证命令、踩坑细节；2026-11-23 从 CLAUDE.md 逐字归档） | `docs/LANDING-ARCHIVE-2026-11.md`。**查某项行为「为什么是这样」先看它** |
 | **离线验证脚本索引**（改完哪块该单点跑哪个脚本、它锁哪条不变量、两个共同坑） | `docs/TEST-INDEX.md`。全部 `test/verify-*.js` 由 `npm run verify` 自动发现，**不用照它手抄整套回归** |
+| **未完成待办池**（入库，新克隆可见；计划底稿 `docs/*PLAN*.md` 不入库） | `docs/BACKLOG.md` |
 | 新上游接入模板（通道七件套骨架 + 五步清单） | `templates/channel-skel/README.md`（底本 `src/qoder/`） |
 
 ### 改动前必读的五条
@@ -118,7 +119,8 @@ npm run admin              # 启动管理端（默认 9081）
 npm test                   # 全量单测（test/*.test.js + test/unit/*.test.js）——**离线**，不需要任何运行中的服务
 npm run test:smoke         # 旧 smoke 断言套件（node test/smoke.js），直接打 9080，需先起网关
 npm run verify             # 全量回归聚合器（node test/run-all.js）：unit + 顶层 test/*.test.js + 全部离线 verify 脚本，全绿才算过
-node test/run-all.js --live        # verify 追加需要运行中服务的用例（verify-ccswitch 打 9080）
+node test/run-all.js --live        # 追加 live 脚本：先探目标端口，未监听记 skip（不 fail）
+node test/verify-live-smoke.js     # 真机冒烟（零计费只读；无网关自动 SKIP；DUMATE_LIVE_KEY 可加验清单/鉴权）
 node test/run-all.js --only qoder  # 只跑名字含 qoder 的 verify 脚本
 npm run mcp                # MCP stdio 模式（挂进 Claude Desktop 等 MCP 宿主）
 npm run cli "问题"         # CLI 单次问答 / 交互 REPL（进程内走 web-pool，不经 HTTP 鉴权）
@@ -134,6 +136,8 @@ cd web && npm run build    # 前端构建（vue-tsc 类型检查 + vite build �
 ```
 
 **单测与 verify 全部离线**：每个用例自带 `DUMATE_POOL_STATE` 临时文件隔离（读 livecfg 的模块在测试里必须钉住 `DUMATE_ADMIN_DATA`，否则本机面板配置会让断言机器相关）。**覆盖面**：`npm test` = 顶层 `test/*.test.js` + `test/unit/*.test.js`；`npm run verify`（`node test/run-all.js`）现包含同一批单测 + 顶层测试 + 全部 `verify-*.js`（2026-12-17 前漏了顶层约 17 个，只有 `npm test` 跑它们；PR/push CI `.github/workflows/ci.yml` 与 release 共用这条命令，并在 UTC / Asia/Shanghai 双时区各跑一遍）。全量跑偶有因并发负载/环境串扰失败的，**单跑复核——单跑绿就不是回归**（多次验证过的模式）。
+
+**发版卫生由 `test/verify-release-hygiene.js` 守门**（`run-all` 自动发现，5 条规则 + 注入式自检）：`package.json` 版本 == CHANGELOG 最新发布小节；`[Unreleased]` 链接指向 `compare/v<最新发布>...HEAD`；最新发布小节（及 2.x 各节）有底部链接定义；README 的 `dumate2api-v<版本>` 示例 == 当前版本。**合并回 develop 后立刻把版本号 / CHANGELOG / README 带回**——v2.3.0 与 v2.4.0 两次发版都没带，这就是它存在的原因。live 脚本（`verify-ccswitch.js` / `verify-live-smoke.js`）默认不进离线回归；`--live` 时先在 `test/helpers/live-gate.js` 探端口，未监听记 skip。**未完成的待办池在 `docs/BACKLOG.md`（入库，新克隆可见）**，`docs/*PLAN*.md` 是本地底稿、不入库。
 
 **`test/traework-login.js` 是不开管理端也能验证 TRAE 通道的入口**：`login` 生成授权链接（粘回调落盘）→ `checkin` 签到并查额度 → `chat "你好"` 发一条对话。凭证由它自己走 OAuth 换取，不依赖 TRAE 客户端。排查「TRAE 到底通不通」时比在界面里点更快。
 

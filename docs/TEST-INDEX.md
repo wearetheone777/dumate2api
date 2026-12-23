@@ -11,6 +11,9 @@
 > 串扰失败的，**单跑复核——单跑绿就不是回归**。
 
 **通用前提**：下列脚本**全部离线**——不需要起任何服务，多数也不需要账号与网络。
+**唯一例外是 live 脚本**（`verify-ccswitch.js` / `verify-live-smoke.js`）：默认不进离线回归，
+`node test/run-all.js --live` 才跑，且先在 `test/helpers/live-gate.js` 探目标端口——
+未监听记 skip 不记 fail。
 每个用例自带 `DUMATE_POOL_STATE` 临时文件隔离；读 livecfg 的模块在测试里必须钉住
 `DUMATE_ADMIN_DATA`，否则本机面板配置会让断言机器相关。
 
@@ -59,6 +62,10 @@
 | `node --test test/unit/task-runner-hardening.test.js` / `draw-all-hardening.test.js` | 任务/抽奖动作面加固（6+4 项，P1-6，全打桩）：活动页关闭显式跳过/查询失败不盲跑、complete 与 query 日上限（跳过不计失败、不占另一类额度）、NotInCurrentWindow 不计失败、410121 幂等已完成；draw-all 的日上限 3 次、`remaining_draws:null` 按日上限而非 0 提前停抽、服务端次数更小时早停、实物/权益奖无 contact 跳过且不伪造、显式 contact 才调 claimPrize |
 | `node --test test/unit/auth-import-profiles.test.js` | 桌面多 profile 导入 + 账号防串号（6 项，P1-2）：逐 profile 解密/跳过非 bce/坏密文隔离/过滤过期与统计域、激活 profile 回退顶层 cookies、旧版单账号、错误面、create 落 uid 与 uid 优先判重（退 BDUSS 尾）、update 换 cookie 的 uid 冲突拒绝/同 uid 轮换放行/撞他人 cookie 拒绝、`/import-desktop` 的 `all`/`profileId`/默认单号兼容与二次导入按 uid skip |
 | `node --test test/unit/dumate-web-rotation.test.js` / `web-pool-token-cookie-rotation.test.js` | 302 会话失效 + Set-Cookie 轮换（P1-2）：`normalizeResult` 3xx→expired/redirect 不算换域；GET 302+Set-Cookie 合并后同域重试一次并返回轮换 cookie；302 无 Set-Cookie/重试仍 302/POST 302/等价 cookie 不重试；userInfo 的 uid 优先 `bceAccountId`；`token/get` 302+Set-Cookie 同域重试并写回账号记录 |
+
+| `node test/verify-release-hygiene.js` | 发版卫生（P0-2，5 条规则 + 注入式自检，纯静态只读）：`package.json` 版本 == CHANGELOG 最新发布小节号（忽略 `[Unreleased]`）；`[Unreleased]` 链接指向 `compare/v<最新发布>...HEAD`；最新小节与 2.x 各节都有底部链接定义且指向 `releases/tag/v<版本>`；README 的 `dumate2api-v<版本>` 示例 == 当前版本。2026-12-24 修漂移前先红（`[Unreleased]` 指 v2.4.0、缺 `[2.5.0]` / `[2.3.0]` 链接）。**每改版本号/CHANGELOG/README 下载行先跑它** |
+| `node test/verify-live-smoke.js` | 真机冒烟（P2-5，**零计费**：不调用任何转发上游的端点）。**端口未监听 → 打印 SKIP 并 exit 0**（不是失败）；无 Key 时只验 `/health` 身份 + 未鉴权必需 401；`DUMATE_LIVE_KEY=<key>` 加验 `/v1/models`、`/v1beta/models` 同源（== `/v1/models` 去掉 `dumate-points`）、`count_tokens`、重复 `/v1` 前缀 404 `duplicated_v1_prefix`；9084 遗留网关在跑才验 `/health`、不在跑记 skip。端口 `--port` > `DUMATE2API_PORT` > 9080 |
+| `node --test test/unit/live-smoke.test.js` | 上面的离线自证（5 项）：假网关下 SKIP 出口、全绿、缺 Key 的 skip 分支、`/v1beta/models` 写歪必须红（`missing`/`extra`）、`live-gate` 端口探测与目标解析 |
 
 ## 千问
 

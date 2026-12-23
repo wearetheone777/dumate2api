@@ -10,6 +10,9 @@
 
 ### Added
 
+- **发版卫生断言（P0-2）**：新增 `test/verify-release-hygiene.js`（5 条静态规则 + 注入式自检）：`package.json` 版本 == CHANGELOG 最新发布小节；`[Unreleased]` 链接指向 `compare/v<最新发布>...HEAD`；最新小节与 2.x 各节都有底部链接定义；README 的 `dumate2api-v<版本>` 示例 == 当前版本。顺手修掉两处既有漂移：`[Unreleased]` 链接仍指 v2.4.0（v2.5.0 已发布）、缺 `[2.5.0]` / `[2.3.0]` 链接定义。规则先红后绿验证过（修前 4 条命中里正好是上述漂移）；以后再出现「发版后没把版本号带回 develop」直接红。CLAUDE.md 已写明「合并回 develop 后立刻带版本号」。
+- **live 真机冒烟 + `--live` 端口闸门（P2-5）**：新增 `test/verify-live-smoke.js`，**零计费**（只探 `/health` 身份、未鉴权必需 401、`/v1/models`、`/v1beta/models` 同源、本地 `count_tokens`、重复 `/v1` 前缀 404 提示；不调用任何转发上游的端点）；**端口未监听打印 `SKIP` 并 exit 0**，带 `DUMATE_LIVE_KEY` 才加验需鉴权的清单/估 token。`test/run-all.js --live` 改为先用 `test/helpers/live-gate.js` 探目标端口：未监听记 `skip` 不记 `fail`（原先 `--live` 下网关没起会直接失败），列表现有 `verify-ccswitch.js`（消费额度）与 `verify-live-smoke.js` 两项。真机临时网关上 9 项通过 1 项跳过；离线自测 `test/unit/live-smoke.test.js` 5 项（含清单写歪必须红）。
+- **待办池入库（P2-8）**：新增 `docs/BACKLOG.md`（`docs/*PLAN*.md` 被 gitignore，新克隆看不到待办），登记等用户拍板项（v2.5.1 发版决定、P2-6 交互窗口节流需真机探针授权）、能力扩展池与有证据的已知缺口，并给已收口条目留索引；CLAUDE.md / `docs/TEST-INDEX.md` 补入口。
 - **实测倍率自动重测 + 漂移超阈告警（P1-2，#32 从「事后排查」变「提前告警」）**：
   新增 `src/dumate-rate-probe.js`（探针核心从 `/billing-check` 抽出，手点自检与自动
   重测共用同一条链路）、`src/admin/routes/dumate-rate.js`（`GET/PUT/POST
@@ -488,8 +491,10 @@
 五通道（搭子 / 千问办公 / TRAE Work / Qoder / WorkBuddy）+ 三协议网关，逐批落地记录见
 [docs/LANDING-ARCHIVE-2026-11.md](docs/LANDING-ARCHIVE-2026-11.md)。
 
-[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.0...HEAD
+[2.5.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.0
 [2.4.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.4.0
+[2.3.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.3.0
 [2.2.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.2.0
 [2.1.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.1.0
 [2.0.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.0.0

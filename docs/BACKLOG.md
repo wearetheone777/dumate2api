@@ -1,0 +1,38 @@
+# 待办池（未完成事项，入库）
+
+> 为什么有这个文件：`docs/*PLAN*.md` / `*RESEARCH*.md` 被 `.gitignore` 排除（本地底稿，不入库），
+> 新克隆拿不到待办池。这里是**入库**的剩余事项入口；结案一条就把它挪到「已收口」并回写
+> CHANGELOG。调研原文与推导仍留本地，不重复搬。
+
+## 等用户拍板 / 需真机授权
+
+| 事项 | 现状与阻塞 | 入口 |
+|---|---|---|
+| **v2.5.1 发版决策** | 17 处角色守卫极性反转已修在本地（v2.5.0 带病发布：admin 写入口点了没反应、viewer 绕过前端守卫）。是否打补丁版 / 何时推送 PR 合并，需用户明确授权；本仓库约定 push/PR/tag 都要用户点头 | `docs/LANDING-2026-12-24-P2.md` |
+| **P2-6 交互窗口节流** | 账号级 90s 窗口 + 同 `session_key` 豁免 + 排队上限。文档要求**先打一次真机探针确认窗口语义（需授权）**；跨进程（网关/管理端）复杂度高，且 P1-1 的闸门只能摊平不能排队 | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-6（本地底稿） |
+| **能力扩展池**（逐条单独立项，不在当前批次） | 生图参考图 BOS 上传（`bos/upload`，搭子 ASR 侧已有参考实现）、视频分镜 / 首尾帧（`video_elements/async`）、MCP connector 写入侧、IM 桥、记忆库、云端 Agent SSE、企业版（无企业账号无法验证）、新号福利/兑换码（ToS 风险，需单独决策） | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-7 |
+
+## 已知缺口（有代码证据，暂无法离线闭环）
+
+| 缺口 | 说明 | 代码位置 |
+|---|---|---|
+| `/v1/files/upload` 的 `file_uuid` | 需 ACP 会话下发，端点形状可用但对话中无法引用已上传文件 | `src/server.js` 的 `handleFileUpload` |
+| `/v1/voice/polish` 真机 401 | 协议已就绪，上游按账号/灰度开放；开放即用 | `src/qwenwork/voice.js` |
+| 需要官方机器身份的端点 | 订阅周期 `/algo/api/v3/user/status`、隐藏推理模型 —— device flow 账号不带 machine_id/machine_token，需真实指纹 | `CLAUDE.md`「调研缓办清单」 |
+| 平台能力边界 | TRAE `remote.js` / `solo.js` 两条子链路图像仍是占位降级；千问办公图像为文本槽占位（Qoder 已走 `imageUrls`） | `README.md` 图像输入说明 |
+
+## 本地领先远端（未推送，全部只在本地）
+
+- `develop` 领先 `origin/develop`；`feat/p2-ops-2026-12-24`（`.worktrees/p2-ops`）又领先 `develop`。
+- 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
+
+## 已收口（本文件登记，不再重复做）
+
+- **P0-2 发版卫生断言**：`test/verify-release-hygiene.js`（5 条规则 + 注入式自检；顺手修了
+  CHANGELOG `[Unreleased]` 指向 v2.4.0、缺 `[2.5.0]` / `[2.3.0]` 链接两处漂移）— 2026-12-24。
+- **P2-5 live 冒烟**：`test/verify-live-smoke.js`（零计费只读；无网关 SKIP exit 0；
+  `DUMATE_LIVE_KEY` 加验模型清单同源 / count_tokens / 鉴权闸门 / 重复 `/v1` 提示）+
+  `test/run-all.js --live` 先探端口、未监听记 skip — 2026-12-24。
+- **P2-8 待办池入库**：本文件 + `CLAUDE.md` / `docs/TEST-INDEX.md` 入口 — 2026-12-24。
+- P1-1 / P1-2 / P1-3 / P1-4、P2-1 / P2-2 / P2-3 / P2-4、千问 voice 换票刷新落盘 —
+  见 `docs/LANDING-2026-12-24.md` 与 `docs/LANDING-2026-12-24-P2.md`。
