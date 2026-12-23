@@ -904,7 +904,7 @@ async function genLoginUrl() {
         loginError.value = `本机回调不可用（${msg}），已退回手动粘贴`
         return
       } catch (e2: any) {
-        loginError.value = e2?.response?.data?.error || '生成登录链接失败'
+        loginError.value = errText(e2, '生成登录链接失败')
         return
       }
     }
