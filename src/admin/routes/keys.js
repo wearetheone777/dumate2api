@@ -6,7 +6,8 @@ const keyQuota = require('../../key-quota');
 const { sendJSON } = require('../router');
 
 // 网关的鉴权开关是**网关进程**的环境变量，管理端读自己的 process.env 永远
-// 是错的（两个进程环境不同，曾导致页面恒显示「鉴权关闭」而 9082 实际已开）。
+// 是错的（两个进程环境不同，曾导致页面恒显示「鉴权关闭」而 9082 实际已开；
+// 9082 为旧开发端口，现已统一 9080/9081）。
 // 探测网关 /health 的 require_key 字段才是实况；网关不在线时给 null，
 // 前端显示「未知」而不是编一个关闭。
 function gatewayRequireKey() {

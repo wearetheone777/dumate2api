@@ -24,7 +24,7 @@ Claude Code ──── Anthropic ────────┼──→ DuMate2A
 
 ## 特性
 
-- **三协议 + Responses** —— OpenAI / Anthropic / Google 全覆盖，含 Codex CLI 0.155+ 只认的 `responses` 线格式；流式输出、原生工具调用、图像输入、缓存命中用量全链路保真
+- **三协议 + Responses** —— OpenAI / Anthropic / Google 全覆盖，含 Codex CLI 0.155+ 只认的 `responses` 线格式；流式输出、原生工具调用、缓存命中用量全链路保真。图像输入**按通道不同**（一句「全链路保真」概括不住）：搭子 / TRAE 主链路 / WorkBuddy 走标准 `image_url` 透传，Qoder 转成它自己的 `imageUrls` dataURL 数组，千问办公只落到文本占位（上游 text 槽不收图）
 - **五通道前缀分流** —— 靠模型名前缀显式路由，未知前缀直接 400，不静默回落；另有 `qianfan/` 千帆原生透传（唯一支持 JSON mode 的端点）、`qwen-acp/` 千问 ACP 会话、`traebao/` TRAE 宝链路、`dm-auto-model/` 搭子自动三档
 - **零客户端依赖** —— 五条通道凭证均自持；千问与 Qoder 的签名是纯本地算法，WorkBuddy 的浏览器只是授权面，都不需要官方客户端常驻
 - **网关零第三方依赖** —— 只用 Node 内置模块（`playwright-core` 仅管理端浏览器登录器使用）
@@ -197,9 +197,10 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 |---|---|
 | `POST /v1/images/generations` · `/v1/audio/speech` · `/v1/videos/generations` | 搭子（生图 / TTS / 视频，异步任务自动轮询） |
 | `POST /v1/search/web` · `/v1/search/images` · `/v1/voice/polish` · `/v1/files/upload` | 千问（联网搜索 / 图搜 / 语音润色 / 附件上传） |
-| `POST /v1/search/agenttool` · `/v1/webfetch` · `/v1/embeddings` · `/v1/audio/transcriptions` | WorkBuddy（工具面） |
+| `POST /v1/search/agenttool` · `/v1/webfetch` · `/v1/embeddings` | WorkBuddy（工具面） |
+| `POST /v1/audio/transcriptions` | **双通道**：`model` 以 `dumate-asr` / `dumate:` 开头走搭子 ASR，其余（缺省、`whisper-1`）仍走 WorkBuddy——保持既有调用方零改动 |
 
-管理端「媒体与搜索」页为前三组提供免 key 试调入口（与聊天测试台同定位，消耗真实额度）。
+管理端「媒体与搜索」页为**生图 / TTS / 视频 / ASR（搭子）+ 联网搜索 / 图搜（千问）** 这六个卡片提供免 key 试调入口（与聊天测试台同定位，走管理端登录态、真实消耗积分）；语音润色与附件上传目前没有卡片——前者真机 401（上游按账号/灰度开放），后者的 `file_uuid` 需 ACP 会话下发，闭环未成。
 
 ## 管理端
 

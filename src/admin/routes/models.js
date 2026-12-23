@@ -322,8 +322,8 @@ const routes = [
     method: 'GET',
     path: '/gateway-list',
     handler: async ({ res }) => {
-      // 同 system.js：默认看 9080（稳定版），开发实例用
-      // DUMATE_ADMIN_GATEWAY_PORT 指向 9082，避免读到稳定版的模型列表
+      // 同 system.js：默认看 9080（对外网关）。并行跑第二个实例时用
+      // DUMATE_ADMIN_GATEWAY_PORT 指过去，避免读到另一套实例的模型列表
       const port = parseInt(
         process.env.DUMATE_ADMIN_GATEWAY_PORT || process.env.DUMATE2API_PORT || '9080',
         10,

@@ -69,10 +69,10 @@ function holdUntilOf(region, cfg) {
   return Math.min(Number(h.until) || 0, (Number(h.at) || 0) + cfg.holdMs);
 }
 
-// --- 连坐状态的跨进程观测副本（2026-11-06 加，为管理端 9083 服务）---
+// --- 连坐状态的跨进程观测副本（2026-11-06 加，为管理端进程服务）---
 //
 // 判定权威仍是上面两个内存 Map：连坐场景要的是「立刻失败」，读内存零开销。
-// 但**管理端是另一个进程**（9083 跑 admin/server.js，9082 才是网关），两边
+// 但**管理端是另一个进程**（9081 跑 admin/server.js，9080 才是网关；本模块
 // 各自 require 本模块会拿到各自的内存 Map——管理端读到的永远是空的。
 // 所以状态变化时顺手落一份快照给管理端读，「一键解除」则反向落一个信号文件，
 // 由网关在下一次判定时消费。落盘失败一律不影响判定（观测不该拖垮热路径）。
@@ -307,7 +307,7 @@ function repersistRestriction(now = Date.now()) {
 /**
  * 当前连坐状态（管理端与网关同一口径）：内存为准，内存空则回落读落盘快照。
  *
- * 为什么要回落：管理端 9083 与网关 9082 是不同进程，各自 require 本模块拿到
+ * 为什么要回落：管理端（9081）与网关（9080）是不同进程，各自 require 本模块拿到
  * 各自的内存 Map。管理端内存恒空，只能读网关落下的快照。
  * regions 只保留**仍有效**的暂停（快照里的 until 可能已过期）。
  */
@@ -1190,7 +1190,7 @@ module.exports = {
   noteWafHit, wafBlockedRemaining, _wafReset,
   // 单发分片（P1-8）：纯推导导出，离线锁「哈希稳定 / 日盐轮换 / 非单发不分片」
   msgstatShardIds, isSingleShot, msgstatDaySalt,
-  // 跨进程观测（管理端 9083 读快照、写解除信号；网关侧消费信号）
+  // 跨进程观测（管理端 9081 读快照、写解除信号；网关 9080 侧消费信号）
   restrictionSnapshot, requestClearRestriction, consumeClearSignal,
   restrictionState, repersistRestriction, restrictionCfg,
   chatCompletion: (p, opts) => send(p, undefined, opts),

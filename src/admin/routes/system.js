@@ -4,9 +4,10 @@ const discovery = require('../../discovery');
 const launcher = require('../../upstream-launcher');
 const livecfg = require('../../livecfg');
 
-// 要观察的网关端口。默认 9080（稳定版），开发实例通过 DUMATE_ADMIN_GATEWAY_PORT
-// 指向 9082——管理端与网关是两个独立进程，各自监听不同端口，不能让管理端
-// 写死去看 9080，否则开发实例会显示稳定版的数字。
+// 要观察的网关端口。默认 9080（对外网关，2026-11 端口统一后只有这一套），
+// 并行跑第二个实例时通过 DUMATE_ADMIN_GATEWAY_PORT 指过去——管理端与网关是
+// 两个独立进程，各自监听不同端口，不能让管理端写死去看 9080，
+// 否则并行实例会显示另一套实例的数字。
 const PROXY_PORT = parseInt(
   process.env.DUMATE_ADMIN_GATEWAY_PORT || process.env.DUMATE2API_PORT || '9080',
   10,

@@ -15,7 +15,7 @@
 //   4. **关掉开关就取消等待中的计划**，并中断进行中的一轮（账号间 sleep 立刻
 //      返回），不留后台尾巴。
 //
-// 进程归属：**管理端进程**（9083），与 autotask / task-scheduler / keepalive /
+// 进程归属：**管理端进程**（9081），与 autotask / task-scheduler / keepalive /
 // balance-refresh / alerts 同一处。调研建议放网关进程，理由是「网关持有账号
 // 刷新权」——但本项目账号存储是文件 + 文件锁的跨进程共享（auth.exchange 自带
 // refreshGuard），管理端同样能刷新；而两个进程各排一份会把上游请求翻倍，

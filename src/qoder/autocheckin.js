@@ -22,7 +22,7 @@
 //      **有意不重试**——那不是失败。
 //   5. 签成写统一签到账本（channel='qoder'），失败如实进 last_result 不伪造。
 //
-// 进程归属：**管理端进程**（9083），与 workbuddy/autocheckin、autotask、
+// 进程归属：**管理端进程**（9081），与 workbuddy/autocheckin、autotask、
 // balance-refresh、keepalive 同一处。理由与 WorkBuddy 那条完全一样：
 // 账号存储是文件 + 文件锁的跨进程共享（auth.exchange 自带 refreshGuard），
 // 管理端同样能换票；两个进程各排一份会把上游请求翻倍。

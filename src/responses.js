@@ -345,7 +345,8 @@ function translateStreamToResponses(upstreamRes, res, model, onDone) {
   const createdAt = Math.floor(Date.now() / 1000);
   // 流一旦结束就不能再写：实测响应发完 response.completed 并 res.end() 后，
   // 收尾逻辑仍尝试补发 reasoning 的 done，触发 ERR_STREAM_WRITE_AFTER_END
-  // ——这是**未捕获的 error 事件，会直接把网关进程打挂**（9082 整个退出）。
+  // ——这是**未捕获的 error 事件，会直接把网关进程打挂**（9082 整个退出；
+  // 9082 为旧开发端口，现统一 9080）。
   // 所以 send 必须自带守卫，写不动就静默跳过。
   let ended = false;
   const send = (type, payload) => {

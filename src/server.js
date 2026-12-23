@@ -166,7 +166,8 @@ function startLagMonitor() {
  * **存在的理由**：客户端中途断连、或上游出错后收尾逻辑仍想补发事件时，
  * `res.write()` 会抛 ERR_STREAM_WRITE_AFTER_END / ERR_STREAM_DESTROYED。
  * 流式 res 的 'error' 事件若没有监听者就是**未捕获异常，直接把网关进程打挂**
- * （9082 整个退出，不是单个请求失败）——这是踩过的坑，见 CLAUDE.md。
+ * （9082 整个退出，不是单个请求失败；9082 为旧开发端口，2026-11 起统一
+ * 9080/9081，下同不再标注）——这是踩过的坑，见 CLAUDE.md。
  * 所以所有写入都必须先查 `writableEnded/destroyed`。
  */
 function makeSSEWriter(res) {
@@ -2443,7 +2444,7 @@ async function handleOpenAIChat(req, res) {
       // 见 fallback-web.js）——它没有 pipe 方法。原先这里无条件
       // `upstreamRes.pipe(res)`，回落时抛 `TypeError: upstreamRes.pipe is not
       // a function`：未捕获异常，**直接打挂整个网关进程**（不是单个请求失败，
-      // 实测 9082 整个端口消失）。
+      // 实测 9082 整个端口消失；9082 为旧开发端口，现统一 9080）。
       //
       // 桌面凭证可用时走的是真响应（IncomingMessage，有 pipe），所以这个洞
       // 只在回落路径上暴露——而卸载客户端后回落恰恰是唯一链路，必现。
