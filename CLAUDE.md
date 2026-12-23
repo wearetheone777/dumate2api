@@ -260,11 +260,11 @@ Claude Code ── Anthropic ───────┼──→ 网关 :9080 ─�
 | `POST /v1/responses` 或 `/responses` | 全量翻译（Responses ↔ Chat），Codex CLI 0.155+ 只认 `wire_api="responses"` |
 | `POST /v1/messages` 或 `/messages` 或 `/api/v1/messages` | 全量翻译 Anthropic ↔ OpenAI |
 | `POST .../count_tokens` | `字符数/4` 估算（`String.length`，汉字与 ASCII 同等计 1），仅供客户端算上下文预算。含 Google 形态 `POST /v1beta/models/{model}:countTokens`（P3，Gemini SDK `count_tokens()`）：估算逻辑在 `src/google.js` 的 `estimateGoogleTokens`（纯函数、零上游调用），响应 `{ totalTokens }` |
-| `GET/POST /v1beta/models/...` | Google Generative Language 翻译。四个 GET/POST 子路径：清单 `GET /v1beta/models`、单条 `GET /v1beta/models/{name}`（P3，与清单同一个 `toGoogleModel` 形状函数；未知 404 `NOT_FOUND`）、生成 `:generateContent` / `:streamGenerateContent`（`:countTokens` 见上一行）。**清单与 `/v1/models` 同一个构建函数**（`buildModelRows`，P1-4）：五通道 + 路由组 + 清单名 + 可用性探针判死 + hiddenModels + key 约束（通道绑定 / model_allowlist / region）全部共用一份判据，不再各写一份。带通道前缀的调用名含 `/`（`models/qwen/pro`），路径正则刻意用 `([^:?]+)` 而不是 `([^/:?]+)`——排掉斜杠会把名字截断成 `qwen` 撞 `unknown_channel`。`dumate-points` 伪模型不在这里列（只有 OpenAI / Anthropic 入口有 `handlePointsModel`），列出来等于给客户端一个选了必失败的名字 |
+| `GET/POST /v1beta/models/...` | Google Generative Language 翻译。四个 GET/POST 子路径：清单 `GET /v1beta/models`、单条 `GET /v1beta/models/{name}`（P3，与清单同一个 `toGoogleModel` 形状函数；未知 404 `NOT_FOUND`）、生成 `:generateContent` / `:streamGenerateContent`（`:countTokens` 见上一行）。**清单与 `/v1/models` 同一个构建函数**（`buildModelRows`，P1-4）：五通道 + 路由组 + 清单名 + 可用性探针判死 + hiddenModels + key 约束（通道绑定 / model_allowlist / region）全部共用一份判据，不再各写一份。带通道前缀的调用名含 `/`（`models/qwen/pro`），路径正则刻意用 `([^:?]+)` 而不是 `([^/:?]+)`——排掉斜杠会把名字截断成 `qwen` 撞 `unknown_channel`。`dumate-points` 伪模型不在这里列（只有 OpenAI / Anthropic 入口有 `handlePointsModel`），列出来等于给客户端一个选了必失败的名字。**P5 批 B 项**：`POST /v1beta/models/{model}:embedContent` / `:batchEmbedContents` 桥接 WorkBuddy `bge-m3` 嵌入（`src/google.js` 的 `parseGoogleEmbedRequest` / `openAIEmbedToGoogle` 纯函数；模型名归一去 `models/`、`workbuddy/` 前缀，空→`bge-m3`；`outputDimensionality` 与实际维度不符 400；batch 混合模型/维度不一致 400）；鉴权段通道归属 `workbuddy` 且先于 body.model resolve；`/v1beta/models` 清单**不**列 `bge-m3`（嵌入与对话两套注册表） |
 
 **裸路径 `/messages` 必须保留**：Claude Code 打的是不带 `/v1` 的路径，只认带前缀的版本会直接 404。
 
-**Anthropic 错误封套（P4）**：统一鉴权段的 401/403/429、全站暂停 503、未命中 404 与兜底 500 在 `/messages*`（含 `/v1`、`/api/v1`、`/messages/count_tokens`）及带 `anthropic-version` 的 `/v1/models*` 上回 Anthropic 形状 `{type:'error', error:{type, message}}`（`error.type` 走 `anthErrorType`：401 `authentication_error` / 403 `permission_error` / 429 `rate_limit_error` / 404 `not_found_error` / 503 `api_error`，`code` 保留便于程序判据）；OpenAI / Google 路径仍保持 `{error:{message,type,code}}` 形状不变（单测回归锁定）。
+**Anthropic 错误封套（P4）**：统一鉴权段的 401/403/429、全站暂停 503、未命中 404 与兜底 500 在 `/messages*`（含 `/v1`、`/api/v1`、`/messages/count_tokens`）及带 `anthropic-version` 的 `/v1/models*` 上回 Anthropic 形状 `{type:'error', error:{type, message}}`（`error.type` 走 `anthErrorType`：401 `authentication_error` / 403 `permission_error` / 429 `rate_limit_error` / 404 `not_found_error` / 503 `api_error`，`code` 保留便于程序判据）；OpenAI / Google 路径仍保持 `{error:{message,type,code}}` 形状不变（单测回归锁定）。**9084 遗留入口同口径（P5 批 C 项）**：判据与映射抽到 `src/anthropic-error.js` 两进程共用；9084 的 `/v1/messages*` 与带 `anthropic-version` 的 `/v1/models*` 上鉴权 401/403、配额 429、413、404、兜底 500 均为 Anthropic 封套，上游失败按状态码映射 `error.type`（429→`rate_limit_error`、排队/超时→`overloaded_error`），OpenAI / Google 路径形状不变。
 
 ### 协议翻译层
 
@@ -529,6 +529,8 @@ discovery；鉴权固定 `Bearer nokey`。排障第一入口是
 **模型名兜底是唯一可行的容错，也是最容易静默吞模型的闸。** 上游接受的模型名远不止三个（`dm-auto-model/text.L0/L1/L2` 三档已登记，见下文「搭子的真实模型」节），但 `mapModel` 查不到一律回落 `fallback`（默认 `model-text`）——**任何新模型名必须显式登记进 `data/model-map.json` 的 `aliases`，否则被静默兜底且响应 200 无从察觉**。改 `fallback` 会影响全部未知模型名。注意它与 router 的 `unknown_channel` 是两道不同的闸：router 拦「带斜杠的未知前缀」，mapModel 兜「无前缀/已认领前缀的未知名字」。
 
 **`DUMATE2API_KEY` 与 `DUMATE_REQUIRE_KEY` 的现状（2026-11-01）**：`DUMATE2API_KEY` 已接线（命中 env 密钥或任一登记 key 即放行）；`DUMATE_REQUIRE_KEY` 则**因鉴权强制而废除**——「不鉴权」形态已删除，模型端点一律要求 key，设 0/1 都不改变行为（显式设 0 时启动日志告警）。启动脚本里的设置保留（对新代码无害）。
+
+**鉴权 token 来源（P5 批 A 项）**：`keys.tokenFromHeaders` 依次认 `Authorization: Bearer`、`x-api-key` / `api-key` / `apikey`、`x-goog-api-key`（Gemini SDK / Gemini CLI 默认头）；查询串 `?key=` 由 `keys.tokenFromQuery` 解析（Google 官方 REST 传法）。调用处是 `tokenFromHeaders(...) || tokenFromQuery(req.url)`——**头优先，头给了但无效不回落 query**；请求日志只记去 query 的 `req._logPath`，密钥不落盘。9080/9084 的 CORS `Access-Control-Allow-Headers` 都已放行 `x-goog-api-key`。
 
 **`model_allowlist` 只在配了白名单时才读请求体。** 网关鉴权段先判断 `key.model_allowlist` 非空才预读 body 取 `model`——否则给默认路径凭空加一次完整读取。结果存 `req._rawBody`，`readBody` 直接复用，**流只能读一次，重复读会拿到空串**。Google 路径的模型名在 URL 里，走正则从路径提取。
 

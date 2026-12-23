@@ -116,7 +116,7 @@ docker compose logs | grep -A3 "初始管理员"   # 首次启动的管理员口
 | 9081 | 管理端网页控制台 |
 | 18080 | TRAE OAuth 回环回调（compose 里默认注释：宿主端口空闲且浏览器与 Docker 同机时取消注释才有自动回调，否则登录时手动粘贴） |
 
-端口默认只绑宿主回环（`127.0.0.1:` 前缀），要局域网/公网访问改映射地址或上反向代理。鉴权强制开启——启动后在管理端「API Key」页签发，或设 `DUMATE2API_KEY`。
+端口默认只绑宿主回环（`127.0.0.1:` 前缀），要局域网/公网访问改映射地址或上反向代理。鉴权强制开启——启动后在管理端「API Key」页签发，或设 `DUMATE2API_KEY`。客户端用 `Authorization: Bearer`、`x-api-key` 或 Gemini SDK 默认的 `x-goog-api-key` 头都认（Google 官方 REST 的 `?key=` 查询参数也认；头优先）。
 
 - 数据（凭证、埋点、密钥）在 named volume `dumate2api-data`，升级镜像不丢；**凭证敏感，不要导出、不要打进镜像**
 - 容器内可用：五条通道全部功能 + 管理端。搭子走网页凭证；千问 / TRAE / Qoder / WorkBuddy 走 OAuth（WorkBuddy 是打开授权链接 + 服务端轮询，容器内照常可用）
@@ -188,7 +188,7 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 | `POST /v1/responses` 或 `/responses` | Responses（Codex CLI） |
 | `POST /v1/messages` 或 `/messages` 或 `/api/v1/messages` | Anthropic Messages |
 | `POST .../count_tokens` / `POST /v1beta/models/{model}:countTokens` | Anthropic / Google token 估算（字符数 / 4，本地计算、零计费，仅够客户端算预算） |
-| `GET /v1beta/models` / `GET /v1beta/models/{name}` / `POST ...:generateContent` | Google Generative Language（清单 / 单条 / 生成） |
+| `GET /v1beta/models` / `GET /v1beta/models/{name}` / `POST ...:generateContent` / `POST ...:embedContent` / `POST ...:batchEmbedContents` | Google Generative Language（清单 / 单条 / 生成 / 嵌入——嵌入走 WorkBuddy `bge-m3`） |
 | `GET /v1/models` / `GET /v1/models/{id}` / `GET /health` / `GET /v1/usage` | 模型列表 / 单模型检索（带 `anthropic-version` 时返回 Anthropic Models 形状与分页）/ 健康检查 / key 用量 |
 
 **媒体与工具**（通道专属，语义互不抢）：
