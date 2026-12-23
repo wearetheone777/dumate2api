@@ -10,6 +10,29 @@
 
 ### Added
 
+- **实测倍率自动重测 + 漂移超阈告警（P1-2，#32 从「事后排查」变「提前告警」）**：
+  新增 `src/dumate-rate-probe.js`（探针核心从 `/billing-check` 抽出，手点自检与自动
+  重测共用同一条链路）、`src/admin/routes/dumate-rate.js`（`GET/PUT/POST
+  /api/admin/dumate-rate-monitor`）与告警规则 `rate_drift`（阈值 `rateDriftPct=15`）。
+  **默认关闭**——本仓没有免费模型，探针每跑一次就是真金白银的计费调用，所以
+  `enabled` 出厂 false、**没有环境变量后门、没有首启动自开路径**，唯一开启入口是
+  管理端 PUT 且落审计；每账号每日上限（出厂 2 次）+ 单轮最多 4 个模型，独立计数落
+  `data/dumate-rate-caps.json` 按北京日界归零；**只重测新鲜度超期的模型**。出厂值下
+  最坏约 17 次调用/月、<2 积分。15% 阈值的依据：#32 真机那次调价是 +16.61%（必须落在
+  一次调价之内），又要高于探针噪声带（余额两位小数，10% 以内会误触）；只报涨价、
+  无 drift 数据不判、两种口径各自独立判绝不互比。管理端「倍率账本」页新增监控卡
+  （`RateMonitorCard.vue`）：花钱动作走显式确认并给出本轮上界与今日余量，三把开关
+  （自动重测 / 自动评估 / 推送）逐条显示缺哪步。自动口径是 `pts/1k_tok`，更准的
+  `pts/1k_out`（双点解斜率）**刻意没接进自动路径**——那要两次不同长度调用 = 双倍计费，
+  且算法必须与 `test/probe-dumate-rates.js` 同源。测试 46 项（全部注入假依赖与假时钟，
+  锁「未授权时零外呼」）。
+- **告警规则表补齐（顺带修一处既有缺口）**：后端 `RULES` 有 10 条，
+  `web/src/api/alerts.ts` 的 union 只有 7 条——`qoder_rejected` / `upstream_degraded` /
+  `catalog_changed` 早已落地却没进表，界面上这些活动告警只能显示原始规则名、阈值
+  也没有编辑入口。本次随 `rate_drift` 一并补齐；比例类字段（`errorRate` /
+  `upstreamTtfbRatio` / `upstream5xxRatio`）收进同一个 0–1 白名单——填成 30 的 0.3
+  会被服务端照单全收、规则从此永不触发。
+
 - **倍率账本视图（P1 成本可视化，#32 的「事后能翻账」）**：新增
   `src/dumate-rate-ledger.js` 与 `GET /api/admin/points/rate-ledger`，把已落盘的
   实测记录读成时间序列；管理端「积分明细」页新增第三个 tab「倍率账本 · 搭子」
