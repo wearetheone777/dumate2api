@@ -11,7 +11,7 @@ const fs = require('fs');
 const path = require('path');
 
 const FILE = 'alerts-state.json';
-const RULES = ['pool_empty', 'task_failed', 'token_expiring', 'error_rate', 'key_burst', 'off_hours', 'budget', 'qoder_rejected', 'upstream_degraded', 'catalog_changed'];
+const RULES = ['pool_empty', 'task_failed', 'token_expiring', 'error_rate', 'key_burst', 'off_hours', 'budget', 'qoder_rejected', 'upstream_degraded', 'catalog_changed', 'rate_drift'];
 /** 仅提示、不计入「待处理」与推送的规则（info 级） */
 const HINT_RULES = ['off_hours'];
 
@@ -38,6 +38,18 @@ function defaults() {
     upstreamTtfbRatio: 0.3,   // TTFB≥阈值的请求占比
     upstream5xxRatio: 0.1,    // 5xx（含 502 上游不可达）占比
     upstreamMinRequests: 3,   // 样本不足不判（同 error_rate 的 errorMinRequests 纪律）
+    // 实测倍率漂移（P1-2 / issue #32「百度暗改积分倍率」）。阈值 15% 的依据：
+    // #32 真机实测 qwen38-flash 0.0909 → 0.106 积分/千out = **+16.61%**，
+    // 15% 能在**一次调价内命中**，同时高于探针的噪声带（余额只有两位小数，
+    // 小请求的相对误差能到个位数百分比，10% 以内会被抖动误触）。
+    rateDriftPct: 15,           // 涨幅达到该百分比才告警（只报涨价：降价是好消息，报它是噪声）
+    rateDriftLookbackDays: 0,   // 只判「实测在最近 N 天内」的条目；0 = 不限（老数据也照样提醒）
+    rateDriftEnabled: 1,        // 开（1）/ 关（0）。**为什么默认开而排程默认关**：本规则的输入是
+                                // 「实测倍率缓存」，没有可比历史（drift=null）时一条都不判——
+                                // 门槛是**数据存在性**而不是用户意图。用户没跑过探针时缓存是空的，
+                                // 开着也不会凭空造告警；反过来若默认关，真出现暗改（缓存里有 #32
+                                // 这类实测）就会**静默不报**，正是本项要治的病。花钱的闸门在
+                                // dumate-rate-probe 的 enabled，不在这里。
     windowMs: 3600000,       // 指标回看窗口
     silenceMs: 3600000,      // 同一规则+对象静默窗
     hysteresis: 2,           // 连续 N 轮触发才告警，M 轮正常才恢复
@@ -151,6 +163,34 @@ function evaluate(facts, cfg = {}, now = Date.now()) {
     if (cat && cat.changed) {
       push('catalog_changed', `workbuddy:${cat.region}`, 'warn',
         `WorkBuddy ${cat.region === 'global' ? '国际' : '国内'}目录改版：${cat.prevModels == null ? '?' : cat.prevModels} → ${cat.models} 个模型（指纹已更新，建议核对模型映射与倍率）`);
+    }
+  }
+  // 实测倍率漂移（P1-2 / #32）：百度改倍率是**单向、无通知**的，唯一能发现它的
+  // 办法是把两次实测比较。上游调用零新增——rate 条目由 facts 采集方从本地
+  // dumate-rate-cache.json 读（见 routes/alerts.js 的 rateSnapshot）。
+  // 三条纪律：
+  //   * **无 drift 数据不判**（没有可比历史 = 未知，不猜「没涨」也不猜「涨了」）；
+  //   * **只报涨价**（deltaPct ≥ 阈值）——降价不告警，它是好消息，报它只是噪声；
+  //   * **单位不同不互比**：pts/1k_out 与 pts/1k_tok 各有各的 drift，逐条独立判，
+  //     文案必须带单位（本项目反复踩过把两种口径并到一列比大小的坑）。
+  if (Number(c.rateDriftEnabled) > 0) {
+    const lookback = Number(c.rateDriftLookbackDays) || 0;
+    for (const r of facts.rateSnapshot || []) {
+      const d = r && r.drift;
+      const delta = Number(d && d.deltaPct);
+      if (!Number.isFinite(delta)) continue;              // 没变过 / 无历史 → 不判
+      if (delta < Number(c.rateDriftPct)) continue;       // 未超阈（含降价）
+      const prev = Number(d.prev);
+      if (!Number.isFinite(prev) || prev <= 0) continue;  // 分母不合法不判（不编比例）
+      if (lookback > 0) {
+        const age = Number(r.ageDays);
+        if (!Number.isFinite(age) || age > lookback) continue;  // 太久以前测的不算「现在涨价」
+      }
+      const unit = r.unitText || r.unit || '积分/千token';
+      const days = Number.isFinite(Number(r.ageDays)) ? `${r.ageDays} 天前` : '时刻未知';
+      push('rate_drift', `${r.model}:${r.unit}`, 'warn',
+        `${r.model} 实测倍率 ${r.value} ${unit}，较上次 ${prev} 涨 ${delta}%（测于 ${days}）`
+        + '——疑似上游调价，建议去模型页核对；本模块无法阻止上游改价');
     }
   }
   return out;

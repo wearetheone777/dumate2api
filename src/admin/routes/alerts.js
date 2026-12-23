@@ -62,6 +62,12 @@ async function facts(cfg, now = Date.now()) {
   // 真正的连续 N 轮由 alerts.assess 的迟滞状态跨轮累计（阈值默认 2）。
   const streak = last && Array.isArray(last.results) && last.results.some((r) => r && r.ok === false) ? 1 : 0;
   const out = { channels, accounts, requests, taskFailStreak: streak };
+  // 实测倍率漂移（P1-2 / #32）：读**本地** dumate-rate-cache.json，零上游调用——
+  // 本文件的纪律是「评估只读本地事实」，绝不为告警去发计费探针。缓存为空/坏掉
+  // 时返回 []，evaluate 里没有可比历史就不判（不猜「没涨价」）。
+  try {
+    out.rateSnapshot = require('../../dumate-billing').rateDriftFacts(now);
+  } catch (e) { out.rateSnapshot = []; }
   // 模型目录改版监控（批次七，misakano watchdog.go）：复用 fetchModels 的
   // 目录拉取与缓存（零新增上游调用节奏）；拉取失败如实不进 facts——
   // 评估层没有事实就不判，绝不把「拉不到」当成「改版了」。
@@ -134,7 +140,7 @@ const routes = [
         notify_enabled: !!notify.loadConfig().enabled,
         schedule_minutes: SCHEDULE_MINUTES,
         schedule_active: !!timer,
-        note: '规则只读本地事实；余额/状态未知不猜 0。info 级（非工作时段）只提示、不计入待办、不推送。推送走 /keepalive/notify 的 webhook 配置。',
+        note: '规则只读本地事实；余额/状态未知不猜 0。info 级（非工作时段）只提示、不计入待办、不推送。推送走 /keepalive/notify 的 webhook 配置。rate_drift 读本地实测倍率缓存（不发探针、不消耗积分），无历史可比时不判；两种单位（pts/1k_out / pts/1k_tok）各自独立判、不互比。',
       });
     },
   },
