@@ -1294,6 +1294,89 @@ function reconcile(req: MockRequest) {
 
 // ---------------------------------------------------------------------------
 
+/** 账本 mock 数据（纯函数，形状与后端 ledger() 一致） */
+function rateLedgerMock() {
+  const mk = (at: number, value: number, tokens?: string) => ({ at, value, ...(tokens ? { tokens } : {}) })
+  const ttlMs = 7 * DAY
+  const rows = [
+    {
+      backend: 'qwen38-flash',
+      aliases: ['qwen38-flash'],
+      'pts/1k_out': {
+        unit: 'pts/1k_out', unitText: '积分/千out', value: 0.106,
+        measuredAt: NOW - 2 * DAY, ageDays: 2, fresh: true,
+        sampleCount: 2, chartPoints: 2,
+        firstValue: 0.0909, firstAt: NOW - 16 * DAY, vsFirstPct: 16.61,
+        min: 0.0909, max: 0.106,
+        chain: [{ at: NOW - 2 * DAY, value: 0.106, prev: 0.0909, prevAt: NOW - 16 * DAY, pct: 16.61 }],
+        series: [mk(NOW - 16 * DAY, 0.0909, '67+20 / 82+790'), mk(NOW - 2 * DAY, 0.106, '67+28 / 82+783')],
+      },
+      primaryUnit: 'pts/1k_out', primaryValue: 0.106, primaryPct: 16.61,
+      lastMeasuredAt: NOW - 2 * DAY,
+    },
+    {
+      backend: 'kimi-k3',
+      aliases: ['dm-auto-model/text.L1', 'dm-auto-model/mm.L1'],
+      'pts/1k_out': {
+        unit: 'pts/1k_out', unitText: '积分/千out', value: 18.4,
+        measuredAt: NOW - 4 * DAY, ageDays: 4, fresh: true,
+        sampleCount: 1, chartPoints: 1,
+        firstValue: 18.4, firstAt: NOW - 4 * DAY, vsFirstPct: null,
+        min: 18.4, max: 18.4,
+        chain: [], series: [mk(NOW - 4 * DAY, 18.4, '92+24 / 107+800')],
+      },
+      primaryUnit: 'pts/1k_out', primaryValue: 18.4, primaryPct: null,
+      lastMeasuredAt: NOW - 4 * DAY,
+    },
+    {
+      backend: 'deepseek-v4.1-flash-low-latency',
+      aliases: ['dm-auto-model/text.L0', 'model-text'],
+      'pts/1k_out': {
+        unit: 'pts/1k_out', unitText: '积分/千out', value: 2.0026,
+        measuredAt: NOW - 18 * DAY, ageDays: 18, fresh: false,
+        sampleCount: 4, chartPoints: 2,
+        firstValue: 2.0026, firstAt: NOW - 40 * DAY, vsFirstPct: 0,
+        min: 2.0026, max: 2.0026,
+        chain: [
+          { at: NOW - 33 * DAY, value: 2.0026, prev: 2.0026, prevAt: NOW - 40 * DAY, pct: 0 },
+          { at: NOW - 25 * DAY, value: 2.0026, prev: 2.0026, prevAt: NOW - 33 * DAY, pct: 0 },
+          { at: NOW - 18 * DAY, value: 2.0026, prev: 2.0026, prevAt: NOW - 25 * DAY, pct: 0 },
+        ],
+        // 四次同值 → 裁剪后只留首末两点，但 sampleCount 仍是 4：
+        // 「价格一直没动」这条证据不能被裁剪抹掉
+        series: [mk(NOW - 40 * DAY, 2.0026), mk(NOW - 18 * DAY, 2.0026)],
+      },
+      primaryUnit: 'pts/1k_out', primaryValue: 2.0026, primaryPct: 0,
+      lastMeasuredAt: NOW - 18 * DAY,
+    },
+    {
+      backend: 'qwen3.8-max',
+      aliases: ['qwen3.8-max', 'dm-auto-model/text.L2'],
+      'pts/1k_tok': {
+        unit: 'pts/1k_tok', unitText: '积分/千tok', value: 0.42,
+        measuredAt: NOW - 5 * DAY, ageDays: 5, fresh: true,
+        sampleCount: 3, chartPoints: 3,
+        firstValue: 0.36, firstAt: NOW - 20 * DAY, vsFirstPct: 16.67,
+        min: 0.36, max: 0.42,
+        chain: [
+          { at: NOW - 12 * DAY, value: 0.39, prev: 0.36, prevAt: NOW - 20 * DAY, pct: 8.33 },
+          { at: NOW - 5 * DAY, value: 0.42, prev: 0.39, prevAt: NOW - 12 * DAY, pct: 7.69 },
+        ],
+        series: [mk(NOW - 20 * DAY, 0.36), mk(NOW - 12 * DAY, 0.39), mk(NOW - 5 * DAY, 0.42)],
+      },
+      primaryUnit: 'pts/1k_tok', primaryValue: 0.42, primaryPct: 16.67,
+      lastMeasuredAt: NOW - 5 * DAY,
+    },
+  ]
+  return {
+    rows,
+    ttlMs,
+    generated_at: NOW,
+    note: '示例数据（开发者模式）。真实数字来自本地实测缓存 data/dumate-rate-cache.json，'
+      + '该接口零上游调用、零积分消耗。两种口径单位不同不可互比。',
+  }
+}
+
 export default [
   { method: 'GET', path: '/system/status', handler: systemStatus },
 
@@ -1587,6 +1670,17 @@ export default [
       const all = allEvents().filter((r) => (!want || r.account === want) && r.ts >= from && r.ts <= to)
       return { ok: true, rows: limit > 0 ? all.slice(0, limit) : all, hasMore: limit > 0 && all.length > limit }
     },
+  },
+
+  // 倍率账本（P1 成本可视化 / issue #32）。形状严格照后端
+  // `src/dumate-rate-ledger.js` 的 ledger()：单位分列、sampleCount 与
+  // chartPoints 分开、单点样本 vsFirstPct=null。四条数据各覆盖一个渲染分支：
+  // 涨（16.61%，与 issue 里给用户报的真机数字一致）、只有一次实测、
+  // 已过期、只有 pts/1k_tok（无 pts/1k_out 时的兜底）。
+  {
+    method: 'GET',
+    path: '/points/rate-ledger',
+    handler: () => rateLedgerMock(),
   },
 
   {

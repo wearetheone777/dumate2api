@@ -21,13 +21,33 @@ let liveCfg = {
   hiddenModels: [] as string[],
   softCooldownMs: 0,
   reqlogRetention: { days: 0, maxLines: 0 },
+  // 与后端 livecfg.json 同键：GET /system/config 与 PUT 的回显都要带它，
+  // 否则「保存后接口返回的 config 里没有 throttle」会被读成没写进去
+  throttle: {} as Record<string, Record<string, number>>,
+  throttleMaxMs: 0,
+  imageBudget: { maxBytes: 0, maxTotalBytes: 0, maxEdge: 0 },
 }
 
+// 通道清单与 src/channels.def.json 同序；knobs 是**该通道支持的旋钮**
+// （P1-1：`retryMax` 是播报修复重试，只有走 channel-pool 的直连通道有这概念，
+// 搭子走 web-pool 完全不经过它，所以不支持）。mock 必须跟着后端形状走，
+// 否则开发者模式下看不见「不支持」这一格该怎么渲染。
+const KNOB_LABELS: Record<string, string> = {
+  inflightMax: '在途并发帽（每账号）',
+  minIntervalMs: '账号最小间隔（ms）',
+  retryMax: '短故障重试次数',
+}
+const ALL_KNOBS = ['inflightMax', 'minIntervalMs', 'retryMax']
+const KNOB_HINTS: Record<string, string> = {
+  dumate: '搭子走网页凭证池：间隔只约束新会话首轮，换号重试不受限；本通道无短故障重试（链路里没有播报修复）',
+}
+const KNOB_FALLBACK: Record<string, number> = { inflightMax: 4, minIntervalMs: 0, retryMax: 1 }
 const THROTTLE_CHANNELS = [
-  { channel: 'qwenwork', label: '千问办公' },
-  { channel: 'traework', label: 'TRAE Work' },
-  { channel: 'qoder', label: 'Qoder' },
-  { channel: 'workbuddy', label: 'WorkBuddy' },
+  { channel: 'dumate', label: '百度搭子', knobs: ['inflightMax', 'minIntervalMs'] },
+  { channel: 'qwenwork', label: '千问办公', knobs: ALL_KNOBS },
+  { channel: 'traework', label: 'TRAE Work', knobs: ALL_KNOBS },
+  { channel: 'qoder', label: 'Qoder', knobs: ALL_KNOBS },
+  { channel: 'workbuddy', label: 'WorkBuddy', knobs: ALL_KNOBS },
 ]
 
 let throttlePanel: Record<string, Record<string, number | null>> = {}
@@ -36,6 +56,21 @@ let imagePanel = { maxBytes: 0, maxTotalBytes: 0, maxEdge: 0 }
 let imageCache = { entries: 18, bytes: 2_621_440, cap: 33_554_432, hits: 64, misses: 9 }
 
 function knobOf(channel: string, knob: string, fallback: number) {
+  const supported = (THROTTLE_CHANNELS.find((c) => c.channel === channel)?.knobs || []).includes(knob)
+  if (!supported) {
+    // 后端对不支持的组合给 source:'unsupported' 且 envValue:null（不消费的变量
+    // 不报值，否则界面显示「env=5」是假事实），effective 也必须是 null——
+    // 给个兜底数字等于宣称「4 在生效」。
+    return {
+      name: knob, supported: false,
+      panel: null, envValue: null,
+      env: `DUMATE_${channel.toUpperCase()}_${knob === 'retryMax' ? 'REPAIR_RETRY' : knob.toUpperCase()}`,
+      source: 'unsupported' as const,
+      value: null,
+      fallback,
+      effective: null,
+    }
+  }
   const envName = knob === 'inflightMax'
     ? `DUMATE_${channel.toUpperCase()}_INFLIGHT_MAX`
     : knob === 'minIntervalMs'
@@ -45,6 +80,7 @@ function knobOf(channel: string, knob: string, fallback: number) {
   const zeroMatters = knob !== 'inflightMax'
   const usePanel = panel != null && (panel > 0 || zeroMatters)
   return {
+    name: knob, supported: true,
     panel,
     envValue: null,
     env: envName,
@@ -67,15 +103,20 @@ function throttleSnapshot() {
     },
     throttleMaxMsEnv: 'DUMATE_THROTTLE_MAX_MS',
     fallback: { inflightMax: 4, minIntervalMs: 0, retryMax: 1 },
-    channels: THROTTLE_CHANNELS.map((c) => ({
-      channel: c.channel,
-      label: c.label,
-      knobs: {
-        inflightMax: knobOf(c.channel, 'inflightMax', 4),
-        minIntervalMs: knobOf(c.channel, 'minIntervalMs', 0),
-        retryMax: knobOf(c.channel, 'retryMax', 1),
-      },
-    })),
+    knobs: ALL_KNOBS,
+    knobLabels: KNOB_LABELS,
+    knobHint: KNOB_HINTS,
+    channels: THROTTLE_CHANNELS.map((c) => {
+      // 三键全给（不支持的走 unsupported 分支），数组顺序 = 顶层 knobs
+      const list = ALL_KNOBS.map((k) => knobOf(c.channel, k, KNOB_FALLBACK[k]))
+      return {
+        channel: c.channel,
+        label: c.label,
+        hint: KNOB_HINTS[c.channel] || '',
+        knobs: list,
+        byName: Object.fromEntries(list.map((k) => [k.name, k])),
+      }
+    }),
     imageBudget: {
       maxBytes: imagePanel.maxBytes,
       maxTotalBytes: imagePanel.maxTotalBytes,
@@ -438,7 +479,29 @@ export default [
         const r = b.reqlogRetention as { days?: number; maxLines?: number }
         liveCfg.reqlogRetention = { days: Number(r.days) || 0, maxLines: Number(r.maxLines) || 0 }
       }
-      return { ok: true, config: { ...liveCfg } }
+      // throttle 面板值（P1-1）：原来这个分支整个缺失——`throttlePanel` 声明了
+      // 却从没被写入，于是 mock 里改风控参数「保存成功」但值永远回落到默认，
+      // 而真实后端是保存即生效。mock 与后端行为相反时，开发者模式就是误导源。
+      if (b.throttle && typeof b.throttle === 'object') {
+        const patch = b.throttle as Record<string, Record<string, number | null> | null>
+        for (const [ch, row] of Object.entries(patch)) {
+          if (row === null) {
+            delete throttlePanel[ch]
+            continue
+          }
+          const def = THROTTLE_CHANNELS.find((c) => c.channel === ch)
+          if (!def) continue
+          const cell = { ...(throttlePanel[ch] || {}) }
+          for (const [k, v] of Object.entries(row)) {
+            if (!def.knobs.includes(k)) continue  // 不支持的旋钮丢弃（后端 strict 会 400）
+            if (v === null) delete cell[k]
+            else cell[k] = Number(v) || 0
+          }
+          throttlePanel[ch] = cell
+        }
+        liveCfg.throttle = JSON.parse(JSON.stringify(throttlePanel))
+      }
+      return { ok: true, config: JSON.parse(JSON.stringify(liveCfg)) }
     },
   },
   {
@@ -470,7 +533,16 @@ export default [
     path: '/system/pool-revive',
     handler: (req: MockRequest) => {
       const ch = String((req.body || {}).channel || '')
-      return { ok: true, channel: ch, label: ch ? ch : '全部通道', revived: 1, sick: 1, total: 3, detail: [{ id: `${ch}:1`, uid: '1' }] }
+      // 搭子账号在池里是**裸数字 uid**（不带 `dumate:` 前缀），其余四通道是
+      // `<channel>:<id>`——真实后端按这个差别分两套匹配并回 scope 字段，
+      // mock 要跟着，否则界面看不到「为什么这里只复位了 2 个」
+      const webPool = ch === 'dumate'
+      return {
+        ok: true, channel: ch, label: ch ? ch : '全部通道',
+        scope: !ch ? 'all' : (webPool ? 'web-pool' : `prefix:${ch}:`),
+        revived: webPool ? 2 : 1, sick: webPool ? 2 : 1, total: webPool ? 2 : 3,
+        detail: webPool ? [{ id: 1, uid: '1' }, { id: 2, uid: '2' }] : [{ id: `${ch}:1`, uid: '1' }],
+      }
     },
   },
   {
