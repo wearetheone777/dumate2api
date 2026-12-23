@@ -38,6 +38,7 @@
 | `DUMATE_BROWSER_PATH` | 自动探测 Edge/Chrome | 登录器找不到浏览器时手动指定 |
 | WorkBuddy 融合批（2026-11-08）九项 | 见文档 | 连坐四参数（`DUMATE_WORKBUDDY_RESTRICTION_*` / `_RESTRICTED_ROTATE_MAX`，**运行期配置**`data/workbuddy-runtime.json`）、取证（`DUMATE_WORKBUDDY_DUMP_11_128` = `1` 摘要 / `full` 原文、`_DUMP_CODES`）、护栏快照（`_CREDITS_TTL_MS` / `_CREDITS_SNAPSHOT_FILE`）、签到排程（`_CHECKIN_HOUR` / `_MINUTE`）——**逐项口径见 `docs/CHANNEL-WORKBUDDY.md` 第 11 条** |
 | `DUMATE_BODY_DRAIN_MS` | `5000` | 请求体超限后「先回 413」的排空时限（ms），到期 destroy。`0` = 立即断开。原实现读完才回，大包上传中的 RST 会把 413 吞成「连接被重置」 |
+| `DUMATE_KEY_QUOTA` | 开 | 设 `0` 整体关闭 **Key 每日配额**闸门（`keys.daily_limit` 不再判额、计数器不再累加）。`GET /v1/usage` 会回 `quota.disabled: true` 且**不给 resets_at**——此刻 used 停在关机时刻，任何「还剩多少 / 零点重置」都是假话。`enabled()` 每次调用现读 `process.env`（不缓存），但变量本身要在进程启动前设好，故实践上等同于重启网关 |
 | `DUMATE_POOL_CREDIT_FLOOR` | 未设（`0` 关闭） | pool 层**保留积分下限**：写进池的余额低于它时该账号不进候选（`floorBlockedFor`）。数据源是 `channel-pool.noteCredits`（WorkBuddy 由 `keepalive.persistSnapshots` 顺带写入）。**`createPool` 时定死，改它要重启网关**——`/api/admin/workbuddy/guard` 会回 `poolFloor` 报当前实际生效值，界面在两边不一致时标红提示。与 `guard.threshold` 不是一回事（那个是快照级选号过滤、有 6h TTL） |
 | `DUMATE_PORT_PROBE` | 未设（开启） | 启动前端口占用检查（能连上即算占用，`/health` 不回话也算）。`0` 关闭——容器/编排里端口由外部占用时用 |
 | `DUMATE_CONTINUE_RETRY` | 未设（开启） | 设 `0` 关闭搭子的**长度截断无缝续写**（批次二十三，`src/continue.js`）：网页凭证链路上 `finish_reason=length` 且纯文本时同账号补发续写、帧接进同一条 SSE；工具参数截断不续；续写失败降级放出已扣收尾帧（截断但完整收口） |

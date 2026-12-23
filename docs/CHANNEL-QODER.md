@@ -798,8 +798,13 @@ dfmodel / gmodel / gfmodel / kmodel_latest / kmodel / jmodel / mmodel），且�
 ### 不做：`/v1/usage` 客户端自查端点（已存在）
 
 `handleKeyUsage`（`GET /v1/usage`）早在 M3 就落地了，按请求日志聚合 key 自身的
-用量（today / 7d / 30d，`quota` 如实 null）。与通道无关，Qoder 的请求自动在内。
-无需改动。
+用量（today / 7d / 30d）。与通道无关，Qoder 的请求自动在内。
+
+`quota` 字段最初恒为 null（配额维度未实现），**2026-12-24 起回填真实额度**
+（P2-1）：`{disabled, unlimited, resets_at, requests, tokens, blocked_by}`，
+子 Key 另列 `family`。两点与排查相关：① 判据与 429 同源（`key-quota.evaluate`），
+所以「还剩多少」和「会不会被挡」不会各说一套；② 该端点**豁免配额**，超限的 key
+照样查得动、且查询本身不计入配额——被限流时它是唯一能自助查明原因的地方。
 
 ### 验证
 

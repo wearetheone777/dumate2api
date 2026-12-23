@@ -279,17 +279,26 @@ Buddy2api v2.2.17 的 `_adopt_official`」——**一条移植进来的自愈机
 结果机器相关，违反本仓「测试必须钉住环境」的纪律。现已补 `credentials` stub 并在那
 一条里写明为什么必须注。
 
-### 同族缺陷：已发现，另立条目（本次不修）
+### 同族缺陷：已修（2026-12-24，P2 第一批）
 
-`src/qwenwork/voice.js` 的 401 换票重试分支调 `authStore.exchange(account)` 成功后
+`src/qwenwork/voice.js` 的 401 换票重试分支曾调 `authStore.exchange(account)` 成功后
 只 `authStore.get(account.id)`，**从不 `patch()`**——那一次轮换出的新 refreshToken
 不落盘。上游容忍旧 RT（见上文实测）所以现在不炸，但按 `auth.js` 的「不能当成设计
-保证」，这是**静默凭证泄漏**：官方/自持两边都握着一个正在失效的 RT。修法是照
-`keepalive.js` 的做法在 `ex.ok` 时 `patch(account.id, ex.patch)`，并补一条单测断言
-「重试换票后新 RT 已落盘」。本条不属于凭证口径统一，另立条目做。
+保证」，这是**静默凭证泄漏**：官方/自持两边都握着一个正在失效的 RT。
 
-同类：`credentials.js` 导出的 `isExpired()` 全仓无调用方（自持化后 `auth.needsRefresh`
-接管了判定）。留着无害，删属清理，同样不在本次范围。
+现已按 `chat.js` 的 `ensureAccount` 同一口径修掉：`ex.ok` 时
+`patch(account.id, { ...ex.patch, refreshRetiredAt: null })`——换票成功本身就证明
+上游刚承认这份凭证能换票，所以退场标记要一并清掉（与 TRAE/WorkBuddy/Qoder 的
+「凭证退场」双条件判据同源）。落盘失败软容忍：凭证已在内存里，不该让存档故障
+打掉用户这一次润色请求。`polishVoiceText` 新增 `opts.deps`（注入 `postPolish` /
+`authStore`，与 `auth.exchange` 的 deps 同约定），生产路径零感知。
+
+单测在 `test/unit/qwen-voice-polish.test.js`（6 项，含「重试换票后新 RT 已落盘」
+「换票失败绝不写存档」「无可用账号零外呼」「落盘故障不影响本次重试」）。
+去掉 `patch()` 该断言即红——本条按「先红后绿」验过。
+
+同类：`credentials.js` 导出的 `isExpired()` 仍全仓无调用方（自持化后 `auth.needsRefresh`
+接管了判定）。留着无害，删属清理，本批仍未动。
 
 ### 不改的历史文档（口径源归属）
 

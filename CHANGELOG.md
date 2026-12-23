@@ -81,6 +81,31 @@
   不排除 `/`」这条——带斜杠调用名依赖它，改成 `[^/:?]` 会截断成 `qwen` 撞
   `unknown_channel`）。
 
+- **`GET /v1/usage` 回填每日额度（P2-1）**：`daily_limit` 一直在 `keys.validate`
+  里**真的**执行（超限 429、本地零点重置），但这个自查端点恒回 `quota: null` +
+  一句「配额维度未实现」——被限流的人查不到原因，只能来开 issue。现在回
+  `{disabled, unlimited, resets_at, requests, tokens, blocked_by}`，每个维度带
+  `limit / used / remaining / blocked / blocked_by`；子 Key 另列 `family`
+  （「我自己没超但全家超了」必须能分开讲，blocked_by 区分 `self` / `family`）。
+  **判据只有一份**：新增 `key-quota.evaluate()`（只读、绝不改计数器），
+  `check()` 改为消费它——请求数原判据「自增后 > limit」等价于「自增前 >= limit」，
+  token 本就是 `>= limit`，两个维度在同一实现里收敛成同一个 blocked。写第二份的
+  后果是「界面说还剩 1 次、下一发吃 429」，正是要消灭的自相矛盾。三态守 null≠0
+  铁律：没设限额的维度是 `null`（不限），不是 0 也不是 Infinity；
+  `DUMATE_KEY_QUOTA=0` 时 `disabled: true` 且**不报 resets_at**（闸门没在跑，
+  说「零点重置」是假承诺，此刻的 used 停在关机时刻、不可用于判额）。
+  配套：**超限的 key 必须还能查**——`GET /v1/usage` 豁免配额判定
+  （`validate(..., {quotaExempt})`，只豁免这一条只读路径，数据面 429 语义一字未动）。
+  不豁免则自我拆台：最需要「我为什么被限流」的人被自己的 429 挡在唯一能给答案的
+  端点外，且每查一次占一发配额（反向验证时错误体正好显示「今日请求数 6/2」，
+  5 是注入的、6 就是那次自查自己烧的）。
+  验证：`test/unit/key-quota-evaluate.test.js`（13 项，含「evaluate 说还能用 →
+  check 必须放行；说 blocked → check 必须挡」的成对一致性断言、remaining 单调不增、
+  used + remaining == limit、连查 5 次计数器不动）与
+  `test/unit/key-usage-quota-exempt.test.js`（真起网关 + 真打 HTTP：数据面仍 429、
+  自查仍 200、resets_at 与 429 的 reset_at 同一时刻、连查 3 次配额不增）。
+  两项均按本仓「先红后绿」验过：把豁免改回 `false` / 把 `patch()` 去掉，断言即红。
+
 ### Fixed
 
 - **千问凭证口径统一**（P1-3 立案裁决）：`CLAUDE.md` 的「登录态只读、管理端绝不写入」
@@ -96,7 +121,77 @@
   一条未注入 `credentials` 的用例（它会真读 `%APPDATA%` 并起 PowerShell 子进程，
   使 `npm test` 在装有千问客户端的机器上变慢且机器相关），补 4 项守卫与措辞覆盖单测。
   **遗留需真机验证**：旧 refresh token 的失效宽限期未实测（决定将来能否直接删掉写回）；
-  `src/qwenwork/voice.js` 重试换票后不 `patch` 新 RT 的同类凭证泄漏另立条目。
+  `src/qwenwork/voice.js` 重试换票后不 `patch` 新 RT 的同类凭证泄漏另立条目
+  （**已在本批结案**，见下文「千问语音润色换票后新 refreshToken 不落盘」）。
+
+- **角色守卫极性反转——admin 被自己的守卫挡在写入口外（17 处，v2.5.0 带病发布）**：
+  `126b629`「viewer 只读角色写入口守卫补齐」与 `8136a12` 的扫尾，在
+  `WebAccountsView.vue`（14 处）与 `ModelsView.vue`（3 处）把入口守卫写成了
+  `if (!readonly.value) return`。这两个文件的 `readonly = computed(() => !isAdmin.value)`
+  （全仓 6 处定义同式），于是这句展开是「**是管理员就早退**」——真值表两头都错：
+  admin 点「跑任务 / 全部抽奖 / 签到 / 删除 / Cookie 保存 / 模型表保存 / 探测 / 复位」
+  等按钮（控件本身 `v-if="!readonly"`，看得见）函数直接 return、界面无反应；
+  viewer 反而一路放行到 `client.post`，只剩服务端 403 兜底。全程无报错无 500，
+  人工走查很难发现——这 17 处就是这样随 **v2.5.0 发出去的**。统一改为
+  `if (readonly.value) return`（与 QoderAccounts / WorkBuddyAccounts / UsersView
+  等既有 38 处正确写法同口径，改后全仓 55 处一致），并补静态不变量规则 E 守住极性
+  （见「前端静态不变量补 4 条」）。逐条核过 17 处的模板绑定确为 admin-only 写入口后才动手。
+
+- **千问语音润色换票后新 refreshToken 不落盘（P1-3 遗留项结案）**：
+  `src/qwenwork/voice.js` 的 401 换票重试调 `authStore.exchange()` 成功后只
+  `get()` 取现用凭证、从不 `patch()`——refresh token 是**轮换**的，那次刷新的
+  新 RT 直接丢弃：本次请求能成，但存档里那份已被上游作废。上游目前容忍旧 RT
+  所以不炸，`auth.js:318` 明写这不能当设计保证——容忍窗口一收，这个号就
+  「明明刚刷成功过却再也刷不动」，只能人工重登。补齐为与 `chat.js`
+  `ensureAccount` 同一口径：成功即 `patch({...ex.patch, refreshRetiredAt: null})`
+  （落盘失败软容忍——不影响本次重试），`deps` 注入仅供测试。
+  `test/unit/qwen-voice-polish.test.js` 追加 6 项（含「换票失败绝不写存档」
+  「无可用账号零外呼」）；去掉 `patch()` 该断言即红。
+
+- **已退役端口 9082/9083 的过时注释归位（P2-2，16 处）**：端口统一（2026-11）后
+  注释仍写旧端口。**分两类处理，不一律改数**：描述**当前进程拓扑**的是错的地图
+  （`system.js` / `models.js`「开发实例指向 9082」、两个 `autocheckin.js`
+  「进程归属：管理端（9083）」、`workbuddy/index.js` 三处「9083 跑 admin/server.js，
+  9082 才是网关」、`workbuddy/auth.js` 跨进程竞态、`qoder/runtime.js`「重启 9082」、
+  `modelmap.js`「四个 9082 provider」）→ 改成实际端口 9080/9081；带日期的
+  **历史事故叙述**（`server.js` 两处「9082 整个端口消失」、`responses.js`
+  「把网关进程打挂」、`admin/routes/keys.js`「曾恒显示鉴权关闭」、
+  `qoder/index.js` 2026-10-29 实测）保留原端口号——改数字等于伪造当时的现场，
+  只就近注明「旧开发端口，现统一 9080/9081」。纯注释改动，12 个文件逐个
+  `node --check`；由不变量规则 G 防回潮。
+
+### Changed / 测试护栏
+
+- **前端静态不变量补 4 条（P2-4，`test/verify-web-invariants.js`）**：12-23 一天
+  11 个巡检提交几乎全是同批模式，而 `068b13c` 只把其中两条写成了断言——于是
+  同一个补守卫的提交（`126b629`）把极性写反 17 处并发了出去。「人工轮次」止不住
+  这类回归。新增（每条配注入式自检，规则不能是空转的）：
+  **D** 发写请求的 UI 处理函数必须有角色守卫——判定只用两条可推导的硬事实
+  （函数体出现 `client.post/put/patch/delete`，或调用 api 层**被证明会发写请求**的
+  具名函数，名单扫 `web/src/api/*.ts` 推导、不写死，新增写接口自动纳入管辖）。
+  第一版用 `save|create|push|…` 动词表匹配 `x.verbY(` 命中 93 处、抽查全是误报
+  （`parts.push()` / `router.push()` / `clipboard.writeText()`）——误报多的规则
+  会被下个改它的人放宽到失效，宁可少判不可错判；
+  **E** 守卫极性（上面那条回归的守卫）；**F** `const seq = ++xxxSeq` 取号必须
+  在同函数内比较作废（丢了比较 = 慢的旧响应盖掉新结果）；**G** 9082/9083 不得
+  出现在可执行代码（硬失败）、出现在注释须就近注明旧端口（软失败），9084 明确
+  排除（遗留网关在服役）。现网命中 D/E/F/G 全 0，自检 8 项全过；D 与 G 另用
+  真实文件注入验证过捕获能力（注入即红、还原即绿）。
+
+- **README 三处反向核对（P2-3）**：按代码定案、不照抄计划——
+  ① 「图像输入……全链路保真」是半真表述：搭子 / TRAE 主链路 / WorkBuddy 走标准
+  `image_url` 透传（TRAE 真机纯红 PNG→答「红色」；WorkBuddy 的 `sanitizeContent`
+  对非 text 段原样返回，`src/workbuddy/sanitize.js:216`），**Qoder 走它自己的
+  `imageUrls` dataURL 数组**（`src/qoder/chat.js:449`，2026-10-30 实测：数组形状 200、
+  `{url}` 对象形状 429——计划里「Qoder 图像换占位文本」的说法已过时，system/文本槽
+  仍占位但图像本体是发的），千问办公才是真占位（`src/qwenwork/chat.js:222`
+  `imageUrls: null`）。另注明 TRAE 的 remote/solo 子链路仍是占位降级，话不说满。
+  ② 媒体端点表曾把 `/v1/audio/transcriptions` 整条归 WorkBuddy：P1-4 起是
+  **双通道**（model 以 `dumate-asr` / `dumate:` 开头走搭子，其余保持 WorkBuddy
+  兼容旧调用方）。③「媒体页为前三组提供试调入口」错两头：实际 6 张卡片
+  （生图 / TTS / ASR / 视频 + 联网搜索 / 图搜），而表里列的 `voice/polish` 与
+  `files/upload` **没有**卡片，原因写清（前者真机 401 按灰度开放、后者
+  `file_uuid` 需 ACP 会话下发闭环未成）。
 
 ## [2.5.0] - 2026-12-23
 
