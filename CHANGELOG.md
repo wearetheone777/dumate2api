@@ -8,6 +8,105 @@
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-21
+
+> 自 2.3.0 起 15 个提交：搭子签到 issue #30 桌面头修复、搭子 ASR 语音转写、
+> 2026-12-17 生态调研落地（限流/看门狗/请求体修形/图片内联/签到严格回读/
+> 账号健壮性/任务加固）、只读限流诊断、前端系统性巡检第 1~6 批、
+> 工程护栏（PR/push CI 双时区回归）与 Node 22 测试兼容修复。
+
+### Added
+
+- **搭子 ASR 语音转写**（P1-4）：新增 `src/dumate-audio.js` 离线协议模块，
+  `POST /v1/audio/transcriptions` 双通道分派（桌面 console 头取 sessionToken →
+  BOS 上传 → 预签名 GET → topspeed 识别）；管理端媒体页接入；真机探针修正
+  sessionToken 平铺形状与预签名只签 host。
+- **搭子 2026-12-17 生态调研落地**（`docs/LANDING-2026-12-17.md`）：
+  - P0-1 限流：`src/retry-after.js`（`guard-retry-after-ms` 毫秒优先）、
+    全账号 429 汇总 + 最小 `retryAfterMs`、全池软冷却短路；
+  - P0-2 流式正文看门狗：`src/sse-activity.js` 跨分片行状态机、前导 keepalive
+    扣住可换号、已提交流错误收尾（504 `sse_idle_timeout`）；
+  - P0-3 请求体修形：`src/dumate-body-fix.js`（tools schema/参数/图片内联）；
+  - P0-4 远程图片内联：`src/image-inline.js`（SSRF 私网拒绝、失败保原 URL）；
+  - P0-5 签到严格回读 + 集中单飞：`doCheckin` in-flight 去重，claim 后回读
+    `hasIssued=true` 且积分正差额才算 claimed；
+  - P1-2 账号/登录态健壮性：`src/cookie.js` 引号感知解析、302+Set-Cookie 轮换、
+    多 profile 导入、uid 身份冲突拒绝；P1-6 任务/抽奖加固：`src/task-caps.js`
+    每日上限、`bizOutcome` 严格判定、`X-Bce-Request-Id` 幂等键。
+- **只读限流诊断**（`rate_limit/check`）与探针死模型不进自动选档。
+- **搭子 denied 按账号累计**（会员号加入后重新露出）+ 403 `model_access_denied` 归模型级。
+- **前端系统性巡检 6 批**（68 文件、+4200/-503）：Qoder 锁池/登录弹窗轮询/假空态/
+  竞态/可访问性、配置安全/区域过滤/契约、会话/角色/时间口径与假成功、锁死/竞态/
+  假空态、dev:mock 假数据补齐、错误面/空态/竞态/写操作防重入 + viewer 权限。
+- **工程护栏**：`.github/workflows/ci.yml`（UTC + Asia/Shanghai 双时区回归）、
+  `run-all` 纳入顶层测试、9084 对齐。
+
+### Fixed
+
+- **搭子签到 410105「您当前版本无法参加此活动」**（#30）：web 头 POST
+  `/api/dumate/points/loginBonus` 被版本资格闸门拦；改带整套桌面形状头
+  （Client-Type + `dumate-version` + 桌面 UA + X-Requested-With + csrftoken +
+  Device-Id，单变量任一头不够）后签到成功（+500 分）。只读端点保持 web 头；
+  新增 `test/probe-dumate-checkin-30.js` 与 4 项离线单测。
+- **Node 22 CI 测试兼容**：`web-pool-resilience.test.js` 测试 helper 的 timer
+  不再 `unref`，修 Node 22 test runner 下 5 个流式用例 `cancelledByParent`。
+
+### Changed
+
+- 默认形态等细节见 `docs/LANDING-2026-12-17.md`。
+
+
+## [2.3.0] - 2026-12-16
+
+> 自 2.2.0 起 24 个提交：搭子模型目录接入云端同步、用量页 TTFB/图片观测按模型与
+> 账号开列、会话键补齐主力通道并新增按会话分组视图、千问模型倍率列与拉表失败上报、
+> 前端顶栏响应式整合与开发态假数据模式，以及测试数据隔离修复。
+
+### Added
+
+- **搭子模型目录接入云端**（`GET /gateway/apis/v1/models`）：新增
+  `src/dumate-models.js`，网页凭据直打云端目录并在管理端刷新时同步写快照
+  （`source=server`）；降级顺序变为 云端目录 → 桌面配置 → 本地快照 → 包内默认，
+  失败不覆盖旧快照。真机 raw 45 → 过滤后 22，网关零重启经 mtime 读到新目录。
+- **用量页 TTFB 与图片观测开列**：`usage.js` 的 `bucket()` 加精确分位（最近秩）
+  + 图片计数分列（`image_compressed` / `image_cached` 不混）+ 新增 `by_account`
+  维度；用量页「按模型」补首字/图片两列、新增「按账号」卡，CSV 导出同步。
+- **按会话分组视图**：`GET /reqlogs/sessions` 按 `session_key` 收成一行
+  （轮次/失败/换号/跨度）；空键整体排除并如实给 coverage；分组页点行跳到
+  「网关请求」并带 `session=` 筛选（服务端筛，可一键取消）。
+  请求日志新增 `session=` 筛选参数。
+- **开发态假数据模式**（`cd web && npm run dev:mock`）：axios 适配器层拦截，
+  覆盖登录/仪表盘/请求日志/积分记录/操作流水；未覆盖接口返 501 并记
+  `__mockMisses`，不会漏到真实 9081。
+- **千问模型主表「倍率」列 + 表头排序**（与 Qoder 活动模型迁移同批合并）。
+- **搭子模型清单 33 条 + 真实积分倍率排序 + 仪表盘临期表统一**。
+- **顶栏布局整合**：>1366px 单行 58px 不变量、窄屏两行、页名按容器宽度让位；
+  ≤768px 导航走浮层；触屏按钮命中区 ≥44px。
+
+### Fixed
+
+- **会话键补齐搭子路径**：实测搭子路径（占日志七成）从不落 `session_key`，
+  新增 `noteSessionKey` 在四个协议入口转发点各调一次；键走 `sessionKeyOf`
+  同一函数，跨协议同键（同一段对话经 OpenAI/Responses/Anthropic/Google 得到
+  同一个 `m:…` 键）。
+- **会话换号计数按相邻变化**：`switches` 从「不同账号数 − 1」改为按时间正序
+  数相邻轮次的账号变化（A→B→A = 2 次）；任一轮缺账号归因时置 `null`
+  （显示「—」，不报低估值）；同毫秒用迭代序号做 tie-breaker。
+- **测试数据隔离**：4 个 verify 脚本把 `DUMATE_ADMIN_DATA` 钉在仓库 `data/`，
+  每跑一次回归就往真实 `data/requests.jsonl` 追加假行（累计 1718 条污染）；
+  已改用 `tmpDir()`，新增静态防回归 `test/unit/test-data-isolation.test.js`。
+- **model-info 合并**：保留 develop 的 `force` 透传 + main 的千问拉表失败
+  原因上报（`modelListError`），两处冲突按语义合并。
+- **千问模型目录拉取失败如实上报**（`error` 字段 + 模型信息卡横幅）。
+- **搭子积分查询空响应与明细页竞态**（#26）。
+- **前端**：viewer 深链空白与 WorkBuddy 账本 200+ok:false 渲染崩溃；
+  仪表盘到期表自由文本标签封顶省略；手机宽度主题按钮命中宽 29px → 44px；
+  移动端浮层焦点进不了菜单（打开方向 `visibility` 不走过渡）。
+
+### Changed
+
+- GitHub Actions 升级到 Node 24 运行时（v4 → v7）。
+
 ## [2.2.0] - 2026-12-06
 
 > 自 2.1.0 起 8 个提交：前端两批系统性续轮（13 轮自驱 + 续轮 14-18）、搭子 growth-plan
@@ -141,7 +240,8 @@
 五通道（搭子 / 千问办公 / TRAE Work / Qoder / WorkBuddy）+ 三协议网关，逐批落地记录见
 [docs/LANDING-ARCHIVE-2026-11.md](docs/LANDING-ARCHIVE-2026-11.md)。
 
-[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.4.0
 [2.2.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.2.0
 [2.1.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.1.0
 [2.0.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.0.0
