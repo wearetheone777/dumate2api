@@ -122,16 +122,45 @@ function dumateRows() {
       } : null;
     } catch (e2) { return null; }
   };
-  // 实测倍率缓存（懒加载：读不到就按未实测处理，不影响行结构）。
+  // 实测倍率快照（懒加载：读不到就按未实测处理，不影响行结构）。
   //
-  // 2026-11-15 起取的是 `rateValueForTarget`（两种口径分先后：双点解斜率的
-  // 积分/千 **output** 优先，单次前后差的积分/千 **token** 兜底），不再直接
-  // 读 `billed`——两个口径单位不同，靠 `rateUnit` 标出来给界面写单位用。
-  let rateValOf = null;
+  // 2026-11-15 起「新鲜度」口径是两种口径分先后：双点解斜率的积分/千 **output**
+  // 优先，单次前后差的积分/千 **token** 兜底；两个口径单位不同，靠 `rateUnit`
+  // 标出来给界面写单位用。
+  //
+  // 2026-12-23（#32）起用 `rateSnapshotForTarget`：除了新鲜值，还拿得到
+  // 过期态（stale 仍带回上次测的值与时刻）和与上次不同值的漂移（drift）。
+  // 过期数字**仍不填进 rate**（那是权威位，过期就是 null），只进 rateStale*
+  // 供界面标「已过期 · 测于 N 天前」。
+  let rateSnapOf = null;
   try {
     const billing = require('./dumate-billing');
-    rateValOf = (backend) => billing.rateValueForTarget(backend);
+    rateSnapOf = (backend) => billing.rateSnapshotForTarget(backend);
   } catch (e) { /* 缓存模块不可用按 null */ }
+  const rateFieldsOf = (snap) => {
+    const rv = snap && !snap.stale ? snap : null;
+    const d = rv && rv.drift ? rv.drift : null;
+    const driftTxt = d
+      ? `；较上次实测 ${d.prev}（${new Date(d.prevAt).toLocaleString('zh-CN')}）变化 ${d.deltaPct > 0 ? '+' : ''}${d.deltaPct}%`
+      : '';
+    return {
+      rate: rv ? rv.value : null,
+      rateSource: rv ? 'measured' : null,
+      rateUnit: rv ? rv.unit : null,
+      rateUnitText: rv ? rv.unitText : null,
+      rateNote: rv ? `实测于 ${new Date(rv.measuredAt).toLocaleString('zh-CN')}：${rv.note}${driftTxt}` : null,
+      // —— 过期态与漂移（#32）——
+      rateMeasuredAt: snap ? snap.measuredAt : null,
+      rateAgeDays: snap ? snap.ageDays : null,
+      rateStale: !!(snap && snap.stale),
+      rateStaleValue: snap && snap.stale ? snap.value : null,
+      rateStaleUnit: snap && snap.stale ? snap.unit : null,
+      rateStaleUnitText: snap && snap.stale ? snap.unitText : null,
+      ratePrev: d ? d.prev : null,
+      ratePrevAt: d ? d.prevAt : null,
+      rateDriftPct: d ? d.deltaPct : null,
+    };
+  };
   const rows = [];
   // 暴露列表里的每个名字都列出来（含别名），因为它们都是客户端可传的
   for (const id of cfg.exposed) {
@@ -155,7 +184,7 @@ function dumateRows() {
     // 倍率按**真实后端**取：同一后端的多个名字（model-text / deepseek-v41-flash /
     // text.L0 / mm.L0）必然同价，各查各的会出现「同一份价格四种数字」的错觉
     const backend = modelmap.backendOf(target);
-    const rv = rateValOf ? rateValOf(backend) : null;
+    const rateSnap = rateSnapOf ? rateSnapOf(backend) : null;
     rows.push({
       id,
       backend,
@@ -169,15 +198,11 @@ function dumateRows() {
       // 真实后端（X-Dumate-Gw-Realmodel 实测）。上游不吐元数据，这是埋点口径
       realModel: real ? real.real : null,
       realModelSource: real ? 'measured' : null,
-      // 实测倍率（积分/千token）：dumate-billing 的缓存按 target 读，7 天
-      // TTL。搭子没有标称倍率，这里填的是**实测值**——没有实测就如实 null
-      // （模型页「计费自检」按钮补测）。别名行显示 target 的倍率，因为
-      // 计费跟着实际落到的模型走。
-      rate: rv ? rv.value : null,
-      rateSource: rv ? 'measured' : null,
-      rateUnit: rv ? rv.unit : null,
-      rateUnitText: rv ? rv.unitText : null,
-      rateNote: rv ? `实测于 ${new Date(rv.measuredAt).toLocaleString('zh-CN')}：${rv.note}` : null,
+      // 实测倍率（积分/千token）：搭子没有标称倍率，这里填的是**实测值**——
+      // 没有实测就如实 null（模型页「计费自检」按钮补测）。别名行显示 target
+      // 的倍率，因为计费跟着实际落到的模型走。过期态与漂移见 rateStale* /
+      // rateDriftPct（rateFieldsOf 统一给，见上）。
+      ...rateFieldsOf(rateSnap),
       contextWindow: real ? real.context : (decl ? decl.context : null),
       contextWindowMin: null,
       contextSource: real ? 'measured' : (decl ? 'desktop' : null),
@@ -246,7 +271,7 @@ function dumateRows() {
       const lim = meta.limit || {};
       const verified = modelmap.isVerifiedModel(id);
       const backend = modelmap.backendOf(id);
-      const rv = rateValOf ? rateValOf(backend) : null;
+      const rateSnap = rateSnapOf ? rateSnapOf(backend) : null;
       rows.push({
         id,
         backend,
@@ -258,11 +283,7 @@ function dumateRows() {
         target: id,
         realModel: null,
         realModelSource: null,
-        rate: rv ? rv.value : null,
-        rateSource: rv ? 'measured' : null,
-        rateUnit: rv ? rv.unit : null,
-        rateUnitText: rv ? rv.unitText : null,
-        rateNote: rv ? `实测于 ${new Date(rv.measuredAt).toLocaleString('zh-CN')}：${rv.note}` : null,
+        ...rateFieldsOf(rateSnap),
         contextWindow: lim.context || null,
         contextWindowMin: null,
         contextSource: catSource,

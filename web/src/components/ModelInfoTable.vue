@@ -148,6 +148,11 @@
               </div>
             </a-tooltip>
             <div v-else class="rate-num num">{{ record.rate.toFixed(2) }}×</div>
+            <!-- 较上次实测的变化（#32）：没变过 / 第一次测（无历史）为 null 不显示；
+                 5% 以内视作测量噪声（余额两位小数的精度） -->
+            <a-tooltip v-if="driftWarn(record)" :title="driftTip(record)">
+              <a-tag :color="driftColor(record)" class="ml-1">{{ driftPctText(record) }}</a-tag>
+            </a-tooltip>
           </div>
           <!-- Qoder 的错峰/免费模型 rate 就是 0，只显示 0 会被读成「完全不扣费」
                而它的原价（original_price_factor）其实是 0.1——两个一起给 -->
@@ -155,9 +160,15 @@
             原价 {{ record.rateOriginal.toFixed(2) }}×
           </div>
           <!-- 拿不到就显示「—」并说明原因，**不估算**：
-               编一个数字会让人以为真能按那个价扣 -->
-          <a-tooltip v-else-if="record.rate == null" :title="rateHint">
-            <span class="text-xs text-slate-500">— <span class="src-tag">{{ channel === 'dumate' ? '未实测' : '无此数据' }}</span></span>
+               编一个数字会让人以为真能按那个价扣。
+               搭子已过期的实测倍率单独标「已过期」——过期数字不当权威展示，
+               但「测过、测于何时的值是多少」要能看见（#32 倍率漂移可观测） -->
+          <a-tooltip v-else-if="record.rate == null"
+            :title="record.channel === 'dumate' && record.rateStale ? staleRateTip(record) : rateHint">
+            <span v-if="record.channel === 'dumate' && record.rateStale" class="text-xs text-amber-600">
+              — <span class="src-tag">已过期</span>
+            </span>
+            <span v-else class="text-xs text-slate-500">— <span class="src-tag">{{ channel === 'dumate' ? '未实测' : '无此数据' }}</span></span>
           </a-tooltip>
         </template>
 
@@ -361,6 +372,32 @@ const rateHint = computed(() =>
     ? '未实测：搭子没有标称倍率，点上方「计费自检」可实测该列（积分/千token，7 天有效）；想一次测多个可用 node test/probe-dumate-rates.js'
     : '上游未下发该模型的倍率',
 )
+
+// —— 倍率漂移与过期态（#32）——
+// 阈值 5%：余额只有两位小数，探针本身的相对误差在 1~2%，低于 5% 的变动分不清
+// 是改价还是噪声，不弹警示标签（完整说明仍在 rateNote 的 tooltip 里）。
+// 没变过 / 第一次测（无历史）时 rateDriftPct 为 null，不显示任何标签。
+function driftWarn(record: ModelInfoRow) {
+  if (props.channel !== 'dumate' || record.rateDriftPct == null) return false
+  return Math.abs(record.rateDriftPct) >= 5
+}
+function driftColor(record: ModelInfoRow) {
+  return (record.rateDriftPct ?? 0) > 0 ? 'orange' : 'green'
+}
+function driftPctText(record: ModelInfoRow) {
+  const p = Number(record.rateDriftPct)
+  if (!Number.isFinite(p)) return ''
+  return `${p > 0 ? '↑' : '↓'}${Math.abs(p)}%`
+}
+function driftTip(record: ModelInfoRow) {
+  if (record.rateDriftPct == null || record.ratePrev == null) return ''
+  const p = Number(record.rateDriftPct)
+  return `较上次实测 ${record.ratePrev} → ${record.rate} ${record.rateUnitText || ''}（${p > 0 ? '+' : ''}${p}%，${p > 0 ? '变贵' : '变便宜'}；上次测于 ${relTime(record.ratePrevAt)}）`
+}
+function staleRateTip(record: ModelInfoRow) {
+  const age = record.rateAgeDays != null ? `${record.rateAgeDays} 天前` : '时间未知'
+  return `上次实测 ${record.rateStaleValue} ${record.rateStaleUnitText || ''}（${age}），已超过 7 天 TTL，不再作为当前倍率显示——点上方「计费自检」重测`
+}
 
 const srcText = (s?: ModelFieldSource | null) =>
   s === 'upstream' ? '上游'

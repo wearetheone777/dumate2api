@@ -22,6 +22,19 @@ export interface ModelInfoRow {
   /** 倍率单位：pts/1k_out（双点解斜率，纯 output）或 pts/1k_tok（单次前后差，综合） */
   rateUnit?: string | null
   rateUnitText?: string | null
+  /** 上次实测时刻（新鲜或过期都有；无缓存为 null） */
+  rateMeasuredAt?: number | null
+  /** 距上次实测过了多少天 */
+  rateAgeDays?: number | null
+  /** 实测倍率已过 7 天 TTL：rate 为 null，上次值在 rateStale* 里（只能标「已过期」，不能当权威） */
+  rateStale?: boolean
+  rateStaleValue?: number | null
+  rateStaleUnit?: string | null
+  rateStaleUnitText?: string | null
+  /** 较上一次不同测量值的变化率（%）：正=变贵、负=变便宜；没得比时为 null */
+  ratePrev?: number | null
+  ratePrevAt?: number | null
+  rateDriftPct?: number | null
   /** 同后端的其他模型名（后端已合并成一行，这里列出来别丢信息） */
   alsoKnownAs?: string[]
   /** 实际落到的后端（合并与倍率取数的键） */

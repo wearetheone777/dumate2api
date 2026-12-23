@@ -50,6 +50,7 @@ const fs = require('fs');
 const path = require('path');
 const modelmap = require('./modelmap');
 const RATE_TTL_MS = 7 * 24 * 3600 * 1000;
+const RATE_HISTORY_MAX = 12;
 
 function rateCachePath() {
   if (process.env.DUMATE_DUMATE_RATE_FILE) return process.env.DUMATE_DUMATE_RATE_FILE;
@@ -104,6 +105,54 @@ function findRateEntry(cache, model) {
  *      要么把新测量的另一种口径冲掉。`entry.measuredAt` 可显式传入（合并
  *      历史报告时用它写**真实测量时刻**，不是合并时刻）。
  */
+const U = { OUT: 'pts/1k_out', TOK: 'pts/1k_tok' };
+
+/**
+ * 追一条测量样本到历史。同一单位、同一数值重复测量只刷新 at（不堆同样本）；
+ * 数值变了才追加一条。只留最近 RATE_HISTORY_MAX 条。
+ */
+function pushRateSample(hist, sample) {
+  const arr = Array.isArray(hist) ? hist.slice() : [];
+  const s = {
+    at: Number(sample && sample.at) || 0,
+    unit: sample && sample.unit,
+    value: Number(sample && sample.value),
+    ...(sample && sample.tokens ? { tokens: String(sample.tokens) } : {}),
+  };
+  const last = arr[arr.length - 1];
+  if (last && last.unit === s.unit && Number(last.value) === s.value) {
+    last.at = Math.max(Number(last.at) || 0, s.at);
+    if (s.tokens) last.tokens = s.tokens;
+  } else {
+    arr.push(s);
+  }
+  while (arr.length > RATE_HISTORY_MAX) arr.shift();
+  return arr;
+}
+
+/**
+ * 当前值 vs **上一条不同值** 的变化率。没变过 / 没有历史 → null（不编 0）。
+ * 单位由 `unit` 限定：两种口径（积分/千out 与 积分/千tok）不可混比。
+ *
+ * 这是 #32（「积分烧得特别快」）的可观测面：搭子没有标称倍率，上游改价只能
+ * 在两次实测之间看出来——缓存里只剩一个数字时，「变了」这件事无从发现。
+ */
+function driftOf(entry, unit, value) {
+  const hist = (Array.isArray(entry && entry.history) ? entry.history : [])
+    .filter((h) => h && h.unit === unit && Number.isFinite(Number(h.value)) && Number(h.value) > 0);
+  let prev = null;
+  for (let i = hist.length - 1; i >= 0; i--) {
+    if (Number(hist[i].value) !== Number(value)) { prev = hist[i]; break; }
+  }
+  if (!prev) return null;
+  const pv = Number(prev.value);
+  return {
+    prev: pv,
+    prevAt: Number(prev.at) || null,
+    deltaPct: Math.round(((Number(value) - pv) / pv) * 10000) / 100,
+  };
+}
+
 function saveRateEntry(model, entry) {
   try {
     const data = readRateCache();
@@ -118,15 +167,30 @@ function saveRateEntry(model, entry) {
 
     const at = Number(entry && entry.measuredAt) || Date.now();
     const { measuredAt, ...rest } = entry || {};
+    // 历史里先补上「旧值」：历史功能上线前的老缓存只有当前值，不补的话
+    // 第一次新测量会因没得比而对漂移报 null（「暗改」正好发生在这一步就漏了）
+    let hist = Array.isArray(prev.history) ? prev.history.slice() : [];
+    const seedPrev = (unit, value, at0, tokens) => {
+      if (!(Number.isFinite(value) && value > 0)) return;
+      hist = pushRateSample(hist, {
+        at: Number(at0) || legacyAt || at, unit, value, tokens: tokens || '',
+      });
+    };
+    seedPrev(U.OUT, next.pointsPerKOut, next.pointsPerKOutAt, next.pointsPerKOutTokens);
+    seedPrev(U.TOK, next.billed, next.billedAt, next.billedTokens);
+
     Object.assign(next, rest);
     if (Number.isFinite(rest.pointsPerKOut) && rest.pointsPerKOut > 0) {
       next.pointsPerKOutAt = at;
       next.pointsPerKOutTokens = rest.tokens || '';
+      hist = pushRateSample(hist, { at, unit: U.OUT, value: rest.pointsPerKOut, tokens: rest.tokens || '' });
     }
     if (Number.isFinite(rest.billed) && rest.billed > 0) {
       next.billedAt = at;
       next.billedTokens = rest.tokens || '';
+      hist = pushRateSample(hist, { at, unit: U.TOK, value: rest.billed, tokens: rest.tokens || '' });
     }
+    if (hist.length) next.history = hist;
     // measuredAt 只作向后兼容的“最新一次测量”摘要，不再作为单一 TTL 依据
     next.measuredAt = Math.max(
       Number(next.pointsPerKOutAt) || 0,
@@ -168,43 +232,67 @@ function rateForTarget(model, now) {
  * 两个口径**单位不同、不可混比**，所以返回里必须带 `unit`，界面按它写单位，
  * 不许把两种数字并到一列去比大小（本项目反复踩过的坑）。
  */
-function rateValueForTarget(model, now) {
+/**
+ * 完整快照：fresh 用新鲜值（优先 pointsPerKOut，其次 billed，与旧行为一致）；
+ * 两种口径都过期时**不返回 null**，而是把最近测过的那条带 `stale: true` 交回
+ * ——界面要能把「已过期，测于 X 天前」说出口，而不是永远只有「未实测」。
+ *
+ * 同时带上 `ageDays` 和 `drift`（当前值 vs 上次不同值），供模型页展示
+ * 「上次实测时间」「较上次变化」。过期值不可当新鲜值用，调用方必须看 `stale`。
+ */
+function rateSnapshotForTarget(model, now) {
   const hit = findRateEntry(readRateCache(), model);
   if (!hit) return null;
   const e = hit.entry || {};
   const t = now || Date.now();
-  const fresh = (at) => {
+  const freshOf = (at) => {
     const n = Number(at) || 0;
     return n > 0 && t - n <= RATE_TTL_MS;
   };
-  // 两种口径各有自己的测量时刻：双点解刚测过、单点已过期时，应回落到
-  // 单点的 null 而不是把过期数字当新鲜（反之亦然）。
-  if (Number.isFinite(e.pointsPerKOut) && e.pointsPerKOut > 0 && fresh(e.pointsPerKOutAt || e.measuredAt)) {
+  const mk = (value, unit, unitText, source, measuredAt, tokens, note) => {
+    const at = Number(measuredAt) || 0;
+    const ageMs = at > 0 ? Math.max(0, t - at) : null;
     return {
-      value: e.pointsPerKOut,
-      unit: 'pts/1k_out',
-      unitText: '积分/千out',
-      source: 'two-point',
-      measuredAt: Number(e.pointsPerKOutAt || e.measuredAt),
-      tokens: e.pointsPerKOutTokens || e.tokens || '',
-      note: `双点解斜率实测（${e.pointsPerKOutTokens || e.tokens || '—'}），纯 output token 口径`,
+      value, unit, unitText, source, measuredAt: at, tokens, note,
+      fresh: freshOf(at),
+      ageMs,
+      ageDays: ageMs == null ? null : Math.round((ageMs / 86400000) * 10) / 10,
+      drift: driftOf(e, unit, value),
     };
+  };
+  const cands = [];
+  if (Number.isFinite(e.pointsPerKOut) && e.pointsPerKOut > 0) {
+    const at = Number(e.pointsPerKOutAt || e.measuredAt) || 0;
+    if (at > 0) cands.push(mk(
+      e.pointsPerKOut, U.OUT, '积分/千out', 'two-point', at,
+      e.pointsPerKOutTokens || e.tokens || '',
+      `双点解斜率实测（${e.pointsPerKOutTokens || e.tokens || '—'}），纯 output token 口径`,
+    ));
   }
-  if (Number.isFinite(e.billed) && e.billed > 0 && fresh(e.billedAt || e.measuredAt)) {
-    return {
-      value: e.billed,
-      unit: 'pts/1k_tok',
-      unitText: '积分/千tok',
-      source: 'single',
-      measuredAt: Number(e.billedAt || e.measuredAt),
-      tokens: e.billedTokens || e.tokens || '',
-      note: e.note || '单次小请求 + 余额前后差（综合输入+输出）',
-    };
+  if (Number.isFinite(e.billed) && e.billed > 0) {
+    const at = Number(e.billedAt || e.measuredAt) || 0;
+    if (at > 0) cands.push(mk(
+      e.billed, U.TOK, '积分/千tok', 'single', at,
+      e.billedTokens || e.tokens || '',
+      e.note || '单次小请求 + 余额前后差（综合输入+输出）',
+    ));
   }
-  return null;
+  if (!cands.length) return null;
+  const fresh = cands.find((c) => c.fresh);
+  if (fresh) return { ...fresh, stale: false };
+  // 都过期：取最近测过的那条，如实标 stale（不当新鲜用）
+  cands.sort((a, b) => (b.measuredAt || 0) - (a.measuredAt || 0));
+  return { ...cands[0], stale: true };
+}
+
+function rateValueForTarget(model, now) {
+  const snap = rateSnapshotForTarget(model, now);
+  if (!snap || snap.stale) return null;
+  return snap;
 }
 
 module.exports = {
   billedRate, verdictOf, rateCachePath, readRateCache, saveRateEntry, rateForTarget,
-  rateValueForTarget, RATE_TTL_MS,
+  rateValueForTarget, rateSnapshotForTarget, driftOf, pushRateSample,
+  RATE_TTL_MS, RATE_HISTORY_MAX,
 };
