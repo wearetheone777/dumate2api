@@ -23,7 +23,8 @@ const { anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = require('./ant
 const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error');
 const { isAnthropicModelsRequest, toAnthropicModel, anthropicModelErrorBody, sliceAnthropicModels } = require('./anthropic-models');
 const { estimateAnthropicTokens } = require('./anthropic-count');
-const { googleErrorBody, isGooglePath } = require('./protocol-error');
+const { googleErrorBody, isGooglePath, gatewayErrorBody } = require('./protocol-error');
+const traeRuntime = require('./trae-runtime');
 const { estimateGoogleTokens, toGoogleModel } = require('./google');
 const { resolveMaxTokens } = require('./budget');
 // 入站 JSON 统一解析（P1-2）：与 9080 同一份实现（src/inbound-json.js）。
@@ -79,28 +80,9 @@ function sendBodyTooLarge(res, req, url) {
 //     { type:'error', error:{ type, message, ...code/extra } }，error.type 走 anthErrorType
 //   - 其余路径 → 原 OpenAI 形状 { error:{ message, type, ...code/extra } }（逐字段不变）
 function sendProtocolError(req, res, url, status, opts = {}) {
-  const message = opts.message;
-  if (wantsAnthropicErrorShape(req, url)) {
-    return sendJSON(res, status, {
-      type: 'error',
-      error: {
-        type: anthErrorType(status, message),
-        message,
-        ...(opts.code ? { code: opts.code } : {}),
-        ...(opts.extra || {}),
-      },
-    });
-  }
-  const oaiType = opts.oaiType
-    || (status === 429 ? 'rate_limit_error' : (status === 401 || status === 403 ? 'authentication_error' : 'api_error'));
-  return sendJSON(res, status, {
-    error: {
-      message,
-      type: oaiType,
-      ...(opts.code ? { code: opts.code } : {}),
-      ...(opts.extra || {}),
-    },
-  });
+  // 封套判据单一来源：src/protocol-error.js 的 gatewayErrorBody（P7-D，与 9080 共用）。
+  const out = gatewayErrorBody(req, url, status, opts);
+  return sendJSON(res, out.status, out.body);
 }
 
 function sendGoogleError(res, status, message, extraHeaders) {
@@ -619,6 +601,16 @@ const server = http.createServer(async (req, res) => {
           token_expires_in_s: a.token_expires_in_s,
         })),
       }, { 'X-Service': identity.service });
+    }
+
+    // 全站暂停闸门（P7-D，与 9080 同源）：/health /ping 已在上方早返回；暂停时
+    // 在鉴权之前拦下，连 key 都不该被消费/计数。
+    if (traeRuntime.Load().gatewayPaused) {
+      logReject(503, 'service_paused');
+      return sendProtocolError(req, res, url, 503, {
+        message: '服务已暂停（管理端 → 运行时开关解除）',
+        code: 'service_paused',
+      });
     }
 
     if (REQUIRE_KEY) {

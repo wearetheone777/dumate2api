@@ -5,7 +5,7 @@ const { mapModel, anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = requ
 const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error');
 const { isAnthropicModelsRequest, toAnthropicModel, anthropicModelErrorBody, sliceAnthropicModels } = require('./anthropic-models');
 const { estimateTokens, estimateAnthropicTokens } = require('./anthropic-count');
-const { googleErrorBody, googleErrorStatus, isGooglePath } = require('./protocol-error');
+const { googleErrorBody, googleErrorStatus, isGooglePath, gatewayErrorBody } = require('./protocol-error');
 const { googleToOpenAI, openAIToGoogle, translateStreamToGoogle, estimateGoogleTokens,
   normalizeEmbedModel, parseGoogleEmbedRequest, openAIEmbedToGoogle, toGoogleModel } = require('./google');
 const { responsesToOpenAI, openAIToResponse, translateStreamToResponses } = require('./responses');
@@ -3403,28 +3403,9 @@ function translateStreamToAnthropic(upstreamRes, res, originalModel, onDone) {
  * 其余→api_error（与原有各调用点逐字段一致）。
  */
 function sendGatewayError(req, res, url, status, opts = {}) {
-  const message = opts.message;
-  const oaiType = opts.oaiType
-    || (status === 429 ? 'rate_limit_error' : (status === 401 || status === 403 ? 'authentication_error' : 'api_error'));
-  if (wantsAnthropicErrorShape(req, url)) {
-    return sendJSON(res, status, {
-      type: 'error',
-      error: {
-        type: anthErrorType(status, message),
-        message,
-        ...(opts.code ? { code: opts.code } : {}),
-        ...(opts.extra || {}),
-      },
-    });
-  }
-  return sendJSON(res, status, {
-    error: {
-      message,
-      type: oaiType,
-      ...(opts.code ? { code: opts.code } : {}),
-      ...(opts.extra || {}),
-    },
-  });
+  // 封套判据单一来源：src/protocol-error.js 的 gatewayErrorBody（P7-D，9084 共用）。
+  const out = gatewayErrorBody(req, url, status, opts);
+  return sendJSON(res, out.status, out.body);
 }
 
 // ==================== Server ====================

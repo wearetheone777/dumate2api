@@ -30,4 +30,46 @@ function isGooglePath(url) {
   return /^\/v1beta(?::|\/|$)/.test(String(url || ''));
 }
 
-module.exports = { googleErrorStatus, googleErrorBody, isGooglePath };
+// P7-D：网关自身错误（鉴权失败 / 暂停 / 未命中 / 兜底 500）的协议封套判据。
+// 9080 sendGatewayError 与 9084 sendProtocolError 共用这一份，避免各自漂移：
+//   - Anthropic 路径（wantsAnthropicErrorShape）→ {type:'error',error:{type,message,...}}
+//   - Google 路径且状态不是 401/403/429（P5 锁定的鉴权形状保持 OpenAI 不动）→ Google 封套
+//   - 其余 → OpenAI 形状 {error:{message,type,...}}（oaiType 缺省规则与原实现一致）
+const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error');
+
+function gatewayErrorBody(req, url, status, opts = {}) {
+  const code = Number(status) || 500;
+  const message = opts.message;
+  if (wantsAnthropicErrorShape(req, url)) {
+    return {
+      status: code,
+      body: {
+        type: 'error',
+        error: {
+          type: anthErrorType(code, message),
+          message,
+          ...(opts.code ? { code: opts.code } : {}),
+          ...(opts.extra || {}),
+        },
+      },
+    };
+  }
+  if (isGooglePath(url) && code !== 401 && code !== 403 && code !== 429) {
+    return { status: code, body: googleErrorBody(code, message) };
+  }
+  const oaiType = opts.oaiType
+    || (code === 429 ? 'rate_limit_error' : (code === 401 || code === 403 ? 'authentication_error' : 'api_error'));
+  return {
+    status: code,
+    body: {
+      error: {
+        message,
+        type: oaiType,
+        ...(opts.code ? { code: opts.code } : {}),
+        ...(opts.extra || {}),
+      },
+    },
+  };
+}
+
+module.exports = { googleErrorStatus, googleErrorBody, isGooglePath, gatewayErrorBody };
