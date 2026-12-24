@@ -17,6 +17,7 @@ const modelmap = require('./modelmap');
 const { markFirstToken } = require('./reqlog');
 const images = require('./images');
 const { cachedTokensOf } = require('./usage-norm');
+const { safeWriteHead, safeWrite, safeEnd } = require('./sse-write');
 // 嵌入默认模型（bge-m3）单一来源在 workbuddy/embeddings.js——不要在这里再写一遍字面量
 const { DEFAULT_MODEL: EMBED_DEFAULT_MODEL } = require('./workbuddy/embeddings');
 
@@ -390,14 +391,14 @@ function openAIToGoogle(openaiResp, originalModel) {
 
 // Translate OpenAI SSE stream into Google streamGenerateContent SSE events.
 function translateStreamToGoogle(upstreamRes, res, originalModel, onDone) {
-  res.writeHead(200, {
+  safeWriteHead(res, 200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
     'Connection': 'keep-alive',
     ...(res._cors || {}),
   });
 
-  const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+  const send = (obj) => safeWrite(res, `data: ${JSON.stringify(obj)}\n\n`);
   let buffer = '';
   // StringDecoder：TCP chunk 不按字符边界切，直接 toString('utf8') 会让
   // 跨 chunk 的汉字变成 U+FFFD（流式输出里随机出现「�」）
@@ -487,12 +488,12 @@ function translateStreamToGoogle(upstreamRes, res, originalModel, onDone) {
     }
     // Google's streaming protocol ends by closing the connection; no [DONE]
     // sentinel (that is an OpenAI SSE convention and breaks GoogleGenAI).
-    res.end();
+    safeEnd(res);
     finish(200);
   });
 
   upstreamRes.on('error', () => {
-    res.end();
+    safeEnd(res);
     finish(502);
   });
 }

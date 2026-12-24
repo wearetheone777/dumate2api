@@ -31,6 +31,7 @@ const { resolveMaxTokens } = require('./budget');
 const { parseJsonBody, invalidJsonMessage } = require('./inbound-json');
 const { validateAnthropicBody, validateOpenAIBody, validateGoogleBody } = require('./inbound-shape');
 const bodyLimit = require('./body-limit');
+const { safeWriteHead, safeWrite, safeEnd } = require('./sse-write');
 
 const PORT = parseInt(process.env.DUMATE_WEB_GATEWAY_PORT || '9084', 10);
 const HOST = process.env.DUMATE_WEB_GATEWAY_HOST || '127.0.0.1';
@@ -45,13 +46,14 @@ function log(...args) {
 
 function sendJSON(res, statusCode, data, extraHeaders) {
   const body = JSON.stringify(data);
-  res.writeHead(statusCode, {
+  const headers = {
     'Content-Type': 'application/json',
     ...(res._cors || {}),
     ...(extraHeaders || {}),
     'Content-Length': Buffer.byteLength(body),
-  });
-  res.end(body);
+  };
+  if (!safeWriteHead(res, statusCode, headers)) return;
+  safeEnd(res, body);
 }
 
 // 请求体上限（P7-C）：与 9080 同一份实现 src/body-limit.js——非法 env 回落
@@ -245,7 +247,7 @@ function streamOpenAI(r, req, res, startedAt, info) {
   const choice = (j.choices || [])[0] || {};
   const msg = choice.message || {};
 
-  res.writeHead(200, {
+  safeWriteHead(res, 200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
     Connection: 'keep-alive',
@@ -257,7 +259,7 @@ function streamOpenAI(r, req, res, startedAt, info) {
   const base = { id, object: 'chat.completion.chunk', created, model: j.model || '' };
 
   const write = (delta, finish = null) => {
-    res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+    safeWrite(res, `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
   };
 
   write({ role: 'assistant' });
@@ -265,10 +267,10 @@ function streamOpenAI(r, req, res, startedAt, info) {
   if (msg.content) write({ content: msg.content });
   write({}, choice.finish_reason || 'stop');
   if (j.usage) {
-    res.write(`data: ${JSON.stringify({ ...base, choices: [], usage: j.usage })}\n\n`);
+    safeWrite(res, `data: ${JSON.stringify({ ...base, choices: [], usage: j.usage })}\n\n`);
   }
-  res.write('data: [DONE]\n\n');
-  res.end();
+  safeWrite(res, 'data: [DONE]\n\n');
+  safeEnd(res);
   logRequest(req, res, startedAt, info, 200, pickUsage(j.usage), { account: accounts.displayName(r.account) });
 }
 
@@ -334,13 +336,13 @@ function translateStreamToAnthropic(r, req, res, startedAt, info, originalModel)
   const msgId = 'msg_' + crypto.randomUUID().replace(/-/g, '').slice(0, 24);
   const usage = pickUsage(j.usage);
 
-  res.writeHead(200, {
+  safeWriteHead(res, 200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
     Connection: 'keep-alive',
     ...(res._cors || {}),
   });
-  const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const send = (event, data) => safeWrite(res, `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 
   send('message_start', {
     type: 'message_start',
@@ -417,7 +419,7 @@ function translateStreamToAnthropic(r, req, res, startedAt, info, originalModel)
     usage: { input_tokens: usage.input, output_tokens: usage.output },
   });
   send('message_stop', { type: 'message_stop' });
-  res.end();
+  safeEnd(res);
 
   logRequest(req, res, startedAt, info, 200, usage, { account: accounts.displayName(r.account) });
 }
@@ -537,14 +539,14 @@ async function handleGoogleGenerate(req, res, pathModel, isStream) {
   const out = openAIToGoogle(j, pathModel);
 
   if (isStream) {
-    res.writeHead(200, {
+    safeWriteHead(res, 200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
       Connection: 'keep-alive',
       ...(res._cors || {}),
     });
-    res.write(`data: ${JSON.stringify(out)}\n\n`);
-    res.end();
+    safeWrite(res, `data: ${JSON.stringify(out)}\n\n`);
+    safeEnd(res);
   } else {
     sendJSON(res, 200, out);
   }
@@ -562,7 +564,7 @@ const server = http.createServer(async (req, res) => {
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-api-key, anthropic-version, anthropic-beta, x-goog-api-key',
     });
-    return res.end();
+    return safeEnd(res);
   }
 
   const url = req.url.split('?')[0];
@@ -578,7 +580,7 @@ const server = http.createServer(async (req, res) => {
     log('Error:', err.message);
     logReject(500, 'internal_error');
     if (!res.headersSent) sendProtocolError(req, res, url, 500, { message: err.message });
-    else res.end();
+    else safeEnd(res);
   };
 
   try {
@@ -712,4 +714,4 @@ function start() {
 
 if (require.main === module) start();
 
-module.exports = { server, start, translateStreamToAnthropic, handleAnthropicMessages, handleGoogleGenerate, readBody };
+module.exports = { server, start, translateStreamToAnthropic, handleAnthropicMessages, handleOpenAIChat, handleGoogleGenerate, readBody };
