@@ -3423,6 +3423,16 @@ const server = http.createServer(async (req, res) => {
   }
 
   const url = req.url.split('?')[0];
+  const startedAt = Date.now();
+  // 失败请求落日志（P7-A，与 9084 P6-E 同形）：鉴权失败 / 全站暂停 / 404 /
+  // 兜底 500 此前只设 req._logPath 不调用 logRequest，管理端看不到被拒原因。
+  // path 用去 query 的 url（?key= 不落盘）；res._logged 防与 handler 重复。
+  const logReject = (status, error) => {
+    try {
+      req._logPath = url;
+      logRequest(req, res, startedAt, { model: '', stream: false, messages: 0 }, status, null, { error });
+    } catch (e) { /* 埋点失败不影响响应 */ }
+  };
 
   // 兜住异步 handler 的拒绝。原来只包了同步 try/catch，而 handler 是 async：
   // `await ensureUpstream()` 抛错时（例如网关先于 DuMate 启动——启动日志里
@@ -3431,6 +3441,7 @@ const server = http.createServer(async (req, res) => {
   const fail = (err) => {
     log('Error:', err.message);
     if (!res.headersSent) {
+      logReject(500, 'internal_error');
       sendGatewayError(req, res, url, 500, { message: err.message });
     } else {
       res.end();
@@ -3574,6 +3585,7 @@ const server = http.createServer(async (req, res) => {
     // 「服务在、只是被暂停」）。显式 503 + 可读原因，不伪装成上游故障。
     // 放在鉴权之前：暂停时连 key 都不该被消费/计数。
     if (url !== '/health' && url !== '/ping' && traeRuntime.Load().gatewayPaused) {
+      logReject(503, 'service_paused');
       return sendGatewayError(req, res, url, 503, {
         message: '服务已暂停（管理端 → 运行时开关解除）',
         code: 'service_paused',
@@ -3689,7 +3701,7 @@ const server = http.createServer(async (req, res) => {
         // 配额超限是 429（客户端自动退避，本地零点重置），不是 403——
         // 403 会让客户端当硬失败直接放弃。
         if (verdict.reason === 'quota_exceeded') {
-          req._logPath = url;
+          logReject(429, 'quota_exceeded');
           return sendGatewayError(req, res, url, 429, {
             message: `Daily quota exceeded: ${verdict.detail}`,
             code: 'quota_exceeded',
@@ -3697,7 +3709,7 @@ const server = http.createServer(async (req, res) => {
           });
         }
         const status = key ? 403 : 401;
-        req._logPath = url;
+        logReject(status, verdict.reason);
         return sendGatewayError(req, res, url, status, {
           message: verdict.reason === 'unknown_key'
             ? 'Invalid or missing API key'
@@ -3842,6 +3854,7 @@ const server = http.createServer(async (req, res) => {
       const cleanUrl = `/v1${dupV1[2] || ''}`;
       // 日志留一条：这类错误靠自己发现很难，运维看日志能立刻定位
       console.warn(`[gateway] 检测到重复 /v1 前缀：${url} → 应改为 ${cleanUrl}`);
+      logReject(404, 'duplicated_v1_prefix');
       sendJSON(res, 404, {
         error: {
           message: `路径里 /v1 重复了（收到 ${url}）。base URL 已包含 /v1 时不要再拼一次——`
@@ -3855,6 +3868,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    logReject(404, 'not_found');
     if (isGooglePath(url)) return sendJSON(res, 404, googleErrorBody(404, 'Not found: ' + url));
     if (wantsAnthropicErrorShape(req, url)) {
       return sendJSON(res, 404, {
