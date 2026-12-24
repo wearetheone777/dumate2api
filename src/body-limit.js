@@ -98,6 +98,33 @@ function readBody(req, opts = {}) {
   });
 }
 
+/**
+ * 回 413 前的短等待（P7-C）：超限判定后请求体可能还有在途字节，立刻关连接会让
+ * 内核用 RST 丢弃尚未读走的缓冲，客户端只看到 ECONNRESET、收不到 413（实测 1.2MB
+ * 载荷约 1/4 概率）；等请求 end / 上限（默认 100ms）再回响应，既不让大上传无限等，
+ * 又能让 413 稳定送达。
+ */
+function waitForBodyEnd(req, maxMs = 100) {
+  return new Promise((resolve) => {
+    if (!req || typeof req.once !== 'function') return resolve();
+    if (req.complete || req.readableEnded || req.destroyed) return resolve();
+    let done = false;
+    let timer = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      resolve();
+    };
+    timer = setTimeout(finish, Math.max(0, Number(maxMs) || 0));
+    if (timer.unref) timer.unref();
+    req.once('end', finish);
+    req.once('aborted', finish);
+    req.once('error', finish);
+    req.once('close', finish);
+  });
+}
+
 /** 读干净（不需要内容时用）：超限/正常都只关心「流走完了」 */
 function drain(req) {
   return new Promise((resolve) => {
@@ -107,4 +134,4 @@ function drain(req) {
   });
 }
 
-module.exports = { DEFAULT_MAX_BODY_BYTES, DEFAULT_DRAIN_MS, maxBodyBytes, maxUpstreamBytes, drainMs, readBody, drain };
+module.exports = { DEFAULT_MAX_BODY_BYTES, DEFAULT_DRAIN_MS, maxBodyBytes, maxUpstreamBytes, drainMs, readBody, drain, waitForBodyEnd };

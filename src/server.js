@@ -925,7 +925,8 @@ function readBodyBuffer(req, maxBytes) {
 // 统一 OpenAI 形状即可（客户端只看状态码）。
 // **多带 `Connection: close`**：超限时我们并不保证把上传读完（只排空很短一段），
 // 长连接继续复用会让下一请求落在半截的流上；显式关闭最省事也最诚实。
-function sendBodyTooLarge(res, req, path) {
+async function sendBodyTooLarge(res, req, path) {
+  await bodyLimit.waitForBodyEnd(req, 100);
   const message = 'Request body too large';
   if (req && path && wantsAnthropicErrorShape(req, path)) {
     return sendJSON(res, 413, {

@@ -149,6 +149,24 @@ test('maxUpstreamBytes：默认 64MB，非法 env 回落 64MB（NaN 不能取消
   }
 });
 
+test('waitForBodyEnd：未结束按上限等待后 resolve，已结束/缺 on 立即 resolve', async () => {
+  const req = fakeReq();
+  const t0 = Date.now();
+  const p = bodyLimit.waitForBodyEnd(req, 30);
+  req.push('x');
+  await p;
+  assert.ok(Date.now() - t0 >= 15, '请求未结束应等到上限才放行 413');
+
+  const req2 = fakeReq();
+  const p2 = bodyLimit.waitForBodyEnd(req2, 1000);
+  req2.resume();
+  req2.push(null);
+  await p2;
+  assert.ok(Date.now() - t0 < 500, '请求已结束应立刻放行');
+
+  await bodyLimit.waitForBodyEnd({}, 1000);
+});
+
 test('drain()：流走完即 resolve（end 或 aborted 都算）', async () => {
   const a = fakeReq();
   const pa = bodyLimit.drain(a);

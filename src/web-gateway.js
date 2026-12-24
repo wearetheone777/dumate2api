@@ -66,7 +66,8 @@ function readBody(req) {
   return bodyLimit.readBody(req, { maxBytes: MAX_BODY_BYTES });
 }
 
-function sendBodyTooLarge(res, req, url) {
+async function sendBodyTooLarge(res, req, url) {
+  await bodyLimit.waitForBodyEnd(req, 100);
   if (req && url && wantsAnthropicErrorShape(req, url)) {
     return sendJSON(res, 413, {
       type: 'error',
