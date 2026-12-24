@@ -21,6 +21,7 @@ const modelmap = require('./modelmap');
 const { anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = require('./anthropic');
 // Anthropic 错误封套判据与类型映射（与 9080 同一份，P5 批 C 项）
 const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error');
+const { isAnthropicModelsRequest, toAnthropicModel, anthropicModelErrorBody, sliceAnthropicModels } = require('./anthropic-models');
 const { resolveMaxTokens } = require('./budget');
 // 入站 JSON 统一解析（P1-2）：与 9080 同一份实现（src/inbound-json.js）。
 const { parseJsonBody, invalidJsonMessage } = require('./inbound-json');
@@ -156,22 +157,56 @@ function pickUsage(u) {
 
 // ==================== OpenAI 兼容 ====================
 
-async function handleOpenAIModels(req, res) {
+// 9084 只打云端网关，模型列表用**云端名空间**（cloud_upstream，2026-11-06
+// 实测：本地名 glm-5 / model-artifact-validate 在云端一律 404，列出来只会
+// 让客户端选中一个必失败的模型）。owned_by 同口径。
+// P6-A：与 9080 P4 批同口径——带 anthropic-version 时回 Anthropic Models 形状
+// （分页/游标同 src/anthropic-models.js），不带时 OpenAI 形状逐字段不变。
+function cloudModelRows() {
   const cfg = modelmap.load();
   const created = Math.floor(Date.now() / 1000);
-  // 9084 只打云端网关，模型列表用**云端名空间**（cloud_upstream，2026-11-06
-  // 实测：本地名 glm-5 / model-artifact-validate 在云端一律 404，列出来只会
-  // 让客户端选中一个必失败的模型）。owned_by 同口径。
   const upstream = new Set(cfg.cloud_upstream);
-  sendJSON(res, 200, {
-    object: 'list',
-    data: cfg.cloud_upstream.map((id) => ({
-      id,
-      object: 'model',
-      created,
-      owned_by: upstream.has(id) ? 'dumate-web' : 'dumate-web-proxy',
-    })),
-  });
+  return cfg.cloud_upstream.map((id) => ({
+    id,
+    object: 'model',
+    created,
+    owned_by: upstream.has(id) ? 'dumate-web' : 'dumate-web-proxy',
+  }));
+}
+
+async function handleOpenAIModels(req, res) {
+  const rows = cloudModelRows();
+  if (!isAnthropicModelsRequest(req)) {
+    return sendJSON(res, 200, { object: 'list', data: rows });
+  }
+  const sliced = sliceAnthropicModels(req, rows);
+  if (sliced.error) return sendJSON(res, 400, anthropicModelErrorBody(400, sliced.error));
+  return sendJSON(res, 200, sliced.page);
+}
+
+// P6-A：单模型检索（与 /v1/models 同一份 cloudModelRows；双形状同 9080）
+async function handleOpenAIRetrieveModel(req, res, rawId) {
+  const anth = isAnthropicModelsRequest(req);
+  let id;
+  try { id = decodeURIComponent(rawId); } catch (e) {
+    if (anth) return sendJSON(res, 400, anthropicModelErrorBody(400, '模型 id 的百分号编码不合法'));
+    return sendJSON(res, 400, {
+      error: { message: '模型 id 的百分号编码不合法', type: 'invalid_request_error', code: 'invalid_model_id' },
+    });
+  }
+  const hit = cloudModelRows().find((m) => String(m.id) === id);
+  if (!hit) {
+    if (anth) return sendJSON(res, 404, anthropicModelErrorBody(404, 'model: ' + id));
+    return sendJSON(res, 404, {
+      error: {
+        message: "The model '" + id + "' does not exist",
+        type: 'invalid_request_error',
+        param: 'model',
+        code: 'model_not_found',
+      },
+    });
+  }
+  return sendJSON(res, 200, anth ? toAnthropicModel(hit) : hit);
 }
 
 async function handleOpenAIChat(req, res) {
@@ -557,6 +592,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url === '/v1/models' && req.method === 'GET') return await handleOpenAIModels(req, res);
+    const openAIModel = url.match(/^\/v1\/models\/(.+)$/);
+    if (openAIModel && req.method === 'GET') return await handleOpenAIRetrieveModel(req, res, openAIModel[1]);
     if (url === '/v1/chat/completions' && req.method === 'POST') return await handleOpenAIChat(req, res);
 
     const gm = url.match(/^\/v1beta\/models\/([^:/?]+):(generateContent|streamGenerateContent)$/);
