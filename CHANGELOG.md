@@ -10,6 +10,9 @@
 
 ### Added
 
+- **9080 失败请求落日志（P7 批 A 项）**：鉴权失败（401/403）、配额 429、重复 `/v1` 404、未知/Google 404 与兜底 500 现在也落 `requests.jsonl`（`path` 去 query、`error` 记原因、`res._logged` 防重复，`?key=` 不落盘），与 9084 P6-E 同口径。
+- **网关 5xx/503 Google 封套 + 9084 全站暂停闸门（P7 批 D 项）**：`src/protocol-error.js` 新增 `gatewayErrorBody` 统一 9080/9084 网关自身错误封套——Google 路径的 500/503 改回 `{error:{code,message,status}}`，401/403/429 保持 P5 锁定的 OpenAI 形状；9084 接入 `traeRuntime.gatewayPaused` 全站暂停（/health 豁免、落 `service_paused` 日志）。
+- **9084 Key 约束与模型发现同口径（P7 批 F 项）**：9084 鉴权段接入 `channel` / `model_allowlist`（原始名或 `toCloudModel` 别名命中）/ `region` 三条约束，POST 模型端点归 `dumate` 通道；清单与单模型检索（OpenAI/Anthropic/Google）按同一份过滤（被禁单取 404），绑到别的通道的 key 不再能绕过 9084 消耗搭子额度。
 - **9084 遗留入口协议面补齐（P6 批 A/B/C 项）**：9084 现在支持带 `anthropic-version` 的 `GET /v1/models` 返回 Anthropic Models 形状与 `limit`/`after_id`/`before_id` 分页（与 9080 共用 `src/anthropic-models.js`；不带版本头的 OpenAI 形状逐字段不变），并新增 `GET /v1/models/{id}` 单模型检索（OpenAI/Anthropic 双形状、未知 404、坏百分号编码 400）；新增 Anthropic `/v1/messages/count_tokens`、`/messages/count_tokens`、`/api/v1/messages/count_tokens`（共享 `src/anthropic-count.js` 本地估算、零上游零计费）；新增 Google `GET /v1beta/models`、`GET /v1beta/models/{name}`、`POST /v1beta/models/{model}:countTokens`（`toGoogleModel` 抽到 `src/google.js` 单一来源，估算走 `estimateGoogleTokens`；坏百分号编码在 `:generateContent` / `:countTokens` / 单模型检索统一 400；未知 Google 路径 404 回 Google 封套）。新增共享模块 `src/anthropic-models.js`、`src/anthropic-count.js`、`src/protocol-error.js`。
 - **9084 失败请求落请求日志 + Google 流式标记 + readBody 收尾（P6 批 E 项）**：401/403/429/404/500 失败请求现在也落 `requests.jsonl`（`path` 去 query、`error` 记原因、`key_id`/`upstream`/`channel` 照常，密钥/query 不落盘）；Google `streamGenerateContent` 的请求日志 `stream` 标记修正为 `true`（与 9080 同口径）；`readBody` 在 `end`/`error`/`aborted` 三路统一 resolve，客户端中途断开不再悬挂 handler。
 - **Gemini 客户端鉴权兼容（P5 批 A 项）**：`keys.tokenFromHeaders` 新增 `x-goog-api-key`（Gemini SDK / Gemini CLI 默认头）；新增 `keys.tokenFromQuery` 解析 Google REST 的 `?key=` 查询参数。调用处 `tokenFromHeaders(...) || tokenFromQuery(req.url)`——头优先、坏头不回落 query；请求日志只记去 query 的 path，密钥不落盘；9080/9084 CORS 放行 `x-goog-api-key`。此前 Gemini 协议客户端配置 base_url 后第一发即 401（P1-4/P3 补的清单、`:generateContent`、`:countTokens` 全被挡在鉴权段外）。
@@ -119,6 +122,9 @@
 
 ### Fixed
 
+- **入站 JSON 顶层与协议字段类型校验（P7 批 B 项）**：`src/inbound-json.js` 要求顶层为非数组对象，`null`/数组/字符串/数字不再交给 handler 解引用成 500；新增共享 `src/inbound-shape.js` 校验 Anthropic/OpenAI/Responses/Google 的 `messages`/`system`/`contents`/`parts`/`tools`/`generationConfig` 等类型，9080/9084 统一按协议形状回 400（含 count_tokens、Google `:generateContent` / `:countTokens`）。
+- **数值上限配置校验 + 9084 body-limit 同源 + 413 稳定送达（P7 批 C 项）**：新增 `src/env-num.js` 的 `intEnv`，非法 `DUMATE_MAX_BODY_MB` / `DUMATE_MAX_UPSTREAM_MB` / `DUMATE_MIN_MAX_TOKENS` / `DUMATE_MAX_MAX_TOKENS` / `DUMATE_UPSTREAM_TIMEOUT_MS` / `DUMATE_LAG_WARN_MS` 回落默认而不是 NaN（此前 NaN 会让请求体/上游响应上限静默失效）；9084 改用共享 `src/body-limit.js`（删除本地 parseInt 实现，413 带 `Connection: close`、`error`/`aborted` 收尾）；`waitForBodyEnd` 在回 413 前最多等 100ms 排空，避免大包上传时内核 RST 吞掉 413。
+- **流式响应写入安全守卫（P7 批 E 项）**：新增 `src/sse-write.js`（`safeWriteHead`/`safeWrite`/`safeEnd`），9084 三路流式输出与 `sendJSON`、9080 `src/google.js` 的 `translateStreamToGoogle` 接入；客户端中途断开（`writableEnded`/`destroyed`）后收尾不再抛 `ERR_STREAM_WRITE_AFTER_END` 一类未捕获异常，`onDone`/埋点仍只收尾一次。
 - **413/502 与 Google 上游失败错误封套按协议统一（P6 批 D 项）**：9080 的 `sendBodyTooLarge` / `sendUpstreamTooLarge` 与 9084 的 `sendBodyTooLarge` 改为按协议形状出口——Anthropic 路径 `{type:'error',error:{type,message}}`、Google 路径 `{error:{code,message,status}}`、OpenAI 路径逐字段保持原样；9084 Google 上游失败按 `src/protocol-error.js` 的 `googleErrorStatus` 映射（429→`RESOURCE_EXHAUSTED`、400→`INVALID_ARGUMENT`、404→`NOT_FOUND`、5xx→`UNAVAILABLE`，不再恒 `UNAVAILABLE`）；9080/9084 未知 Google 路径 404 改 Google 封套。**Google 路径鉴权失败（401/403/429）的既有 OpenAI 形状保持不变**（P5 回归断言锁住）。
 - **9084 Google `:generateContent` 坏百分号编码 500→400（P6 批 C 项）**：路径模型名统一走 try/catch 解码，坏编码回 400 Google `INVALID_ARGUMENT`（与 9080 同口径）。
 - **千问凭证口径统一**（P1-3 立案裁决）：`CLAUDE.md` 的「登录态只读、管理端绝不写入」

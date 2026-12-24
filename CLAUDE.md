@@ -268,6 +268,8 @@ Claude Code ── Anthropic ───────┼──→ 网关 :9080 ─�
 
 **9084 协议面补齐与两进程错误封套（P6 批）**：9084 与 9080 共用 `src/anthropic-models.js`（Anthropic Models 形状/分页）、`src/anthropic-count.js`（Anthropic `count_tokens` 本地估算）、`src/google.js` 的 `toGoogleModel`（Google 清单/单模型形状）与 `src/protocol-error.js`（`googleErrorStatus` / `googleErrorBody` / `isGooglePath`）。9084 新增 Anthropic Models API 形状/分页与单模型检索、Anthropic 三条 `count_tokens` 路径、Google `GET /v1beta/models` / `GET /v1beta/models/{name}` / `:countTokens`；413/502 在两进程都按协议形状出口（OpenAI 路径逐字段不变）。9084 的 401/403/429/404/500 失败请求也落 `requests.jsonl`（`path` 去 query、`error` 记原因），Google 流式 `stream:true` 标记修正，`readBody` 在 `end`/`error`/`aborted` 三路统一 resolve。Google 路径的**鉴权失败**（401/403/429）仍保持原 OpenAI 形状（P5 回归锁住，不要顺手改）。
 
+**网关边界加固与 9084 行为同口径（P7 批）**：9080 的鉴权失败/配额 429/重复 `/v1` 404/未知 404/暂停 503/兜底 500 也落 `requests.jsonl`（`path` 去 query、`error` 记原因，与 9084 P6-E 同口径）；入站 JSON 要求顶层为非数组对象并由 `src/inbound-shape.js` 校验协议核心字段类型（错类型回 400 各协议形状，不再 500）；`src/env-num.js` 统一数值 env 校验（非法值回落默认，不再 NaN 取消上限/超时），9084 复用 `src/body-limit.js`（413 带 `Connection: close`，`waitForBodyEnd` 最多等 100ms 排空避免 RST 吞 413）；`src/protocol-error.js` 的 `gatewayErrorBody` 统一两进程网关错误封套（Google 5xx/503 用 Google 封套，401/403/429 保持 P5 的 OpenAI 形状），9084 也受 `gatewayPaused` 全站暂停控制；`src/sse-write.js` 守住流式/响应写入（客户端断开不抛异常）；9084 鉴权与清单/单取接入 `channel` / `model_allowlist`（别名映射可命中）/ `region` 约束，与 9080 同口径。
+
 ### 协议翻译层
 
 - `src/anthropic.js` — Anthropic ↔ OpenAI 双向，含 SSE 状态机

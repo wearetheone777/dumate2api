@@ -24,13 +24,21 @@
 
 ## 本地领先远端（未推送，全部只在本地）
 
-- `develop` 已本地快进合入 P2–P5 链（当前 @ `a504fa1`，仍未 push）；`feat/p6-protocol-parity-20261225`（`.worktrees/feat-p6-protocol-parity-20261225`）接在 `develop` 之后，已完成但未 push。
+- `develop` 已本地快进合入 P2–P7 链（P6 批 + P7 批 `feat/p7-gateway-hardening-20261225`；当前 @ 本地 `develop` 最新提交，仍未 push）；P6/P7 工作树（`.worktrees/feat-p6-protocol-parity-20261225`、`.worktrees/feat-p7-gateway-hardening-20261225`）保留未删。
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
 
+- **P7 批网关边界加固与 9084 行为同口径（2026-12-25，分支 `feat/p7-gateway-hardening-20261225` / `.worktrees/feat-p7-gateway-hardening-20261225`）**：
+  - 9080 失败请求落日志（鉴权 401/403、配额 429、重复 `/v1` 404、未知/Google 404、暂停 503、兜底 500；path 去 query、error 记原因）；
+  - 入站 JSON 顶层必须非数组对象 + 协议字段类型校验（共享 `src/inbound-shape.js`，400 各协议形状，不再 500）；
+  - 数值 env 校验 `src/env-num.js`、9084 复用 `src/body-limit.js`、上游体上限校验、413 前短等待排空防 RST（`waitForBodyEnd`）；
+  - `src/protocol-error.js` 的 `gatewayErrorBody` 统一两进程网关错误封套（Google 5xx/503 用 Google 封套，401/403/429 保持 OpenAI）+ 9084 全站暂停闸门；
+  - `src/sse-write.js` 安全写守卫（9084 三路流式 + 9080 Google 翻译器）；
+  - 9084 Key 约束同口径（channel / model_allowlist / region 鉴权 + 清单/单取过滤）。
+  详见 `docs/LANDING-2026-12-25-P8.md`。
 - **P6 批协议一致性收口（2026-12-25，分支 `feat/p6-protocol-parity-20261225` / `.worktrees/feat-p6-protocol-parity-20261225`）**：
   - 9084 协议面补齐：Anthropic Models 形状/分页 + 单模型检索（共享 `src/anthropic-models.js`）、Anthropic `count_tokens`（共享 `src/anthropic-count.js`）、Google 清单/单模型/`:countTokens`（`toGoogleModel` 抽到 `src/google.js` 单一来源）、坏百分号编码 400；
   - 错误封套与状态码一致性：413/502 与 Google 上游失败按协议形状（共享 `src/protocol-error.js` 的 `googleErrorStatus` / `googleErrorBody` / `isGooglePath`）；

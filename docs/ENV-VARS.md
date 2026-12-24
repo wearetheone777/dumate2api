@@ -20,6 +20,8 @@
 | `DUMATE_<CHANNEL>_PICK_STRATEGY` | `src/channel-pool.js` | 选号策略；认 `least-inflight`/`least_inflight`/`lifo` 三种写法，其余按未设。面板 `concurrency.pickStrategy` 优先 |
 | `DUMATE_WORKBUDDY_RESTRICTION_*` 等九项 | `src/workbuddy/runtime.js` | 多数同时有运行期配置落盘 `data/workbuddy-runtime.json`，面板优先于 env |
 
+> **数值容错（P7-C）**：`src/env-num.js` 的 `intEnv` 管住 `DUMATE_MAX_BODY_MB`、`DUMATE_MAX_UPSTREAM_MB`、`DUMATE_MIN_MAX_TOKENS`、`DUMATE_MAX_MAX_TOKENS`、`DUMATE_UPSTREAM_TIMEOUT_MS`、`DUMATE_LAG_WARN_MS`——未设/空串/非整数/越界一律回落默认值，不再变成 NaN 让上限或钳制静默失效；`DUMATE_BODY_DRAIN_MS` 的排空语义不变，另外 413 响应前最多等 100ms 让在途请求体排空（`body-limit.waitForBodyEnd`，避免 RST 吞 413）。
+
 ## 网关与平台（跨通道）
 
 | 变量 | 默认 | 作用 |
