@@ -29,6 +29,7 @@ const { resolveMaxTokens } = require('./budget');
 // 入站 JSON 统一解析（P1-2）：与 9080 同一份实现（src/inbound-json.js）。
 const { parseJsonBody, invalidJsonMessage } = require('./inbound-json');
 const { validateAnthropicBody, validateOpenAIBody, validateGoogleBody } = require('./inbound-shape');
+const bodyLimit = require('./body-limit');
 
 const PORT = parseInt(process.env.DUMATE_WEB_GATEWAY_PORT || '9084', 10);
 const HOST = process.env.DUMATE_WEB_GATEWAY_HOST || '127.0.0.1';
@@ -41,42 +42,25 @@ function log(...args) {
   console.log(`[${new Date().toISOString()}]`, ...args);
 }
 
-function sendJSON(res, statusCode, data) {
+function sendJSON(res, statusCode, data, extraHeaders) {
   const body = JSON.stringify(data);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json',
     ...(res._cors || {}),
+    ...(extraHeaders || {}),
     'Content-Length': Buffer.byteLength(body),
   });
   res.end(body);
 }
 
-// 请求体上限（审计 P1-1a，与 server.js 同口径）：9084 同样是匿名可达的一侧，
-// 不设限等于让一次 POST 把内存吃满。DUMATE_MAX_BODY_MB 可调。
-const MAX_BODY_BYTES = Math.max(1, parseInt(process.env.DUMATE_MAX_BODY_MB || '32', 10)) * 1024 * 1024;
+// 请求体上限（P7-C）：与 9080 同一份实现 src/body-limit.js——非法 env 回落
+// 默认（不会 NaN 取消上限）、超限先回 413 再限时排空（DUMATE_BODY_DRAIN_MS）、
+// end/error/aborted 三路收尾。原先本地 parseInt 实现遇 'abc' 变 NaN → size > NaN
+// 恒 false，上限静默失效。
+const MAX_BODY_BYTES = bodyLimit.maxBodyBytes();
 
 function readBody(req) {
-  if (req._bodyTooLarge) return Promise.resolve(null);
-  if (typeof req._rawBody === 'string') return Promise.resolve(req._rawBody);
-  return new Promise((resolve) => {
-    const chunks = [];
-    let size = 0;
-    req.on('data', (c) => {
-      size += c.length;
-      if (size > MAX_BODY_BYTES) {
-        req._bodyTooLarge = true;
-        chunks.length = 0;
-        // 继续把剩余数据读干净，连接才能正常收尾；handler 统一回 413
-        req.resume();
-        return;
-      }
-      chunks.push(c);
-    });
-    const done = () => resolve(req._bodyTooLarge ? null : Buffer.concat(chunks).toString('utf8'));
-    req.on('end', done);
-    req.on('error', done);
-    req.on('aborted', done);
-  });
+  return bodyLimit.readBody(req, { maxBytes: MAX_BODY_BYTES });
 }
 
 function sendBodyTooLarge(res, req, url) {
@@ -84,10 +68,10 @@ function sendBodyTooLarge(res, req, url) {
     return sendJSON(res, 413, {
       type: 'error',
       error: { type: anthErrorType(413, 'Request body too large'), message: 'Request body too large' },
-    });
+    }, { Connection: 'close' });
   }
-  if (isGooglePath(url)) return sendJSON(res, 413, googleErrorBody(413, 'Request body too large'));
-  return sendJSON(res, 413, { error: { message: 'Request body too large', type: 'invalid_request_error' } });
+  if (isGooglePath(url)) return sendJSON(res, 413, googleErrorBody(413, 'Request body too large'), { Connection: 'close' });
+  return sendJSON(res, 413, { error: { message: 'Request body too large', type: 'invalid_request_error' } }, { Connection: 'close' });
 }
 
 // 网关自身错误的协议封套（P5 批 C 项，与 9080 sendGatewayError 同判据/同形状）：
@@ -119,8 +103,8 @@ function sendProtocolError(req, res, url, status, opts = {}) {
   });
 }
 
-function sendGoogleError(res, status, message) {
-  return sendJSON(res, status, googleErrorBody(status, message));
+function sendGoogleError(res, status, message, extraHeaders) {
+  return sendJSON(res, status, googleErrorBody(status, message), extraHeaders);
 }
 
 function decodeModelPath(raw) {
@@ -491,7 +475,7 @@ async function handleGoogleRetrieveModel(req, res, rawName) {
 
 async function handleGoogleCountTokens(req, res) {
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendGoogleError(res, 413, 'Request body too large');
+  if (bodyStr == null) return sendGoogleError(res, 413, 'Request body too large', { Connection: 'close' });
   const pg = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pg.err) return sendGoogleError(res, 400, invalidJsonMessage(pg));
   const gctShapeErr = validateGoogleBody(pg.value);

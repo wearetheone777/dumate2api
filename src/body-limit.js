@@ -17,14 +17,18 @@
 //
 // 为什么单独成模块：server.js 是「一 require 就监听端口」的脚本，逻辑留在里面
 // 就没法离线测。这里只做流的读法与超限处置，不碰响应对象。
+const { intEnv } = require('./env-num');
 const DEFAULT_MAX_BODY_BYTES = 32 * 1024 * 1024;
 const DEFAULT_DRAIN_MS = 5000;
 
-/** 请求体上限（`DUMATE_MAX_BODY_MB`，与 server.js 历史口径一致） */
+/** 请求体上限（`DUMATE_MAX_BODY_MB`，与 server.js 历史口径一致；非法值回落 32MB） */
 function maxBodyBytes() {
-  const mb = parseInt(process.env.DUMATE_MAX_BODY_MB || '32', 10);
-  const n = Number.isFinite(mb) && mb > 0 ? mb : 32;
-  return n * 1024 * 1024;
+  return intEnv('DUMATE_MAX_BODY_MB', 32, { min: 1 }) * 1024 * 1024;
+}
+
+/** 非流式上游响应体上限（`DUMATE_MAX_UPSTREAM_MB`，非法值回落 64MB，不能变 NaN） */
+function maxUpstreamBytes() {
+  return intEnv('DUMATE_MAX_UPSTREAM_MB', 64, { min: 1 }) * 1024 * 1024;
 }
 
 /** 排空时限（ms）：0 = 不排空，立即 destroy */
@@ -83,10 +87,14 @@ function readBody(req, opts = {}) {
       }
       chunks.push(c);
     });
+    const finishPartial = () => finish(req._bodyTooLarge ? null : Buffer.concat(chunks).toString('utf8'));
     req.on('end', () => {
       if (req._bodyTooLarge) return finish(null);
       finish(Buffer.concat(chunks).toString('utf8'));
     });
+    // 与 9084 P6-E 同口径：error / aborted 也收尾，避免客户端中途断开时 handler 悬挂
+    req.on('error', finishPartial);
+    req.on('aborted', finishPartial);
   });
 }
 
@@ -99,4 +107,4 @@ function drain(req) {
   });
 }
 
-module.exports = { DEFAULT_MAX_BODY_BYTES, DEFAULT_DRAIN_MS, maxBodyBytes, drainMs, readBody, drain };
+module.exports = { DEFAULT_MAX_BODY_BYTES, DEFAULT_DRAIN_MS, maxBodyBytes, maxUpstreamBytes, drainMs, readBody, drain };

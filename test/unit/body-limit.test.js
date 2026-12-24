@@ -132,6 +132,23 @@ test('maxBodyBytes / drainMs：env 口径与默认值', () => {
   }
 });
 
+test('maxUpstreamBytes：默认 64MB，非法 env 回落 64MB（NaN 不能取消上限）', () => {
+  const old = process.env.DUMATE_MAX_UPSTREAM_MB;
+  try {
+    delete process.env.DUMATE_MAX_UPSTREAM_MB;
+    assert.strictEqual(bodyLimit.maxUpstreamBytes(), 64 * 1024 * 1024);
+    process.env.DUMATE_MAX_UPSTREAM_MB = '8';
+    assert.strictEqual(bodyLimit.maxUpstreamBytes(), 8 * 1024 * 1024);
+    process.env.DUMATE_MAX_UPSTREAM_MB = 'abc';
+    assert.strictEqual(bodyLimit.maxUpstreamBytes(), 64 * 1024 * 1024, '非法值必须回落默认，不能是 NaN');
+    process.env.DUMATE_MAX_UPSTREAM_MB = '0';
+    assert.strictEqual(bodyLimit.maxUpstreamBytes(), 64 * 1024 * 1024);
+  } finally {
+    if (old === undefined) delete process.env.DUMATE_MAX_UPSTREAM_MB;
+    else process.env.DUMATE_MAX_UPSTREAM_MB = old;
+  }
+});
+
 test('drain()：流走完即 resolve（end 或 aborted 都算）', async () => {
   const a = fakeReq();
   const pa = bodyLimit.drain(a);

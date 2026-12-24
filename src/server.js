@@ -27,6 +27,7 @@ const dumatePoints = require('./dumate-points');
 const serviceIdentity = require('./service-identity');
 // 上游限流等待头（2026-12-17 P0-1）：guard-retry-after-ms / retry-after 单一解析
 const { retryHeadersFromResponse } = require('./retry-after');
+const { intEnv } = require('./env-num');
 
 // 按通道选用预算策略。收敛在这里而不是在四个调用点各写一遍 if——
 // 分开写必然漂移（曾经就漏了千问，导致小预算直接截断正文）。
@@ -152,7 +153,7 @@ function regionParamOf(req) {
 function startLagMonitor() {
   if (process.env.DUMATE_LAG_MONITOR === '0') return;
   const EXPECTED = 1000;
-  const WARN_MS = parseInt(process.env.DUMATE_LAG_WARN_MS || '2000', 10);
+  const WARN_MS = intEnv('DUMATE_LAG_WARN_MS', 2000, { min: 1 });
   let last = Date.now();
   const timer = setInterval(() => {
     const now = Date.now();
@@ -715,7 +716,7 @@ function noteGroupSkip(req, name, member, reason) {
 // callback 只允许被调用一次：上游 socket 出错（含客户端主动 destroy）时
 // Node 会同时触发 error 与后续事件，重复调用会让响应被写两次、
 // 客户端永久挂在半开的流上（表现为「输出突然停止」）。
-const UPSTREAM_TIMEOUT_MS = parseInt(process.env.DUMATE_UPSTREAM_TIMEOUT_MS || '600000', 10);
+const UPSTREAM_TIMEOUT_MS = intEnv('DUMATE_UPSTREAM_TIMEOUT_MS', 600000, { min: 1 });
 
 function forwardToUpstream(portOrTarget, path, method, headers, body, callback) {
   let settled = false;
@@ -947,7 +948,7 @@ const { validateAnthropicBody, validateOpenAIBody, validateResponsesBody, valida
 // 无限 `data += c` 等于把上游（或中间人）的输出全部吃进内存。
 // 默认 64MB，DUMATE_MAX_UPSTREAM_MB 可调。超限后停止累积、继续读干净，
 // 由调用方回 502。
-const MAX_UPSTREAM_BYTES = Math.max(1, parseInt(process.env.DUMATE_MAX_UPSTREAM_MB || '64', 10)) * 1024 * 1024;
+const MAX_UPSTREAM_BYTES = bodyLimit.maxUpstreamBytes();
 
 function sendUpstreamTooLarge(res, req, path) {
   const message = 'Upstream response too large';
