@@ -27,7 +27,7 @@ function googleErrorBody(status, message) {
 }
 
 function isGooglePath(url) {
-  return /^\/v1beta(?:\/|$)/.test(String(url || ''));
+  return /^\/v1beta(?::|\/|$)/.test(String(url || ''));
 }
 
 module.exports = { googleErrorStatus, googleErrorBody, isGooglePath };

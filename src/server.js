@@ -5,6 +5,7 @@ const { mapModel, anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = requ
 const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error');
 const { isAnthropicModelsRequest, toAnthropicModel, anthropicModelErrorBody, sliceAnthropicModels } = require('./anthropic-models');
 const { estimateTokens, estimateAnthropicTokens } = require('./anthropic-count');
+const { googleErrorBody, googleErrorStatus, isGooglePath } = require('./protocol-error');
 const { googleToOpenAI, openAIToGoogle, translateStreamToGoogle, estimateGoogleTokens,
   normalizeEmbedModel, parseGoogleEmbedRequest, openAIEmbedToGoogle, toGoogleModel } = require('./google');
 const { responsesToOpenAI, openAIToResponse, translateStreamToResponses } = require('./responses');
@@ -923,8 +924,18 @@ function readBodyBuffer(req, maxBytes) {
 // 统一 OpenAI 形状即可（客户端只看状态码）。
 // **多带 `Connection: close`**：超限时我们并不保证把上传读完（只排空很短一段），
 // 长连接继续复用会让下一请求落在半截的流上；显式关闭最省事也最诚实。
-function sendBodyTooLarge(res) {
-  return sendJSON(res, 413, { error: { message: 'Request body too large', type: 'invalid_request_error' } },
+function sendBodyTooLarge(res, req, path) {
+  const message = 'Request body too large';
+  if (req && path && wantsAnthropicErrorShape(req, path)) {
+    return sendJSON(res, 413, {
+      type: 'error',
+      error: { type: anthErrorType(413, message), message },
+    }, { Connection: 'close' });
+  }
+  if (isGooglePath(path)) {
+    return sendJSON(res, 413, googleErrorBody(413, message), { Connection: 'close' });
+  }
+  return sendJSON(res, 413, { error: { message, type: 'invalid_request_error' } },
     { Connection: 'close' });
 }
 
@@ -937,8 +948,13 @@ const { parseJsonBody, invalidJsonMessage } = require('./inbound-json');
 // 由调用方回 502。
 const MAX_UPSTREAM_BYTES = Math.max(1, parseInt(process.env.DUMATE_MAX_UPSTREAM_MB || '64', 10)) * 1024 * 1024;
 
-function sendUpstreamTooLarge(res) {
-  return sendJSON(res, 502, { error: { message: 'Upstream response too large', type: 'api_error' } });
+function sendUpstreamTooLarge(res, req, path) {
+  const message = 'Upstream response too large';
+  if (req && path && wantsAnthropicErrorShape(req, path)) {
+    return sendJSON(res, 502, { type: 'error', error: { type: anthErrorType(502, message), message } });
+  }
+  if (isGooglePath(path)) return sendJSON(res, 502, googleErrorBody(502, message));
+  return sendJSON(res, 502, { error: { message, type: 'api_error' } });
 }
 
 // 收全上游响应体后回调一次。end / aborted / error 三路都以同一入口收尾，
@@ -2576,7 +2592,7 @@ async function handleOpenAIChat(req, res) {
 // deliberately conservative stand-in that keeps Claude Code happy.
 async function handleAnthropicCountTokens(req, res) {
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req, '/v1/messages/count_tokens');
   const pc = parseJsonBody(bodyStr);
   if (pc.err) {
     return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: invalidJsonMessage(pc) } });
@@ -2644,7 +2660,7 @@ async function handleGoogleRetrieveModel(req, res, rawName) {
 // 任何模型名（含 `qwen/pro`、`%2F` 编码形态）都直接回 `{ totalTokens }`。
 async function handleGoogleCountTokens(req, res) {
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req, '/v1beta:countTokens');
   const pg = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pg.err) {
     return sendJSON(res, 400, { error: { code: 400, message: invalidJsonMessage(pg), status: 'INVALID_ARGUMENT' } });
@@ -2652,17 +2668,11 @@ async function handleGoogleCountTokens(req, res) {
   return sendJSON(res, 200, { totalTokens: estimateGoogleTokens(pg.value) });
 }
 
-// Google 错误封套（:embedContent / :batchEmbedContents 用）：{ error: { code, message, status } }。
-// status 按 HTTP 状态码映射——Gemini SDK 按它决定重试（UNAVAILABLE/RESOURCE_EXHAUSTED 重试，
-// INVALID_ARGUMENT 不重试）。
-const GOOGLE_ERROR_STATUS = {
-  400: 'INVALID_ARGUMENT', 403: 'PERMISSION_DENIED', 404: 'NOT_FOUND',
-  413: 'INVALID_ARGUMENT', 429: 'RESOURCE_EXHAUSTED', 503: 'UNAVAILABLE',
-};
+// Google 错误封套（P5/P6-D）：{ error: { code, message, status } }，status 映射单一来源
+// 在 src/protocol-error.js（9080/9084 同 require）。
 function sendGoogleError(res, status, message) {
   const code = Number(status) || 500;
-  const st = GOOGLE_ERROR_STATUS[code] || (code >= 500 ? 'UNAVAILABLE' : 'UNKNOWN');
-  return sendJSON(res, code, { error: { code, message: String(message || '').slice(0, 500), status: st } });
+  return sendJSON(res, code, googleErrorBody(code, message));
 }
 
 // Google Embeddings（P5 批 B 项）：`:embedContent` / `:batchEmbedContents` 桥接 WorkBuddy
@@ -2714,7 +2724,7 @@ async function handleGoogleEmbedContent(req, res, isBatch, pathModel) {
 async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
   const startedAt = Date.now();
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req, '/v1beta:generateContent');
   let googleReq;
   const pg = parseJsonBody(bodyStr);
   if (pg.err) {
@@ -2796,11 +2806,11 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
       return collectAndFinish(upstreamRes, (data) => {
         if (data == null) {
           logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_too_large' });
-          return sendUpstreamTooLarge(res);
+          return sendUpstreamTooLarge(res, req, '/v1beta:generateContent');
         }
         logRequest(req, res, startedAt, info, upstreamRes.statusCode, null, { error: 'upstream_error' });
         sendJSON(res, upstreamRes.statusCode, {
-          error: { code: upstreamRes.statusCode, message: 'Upstream error: ' + data.substring(0, 300), status: 'UNAVAILABLE' },
+          error: { code: upstreamRes.statusCode, message: 'Upstream error: ' + data.substring(0, 300), status: googleErrorStatus(upstreamRes.statusCode) },
         }, retryHeadersFromResponse(upstreamRes));
       });
     }
@@ -2820,7 +2830,7 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
         // 上游响应超限（审计 P1-1b）：回 502，不解析超长体
         if (over) {
           logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_too_large' });
-          return sendUpstreamTooLarge(res);
+          return sendUpstreamTooLarge(res, req, '/v1beta:generateContent');
         }
         try {
           const openaiResp = JSON.parse(data);
@@ -2969,7 +2979,7 @@ async function handleOpenAIResponses(req, res) {
 async function handleAnthropicMessages(req, res) {
   const startedAt = Date.now();
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req, '/v1/messages');
   let anthropicReq;
   const pa = parseJsonBody(bodyStr);
   if (pa.err) {
@@ -3066,7 +3076,7 @@ async function handleAnthropicMessages(req, res) {
         const status = upstreamRes.statusCode || 502;
         if (data == null) {
           logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_too_large' });
-          return sendUpstreamTooLarge(res);
+          return sendUpstreamTooLarge(res, req, '/v1/messages');
         }
         let msg = 'Upstream error';
         try {
@@ -3095,7 +3105,7 @@ async function handleAnthropicMessages(req, res) {
       collectAndFinish(upstreamRes, (data) => {
         if (data == null) {
           logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_too_large' });
-          return sendUpstreamTooLarge(res);
+          return sendUpstreamTooLarge(res, req, '/v1/messages');
         }
         try {
           const openaiResp = JSON.parse(data);
@@ -3845,6 +3855,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (isGooglePath(url)) return sendJSON(res, 404, googleErrorBody(404, 'Not found: ' + url));
     if (wantsAnthropicErrorShape(req, url)) {
       return sendJSON(res, 404, {
         type: 'error',

@@ -23,7 +23,7 @@ const { anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = require('./ant
 const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error');
 const { isAnthropicModelsRequest, toAnthropicModel, anthropicModelErrorBody, sliceAnthropicModels } = require('./anthropic-models');
 const { estimateAnthropicTokens } = require('./anthropic-count');
-const { googleErrorBody } = require('./protocol-error');
+const { googleErrorBody, isGooglePath } = require('./protocol-error');
 const { estimateGoogleTokens, toGoogleModel } = require('./google');
 const { resolveMaxTokens } = require('./budget');
 // 入站 JSON 统一解析（P1-2）：与 9080 同一份实现（src/inbound-json.js）。
@@ -82,6 +82,7 @@ function sendBodyTooLarge(res, req, url) {
       error: { type: anthErrorType(413, 'Request body too large'), message: 'Request body too large' },
     });
   }
+  if (isGooglePath(url)) return sendJSON(res, 413, googleErrorBody(413, 'Request body too large'));
   return sendJSON(res, 413, { error: { message: 'Request body too large', type: 'invalid_request_error' } });
 }
 
@@ -222,7 +223,7 @@ async function handleOpenAIRetrieveModel(req, res, rawId) {
 async function handleOpenAIChat(req, res) {
   const startedAt = Date.now();
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req, '/v1/chat/completions');
   let reqBody;
   const pj = parseJsonBody(bodyStr);
   if (pj.err) {
@@ -524,7 +525,7 @@ function googleToOpenAI(googleReq) {
 async function handleGoogleGenerate(req, res, pathModel, isStream) {
   const startedAt = Date.now();
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req, '/v1beta:generateContent');
   let googleReq;
   const pgg = parseJsonBody(bodyStr);
   if (pgg.err) {
@@ -542,9 +543,7 @@ async function handleGoogleGenerate(req, res, pathModel, isStream) {
 
   if (!r.ok) {
     logRequest(req, res, startedAt, info, r.status, null, { error: r.error });
-    return sendJSON(res, r.status, {
-      error: { code: r.status, message: r.error, status: 'UNAVAILABLE' },
-    });
+    return sendJSON(res, r.status, googleErrorBody(r.status, r.error));
   }
 
   const j = r.json || {};
@@ -704,4 +703,4 @@ function start() {
 
 if (require.main === module) start();
 
-module.exports = { server, start, translateStreamToAnthropic, handleAnthropicMessages };
+module.exports = { server, start, translateStreamToAnthropic, handleAnthropicMessages, handleGoogleGenerate };
