@@ -28,6 +28,7 @@ const { estimateGoogleTokens, toGoogleModel } = require('./google');
 const { resolveMaxTokens } = require('./budget');
 // 入站 JSON 统一解析（P1-2）：与 9080 同一份实现（src/inbound-json.js）。
 const { parseJsonBody, invalidJsonMessage } = require('./inbound-json');
+const { validateAnthropicBody, validateOpenAIBody, validateGoogleBody } = require('./inbound-shape');
 
 const PORT = parseInt(process.env.DUMATE_WEB_GATEWAY_PORT || '9084', 10);
 const HOST = process.env.DUMATE_WEB_GATEWAY_HOST || '127.0.0.1';
@@ -233,6 +234,10 @@ async function handleOpenAIChat(req, res) {
     return sendJSON(res, 400, { error: { message: invalidJsonMessage(pj), type: 'invalid_request_error' } });
   }
   reqBody = pj.value;
+  const oaiShapeErr = validateOpenAIBody(reqBody);
+  if (oaiShapeErr) {
+    return sendJSON(res, 400, { error: { message: oaiShapeErr, type: 'invalid_request_error' } });
+  }
 
   const info = reqlog.describeRequest(reqBody);
   req._logPath = '/v1/chat/completions';
@@ -313,6 +318,10 @@ async function handleAnthropicMessages(req, res) {
     return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: invalidJsonMessage(pan) } });
   }
   anthropicReq = pan.value;
+  const anthShapeErr = validateAnthropicBody(anthropicReq);
+  if (anthShapeErr) {
+    return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: anthShapeErr } });
+  }
 
   const info = reqlog.describeRequest(anthropicReq);
   req._logPath = '/v1/messages';
@@ -455,6 +464,10 @@ async function handleAnthropicCountTokens(req, res) {
   if (pc.err) {
     return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: invalidJsonMessage(pc) } });
   }
+  const ctShapeErr = validateAnthropicBody(pc.value);
+  if (ctShapeErr) {
+    return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: ctShapeErr } });
+  }
   return sendJSON(res, 200, { type: 'count_tokens_result', input_tokens: estimateAnthropicTokens(pc.value) });
 }
 
@@ -481,6 +494,8 @@ async function handleGoogleCountTokens(req, res) {
   if (bodyStr == null) return sendGoogleError(res, 413, 'Request body too large');
   const pg = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pg.err) return sendGoogleError(res, 400, invalidJsonMessage(pg));
+  const gctShapeErr = validateGoogleBody(pg.value);
+  if (gctShapeErr) return sendGoogleError(res, 400, gctShapeErr);
   return sendJSON(res, 200, { totalTokens: estimateGoogleTokens(pg.value) });
 }
 function openAIToGoogle(openaiResp, model) {
@@ -535,6 +550,8 @@ async function handleGoogleGenerate(req, res, pathModel, isStream) {
     return sendJSON(res, 400, { error: { code: 400, message: invalidJsonMessage(pgg), status: 'INVALID_ARGUMENT' } });
   }
   googleReq = pgg.value;
+  const gShapeErr = validateGoogleBody(googleReq);
+  if (gShapeErr) return sendGoogleError(res, 400, gShapeErr);
   googleReq.model = pathModel;
   googleReq.stream = isStream;
 

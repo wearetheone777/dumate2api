@@ -941,6 +941,7 @@ function sendBodyTooLarge(res, req, path) {
 
 // 入站 JSON 统一解析（P1-2）：实现在 src/inbound-json.js（9080/9084 共用）。
 const { parseJsonBody, invalidJsonMessage } = require('./inbound-json');
+const { validateAnthropicBody, validateOpenAIBody, validateResponsesBody, validateGoogleBody } = require('./inbound-shape');
 
 // 非流式上游响应的累积上限（审计 P1-1b）：上游半信任，流量不可控，
 // 无限 `data += c` 等于把上游（或中间人）的输出全部吃进内存。
@@ -2363,6 +2364,10 @@ async function handleOpenAIChat(req, res) {
     return sendJSON(res, 400, { error: { message: invalidJsonMessage(p), type: 'invalid_request_error' } });
   }
   reqBody = p.value;
+  const shapeErr = validateOpenAIBody(reqBody);
+  if (shapeErr) {
+    return sendJSON(res, 400, { error: { message: shapeErr, type: 'invalid_request_error' } });
+  }
 
   // 客户端 token 字段归一（实机原因见 src/budget.js:normalizeTokenFields）：
   // 上游只认 max_tokens——两个都发会被明文拒绝（400），只发
@@ -2597,6 +2602,10 @@ async function handleAnthropicCountTokens(req, res) {
   if (pc.err) {
     return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: invalidJsonMessage(pc) } });
   }
+  const ctShapeErr = validateAnthropicBody(pc.value);
+  if (ctShapeErr) {
+    return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: ctShapeErr } });
+  }
   return sendJSON(res, 200, { type: 'count_tokens_result', input_tokens: estimateAnthropicTokens(pc.value) });
 }
 
@@ -2665,6 +2674,8 @@ async function handleGoogleCountTokens(req, res) {
   if (pg.err) {
     return sendJSON(res, 400, { error: { code: 400, message: invalidJsonMessage(pg), status: 'INVALID_ARGUMENT' } });
   }
+  const gctShapeErr = validateGoogleBody(pg.value);
+  if (gctShapeErr) return sendGoogleError(res, 400, gctShapeErr);
   return sendJSON(res, 200, { totalTokens: estimateGoogleTokens(pg.value) });
 }
 
@@ -2731,6 +2742,8 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
     return sendJSON(res, 400, { error: { code: 400, message: invalidJsonMessage(pg), status: 'INVALID_ARGUMENT' } });
   }
   googleReq = pg.value;
+  const gShapeErr = validateGoogleBody(googleReq);
+  if (gShapeErr) return sendGoogleError(res, 400, gShapeErr);
 
   googleReq.stream = isStream;
   // Google 的模型名在 URL 路径上，body 里没有，埋点要显式带上
@@ -2872,6 +2885,10 @@ async function handleOpenAIResponses(req, res) {
     return sendJSON(res, 400, { error: { message: invalidJsonMessage(pr), type: 'invalid_request_error' } });
   }
   reqBody = pr.value;
+  const rShapeErr = validateResponsesBody(reqBody);
+  if (rShapeErr) {
+    return sendJSON(res, 400, { error: { message: rShapeErr, type: 'invalid_request_error' } });
+  }
 
   const isStream = reqBody.stream !== false; // Codex 默认流式
   const info = reqlog.describeRequest(reqBody);
@@ -2986,6 +3003,10 @@ async function handleAnthropicMessages(req, res) {
     return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: invalidJsonMessage(pa) } });
   }
   anthropicReq = pa.value;
+  const aShapeErr = validateAnthropicBody(anthropicReq);
+  if (aShapeErr) {
+    return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: aShapeErr } });
+  }
 
   const info = reqlog.describeRequest(anthropicReq);
   req._logPath = '/v1/messages';

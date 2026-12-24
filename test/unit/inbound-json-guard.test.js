@@ -67,6 +67,17 @@ test('invalidJsonMessage：回显压缩空白、带解析原因、空 body 标 (
   assert.equal(invalidJsonMessage({ err: 'empty body', sample: '' }), 'Invalid JSON body: "(empty)"');
 });
 
+test('parseJsonBody：顶层不是对象（null/数组/字符串/数字/布尔）走 err，不交给 handler 解引用', () => {
+  for (const raw of ['null', '[]', '[{"a":1}]', '"text"', '123', 'true', 'false']) {
+    const r = parseJsonBody(raw);
+    assert.ok(r.err, raw + ' 应报错');
+    assert.strictEqual(r.value, undefined, raw + ' 不应给 value');
+    assert.ok(/top-level JSON value must be an object/.test(r.err), raw + ' 原因: ' + r.err);
+  }
+  assert.deepEqual(parseJsonBody('{}', { allowEmpty: true }), { value: {} });
+  assert.deepEqual(parseJsonBody('{"a":1}'), { value: { a: 1 } });
+});
+
 // ---------- 2. HTTP 级（临时 9080 网关） ----------
 
 const KEY = '{{SECRET_r1n2bd3j}}';
