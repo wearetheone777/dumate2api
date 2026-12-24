@@ -23,6 +23,8 @@ const { anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = require('./ant
 const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error');
 const { isAnthropicModelsRequest, toAnthropicModel, anthropicModelErrorBody, sliceAnthropicModels } = require('./anthropic-models');
 const { estimateAnthropicTokens } = require('./anthropic-count');
+const { googleErrorBody } = require('./protocol-error');
+const { estimateGoogleTokens, toGoogleModel } = require('./google');
 const { resolveMaxTokens } = require('./budget');
 // 入站 JSON 统一解析（P1-2）：与 9080 同一份实现（src/inbound-json.js）。
 const { parseJsonBody, invalidJsonMessage } = require('./inbound-json');
@@ -112,6 +114,13 @@ function sendProtocolError(req, res, url, status, opts = {}) {
   });
 }
 
+function sendGoogleError(res, status, message) {
+  return sendJSON(res, status, googleErrorBody(status, message));
+}
+
+function decodeModelPath(raw) {
+  try { return decodeURIComponent(raw); } catch (e) { return null; }
+}
 function logRequest(req, res, startedAt, info, status, usage, extra) {
   if (res._logged) return;
   res._logged = true;
@@ -447,6 +456,29 @@ async function handleAnthropicCountTokens(req, res) {
 
 // ==================== Google 兼容 ====================
 
+// P6-C：9084 Google 协议面补齐——清单 / 单模型检索 / :countTokens（本地估算零计费）
+async function handleGoogleModels(req, res) {
+  const rows = cloudModelRows();
+  return sendJSON(res, 200, { models: rows.map(toGoogleModel) });
+}
+
+async function handleGoogleRetrieveModel(req, res, rawName) {
+  const id = decodeModelPath(rawName);
+  if (id == null) return sendGoogleError(res, 400, '模型名百分号编码不合法');
+  const hit = cloudModelRows().find((m) => String(m.id) === id);
+  if (!hit) {
+    return sendGoogleError(res, 404, 'models/' + id + ' is not found for API version v1beta, or is not supported for generateContent.');
+  }
+  return sendJSON(res, 200, toGoogleModel(hit));
+}
+
+async function handleGoogleCountTokens(req, res) {
+  const bodyStr = await readBody(req);
+  if (bodyStr == null) return sendGoogleError(res, 413, 'Request body too large');
+  const pg = parseJsonBody(bodyStr, { allowEmpty: true });
+  if (pg.err) return sendGoogleError(res, 400, invalidJsonMessage(pg));
+  return sendJSON(res, 200, { totalTokens: estimateGoogleTokens(pg.value) });
+}
 function openAIToGoogle(openaiResp, model) {
   const choice = (openaiResp.choices || [])[0] || {};
   const msg = choice.message || {};
@@ -608,9 +640,23 @@ const server = http.createServer(async (req, res) => {
     if (openAIModel && req.method === 'GET') return await handleOpenAIRetrieveModel(req, res, openAIModel[1]);
     if (url === '/v1/chat/completions' && req.method === 'POST') return await handleOpenAIChat(req, res);
 
-    const gm = url.match(/^\/v1beta\/models\/([^:/?]+):(generateContent|streamGenerateContent)$/);
+    if (url === '/v1beta/models' && req.method === 'GET') {
+      return await handleGoogleModels(req, res);
+    }
+    const gm = url.match(/^\/v1beta\/models\/([^:?]+):(generateContent|streamGenerateContent)$/);
     if (gm && req.method === 'POST') {
-      return await handleGoogleGenerate(req, res, decodeURIComponent(gm[1]), gm[2] === 'streamGenerateContent');
+      const genModel = decodeModelPath(gm[1]);
+      if (genModel == null) return sendGoogleError(res, 400, '模型名百分号编码不合法');
+      return await handleGoogleGenerate(req, res, genModel, gm[2] === 'streamGenerateContent');
+    }
+    const googleCountTokens = url.match(/^\/v1beta\/models\/([^:?]+):countTokens$/);
+    if (googleCountTokens && req.method === 'POST') {
+      if (decodeModelPath(googleCountTokens[1]) == null) return sendGoogleError(res, 400, '模型名百分号编码不合法');
+      return await handleGoogleCountTokens(req, res);
+    }
+    const googleRetrieve = url.match(/^\/v1beta\/models\/([^:?]+)$/);
+    if (googleRetrieve && req.method === 'GET') {
+      return await handleGoogleRetrieveModel(req, res, googleRetrieve[1]);
     }
 
     if ((url === '/v1/messages/count_tokens' || url === '/messages/count_tokens' || url === '/api/v1/messages/count_tokens') && req.method === 'POST') {
@@ -621,7 +667,8 @@ const server = http.createServer(async (req, res) => {
       return await handleAnthropicMessages(req, res);
     }
 
-    sendProtocolError(req, res, url, 404, { message: `Not found: ${url}`, oaiType: 'invalid_request_error' });
+    if (/^\/v1beta(?:\/|$)/.test(url)) return sendGoogleError(res, 404, 'Not found: ' + url);
+    sendProtocolError(req, res, url, 404, { message: 'Not found: ' + url, oaiType: 'invalid_request_error' });
   } catch (err) {
     fail(err);
   }

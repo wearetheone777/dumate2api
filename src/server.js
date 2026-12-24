@@ -6,7 +6,7 @@ const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error')
 const { isAnthropicModelsRequest, toAnthropicModel, anthropicModelErrorBody, sliceAnthropicModels } = require('./anthropic-models');
 const { estimateTokens, estimateAnthropicTokens } = require('./anthropic-count');
 const { googleToOpenAI, openAIToGoogle, translateStreamToGoogle, estimateGoogleTokens,
-  normalizeEmbedModel, parseGoogleEmbedRequest, openAIEmbedToGoogle } = require('./google');
+  normalizeEmbedModel, parseGoogleEmbedRequest, openAIEmbedToGoogle, toGoogleModel } = require('./google');
 const { responsesToOpenAI, openAIToResponse, translateStreamToResponses } = require('./responses');
 const images = require('./images');
 const dumateCaps = require('./dumate-caps');
@@ -2593,24 +2593,6 @@ function decodeGoogleModelPath(raw) {
 
 function sendGoogleInvalidModel(res) {
   return sendJSON(res, 400, { error: { code: 400, message: '模型名百分号编码不合法', status: 'INVALID_ARGUMENT' } });
-}
-
-// 列表与单模型检索共用的 Google Model 资源形状（P3 批 B 项）。
-// 两条路径必须是**同一个对象**：各写一份形状迟早出现「列表里有、取单条字段少了」。
-function toGoogleModel(m) {
-  return {
-    // Google 的模型名必须是 `models/<id>` 形状。带通道前缀的名字（`qwen/pro`）
-    // 会含 `/` → `models/qwen/pro`；路径解析的正则是 `([^:?]+)`（不排除 `/`），
-    // 所以能整段取回，见 handleGoogleGenerateContent 的调用点注释。
-    name: `models/${m.id}`,
-    displayName: m.name || m.id,
-    supportedGenerationMethods: ['generateContent', 'streamGenerateContent'],
-    // 通道归属与调用名**显式带出**：客户端按 `models/<x>` 反推通道会把
-    // `models/qwen/pro` 读成通道 `models`。owned_by 是 OpenAI 侧字段名，
-    // 这里保留同名是为了让两个入口的调试输出能直接对照。
-    owned_by: m.owned_by,
-    model_call_name: m.id,
-  };
 }
 
 async function handleGoogleModels(req, res) {
