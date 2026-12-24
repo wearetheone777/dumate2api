@@ -71,7 +71,10 @@ function readBody(req) {
       }
       chunks.push(c);
     });
-    req.on('end', () => resolve(req._bodyTooLarge ? null : Buffer.concat(chunks).toString('utf8')));
+    const done = () => resolve(req._bodyTooLarge ? null : Buffer.concat(chunks).toString('utf8'));
+    req.on('end', done);
+    req.on('error', done);
+    req.on('aborted', done);
   });
 }
 
@@ -533,6 +536,7 @@ async function handleGoogleGenerate(req, res, pathModel, isStream) {
   }
   googleReq = pgg.value;
   googleReq.model = pathModel;
+  googleReq.stream = isStream;
 
   const info = reqlog.describeRequest(googleReq, pathModel);
   req._logPath = '/v1beta:generateContent';
@@ -579,9 +583,17 @@ const server = http.createServer(async (req, res) => {
   }
 
   const url = req.url.split('?')[0];
+  const startedAt = Date.now();
+  const logReject = (status, error) => {
+    try {
+      req._logPath = url;
+      logRequest(req, res, startedAt, { model: '', stream: false, messages: 0 }, status, null, { error });
+    } catch (e) { /* 埋点失败不影响响应 */ }
+  };
 
   const fail = (err) => {
     log('Error:', err.message);
+    logReject(500, 'internal_error');
     if (!res.headersSent) sendProtocolError(req, res, url, 500, { message: err.message });
     else res.end();
   };
@@ -620,13 +632,16 @@ const server = http.createServer(async (req, res) => {
       if (!verdict.ok) {
         // 配额超限 429 化（与 9080 同口径）：客户端对 429 自动退避重试
         if (verdict.reason === 'quota_exceeded') {
+          logReject(429, 'quota_exceeded');
           return sendProtocolError(req, res, url, 429, {
             message: `Daily quota exceeded: ${verdict.detail}`,
             code: 'quota_exceeded',
             extra: { reset_at: verdict.reset_at },
           });
         }
-        return sendProtocolError(req, res, url, key ? 403 : 401, {
+        const authStatus = key ? 403 : 401;
+        logReject(authStatus, verdict.reason);
+        return sendProtocolError(req, res, url, authStatus, {
           message: verdict.reason === 'unknown_key' ? 'Invalid or missing API key' : `API key rejected: ${verdict.reason}`,
           code: verdict.reason,
         });
@@ -666,7 +681,8 @@ const server = http.createServer(async (req, res) => {
       return await handleAnthropicMessages(req, res);
     }
 
-    if (/^\/v1beta(?:\/|$)/.test(url)) return sendGoogleError(res, 404, 'Not found: ' + url);
+    logReject(404, 'not_found');
+    if (isGooglePath(url)) return sendGoogleError(res, 404, 'Not found: ' + url);
     sendProtocolError(req, res, url, 404, { message: 'Not found: ' + url, oaiType: 'invalid_request_error' });
   } catch (err) {
     fail(err);
@@ -703,4 +719,4 @@ function start() {
 
 if (require.main === module) start();
 
-module.exports = { server, start, translateStreamToAnthropic, handleAnthropicMessages, handleGoogleGenerate };
+module.exports = { server, start, translateStreamToAnthropic, handleAnthropicMessages, handleGoogleGenerate, readBody };
