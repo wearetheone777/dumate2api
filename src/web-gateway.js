@@ -22,6 +22,7 @@ const { anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = require('./ant
 // Anthropic 错误封套判据与类型映射（与 9080 同一份，P5 批 C 项）
 const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error');
 const { isAnthropicModelsRequest, toAnthropicModel, anthropicModelErrorBody, sliceAnthropicModels } = require('./anthropic-models');
+const { estimateAnthropicTokens } = require('./anthropic-count');
 const { resolveMaxTokens } = require('./budget');
 // 入站 JSON 统一解析（P1-2）：与 9080 同一份实现（src/inbound-json.js）。
 const { parseJsonBody, invalidJsonMessage } = require('./inbound-json');
@@ -433,6 +434,17 @@ function translateStreamToAnthropic(r, req, res, startedAt, info, originalModel)
   logRequest(req, res, startedAt, info, 200, usage, { account: accounts.displayName(r.account) });
 }
 
+// P6-B：Anthropic count_tokens 本地估算（与 9080 同一份公式，零上游零计费）
+async function handleAnthropicCountTokens(req, res) {
+  const bodyStr = await readBody(req);
+  if (bodyStr == null) return sendBodyTooLarge(res, req, '/v1/messages/count_tokens');
+  const pc = parseJsonBody(bodyStr);
+  if (pc.err) {
+    return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: invalidJsonMessage(pc) } });
+  }
+  return sendJSON(res, 200, { type: 'count_tokens_result', input_tokens: estimateAnthropicTokens(pc.value) });
+}
+
 // ==================== Google 兼容 ====================
 
 function openAIToGoogle(openaiResp, model) {
@@ -599,6 +611,10 @@ const server = http.createServer(async (req, res) => {
     const gm = url.match(/^\/v1beta\/models\/([^:/?]+):(generateContent|streamGenerateContent)$/);
     if (gm && req.method === 'POST') {
       return await handleGoogleGenerate(req, res, decodeURIComponent(gm[1]), gm[2] === 'streamGenerateContent');
+    }
+
+    if ((url === '/v1/messages/count_tokens' || url === '/messages/count_tokens' || url === '/api/v1/messages/count_tokens') && req.method === 'POST') {
+      return await handleAnthropicCountTokens(req, res);
     }
 
     if ((url === '/v1/messages' || url === '/messages' || url === '/api/v1/messages') && req.method === 'POST') {

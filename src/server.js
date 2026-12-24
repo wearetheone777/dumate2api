@@ -4,6 +4,7 @@ const { discoverPort, verifyPort } = require('./discovery');
 const { mapModel, anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = require('./anthropic');
 const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error');
 const { isAnthropicModelsRequest, toAnthropicModel, anthropicModelErrorBody, sliceAnthropicModels } = require('./anthropic-models');
+const { estimateTokens, estimateAnthropicTokens } = require('./anthropic-count');
 const { googleToOpenAI, openAIToGoogle, translateStreamToGoogle, estimateGoogleTokens,
   normalizeEmbedModel, parseGoogleEmbedRequest, openAIEmbedToGoogle } = require('./google');
 const { responsesToOpenAI, openAIToResponse, translateStreamToResponses } = require('./responses');
@@ -2573,38 +2574,14 @@ async function handleOpenAIChat(req, res) {
 
 // Rough token estimate. DuMate exposes no tokenizer, so chars/4 is a
 // deliberately conservative stand-in that keeps Claude Code happy.
-// String.length 是 UTF-16 码元数，**不是字节数**：一个汉字算 1，UTF-8 下它
-// 占 3 字节。所以这是「字符数/4」；中文按真分词约 1 字 1 token，估算值会
-// 偏小约 4 倍——只够给客户端做预算参考，不能当计费依据。
-function estimateTokens(value) {
-  if (value == null) return 0;
-  if (typeof value === 'string') return Math.ceil(value.length / 4);
-  if (Array.isArray(value)) {
-    return value.reduce((acc, b) => {
-      if (typeof b === 'string') return acc + Math.ceil(b.length / 4);
-      if (b && typeof b === 'object') {
-        const t = typeof b.text === 'string' ? b.text : JSON.stringify(b.input || b.content || '');
-        return acc + Math.ceil(t.length / 4);
-      }
-      return acc;
-    }, 0);
-  }
-  return Math.ceil(String(value).length / 4);
-}
-
 async function handleAnthropicCountTokens(req, res) {
   const bodyStr = await readBody(req);
   if (bodyStr == null) return sendBodyTooLarge(res);
-  let body;
   const pc = parseJsonBody(bodyStr);
   if (pc.err) {
     return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: invalidJsonMessage(pc) } });
   }
-  body = pc.value;
-  let total = estimateTokens(body.system);
-  for (const m of (body.messages || [])) total += estimateTokens(m.content) + 4;
-  for (const t of (body.tools || [])) total += estimateTokens(t.description || '') + estimateTokens(JSON.stringify(t.input_schema || {}));
-  return sendJSON(res, 200, { type: 'count_tokens_result', input_tokens: total });
+  return sendJSON(res, 200, { type: 'count_tokens_result', input_tokens: estimateAnthropicTokens(pc.value) });
 }
 
 // ==================== Google Generative Language (v1beta) Compatible Endpoints ====================
