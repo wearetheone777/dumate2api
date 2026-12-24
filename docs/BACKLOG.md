@@ -24,14 +24,18 @@
 
 ## 本地领先远端（未推送，全部只在本地）
 
-- `develop` 领先 `origin/develop`；`feat/p2-ops-2026-12-24`（`.worktrees/p2-ops`）又领先 `develop`；
-  `feat/p3-ops-2026-12-24`（`.worktrees/p3-ops`）接在 P2 批之后；
-  `feat/p4-ops-2026-12-24`（`.worktrees/p4-ops`）接在 P3 批之后；
-  `feat/p5-ops-2026-12-24`（`.worktrees/p5-ops`）接在 P4 批之后。
+- `develop` 已本地快进合入 P2–P5 链（当前 @ `a504fa1`，仍未 push）；`feat/p6-protocol-parity-20261225`（`.worktrees/feat-p6-protocol-parity-20261225`）接在 `develop` 之后，已完成但未 push。
+- P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
+- 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
 
+- **P6 批协议一致性收口（2026-12-25，分支 `feat/p6-protocol-parity-20261225` / `.worktrees/feat-p6-protocol-parity-20261225`）**：
+  - 9084 协议面补齐：Anthropic Models 形状/分页 + 单模型检索（共享 `src/anthropic-models.js`）、Anthropic `count_tokens`（共享 `src/anthropic-count.js`）、Google 清单/单模型/`:countTokens`（`toGoogleModel` 抽到 `src/google.js` 单一来源）、坏百分号编码 400；
+  - 错误封套与状态码一致性：413/502 与 Google 上游失败按协议形状（共享 `src/protocol-error.js` 的 `googleErrorStatus` / `googleErrorBody` / `isGooglePath`）；
+  - 9084 可观测性与读取健壮性：401/403/429/404/500 失败请求落 `requests.jsonl`、Google 流式 `stream:true` 修正、`readBody` 三路收尾。
+  详见 `docs/LANDING-2026-12-25-P7.md`。
 - **P5 批 Gemini 协议面与 9084 收口（2026-12-24，分支 `feat/p5-ops-2026-12-24` / `.worktrees/p5-ops`）**：
   - Gemini 鉴权兼容：`x-goog-api-key` 头 + `?key=` 查询参数（头优先、坏头不回落；
     CORS 两进程放行；日志不落 query）；

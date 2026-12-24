@@ -266,6 +266,8 @@ Claude Code ── Anthropic ───────┼──→ 网关 :9080 ─�
 
 **Anthropic 错误封套（P4）**：统一鉴权段的 401/403/429、全站暂停 503、未命中 404 与兜底 500 在 `/messages*`（含 `/v1`、`/api/v1`、`/messages/count_tokens`）及带 `anthropic-version` 的 `/v1/models*` 上回 Anthropic 形状 `{type:'error', error:{type, message}}`（`error.type` 走 `anthErrorType`：401 `authentication_error` / 403 `permission_error` / 429 `rate_limit_error` / 404 `not_found_error` / 503 `api_error`，`code` 保留便于程序判据）；OpenAI / Google 路径仍保持 `{error:{message,type,code}}` 形状不变（单测回归锁定）。**9084 遗留入口同口径（P5 批 C 项）**：判据与映射抽到 `src/anthropic-error.js` 两进程共用；9084 的 `/v1/messages*` 与带 `anthropic-version` 的 `/v1/models*` 上鉴权 401/403、配额 429、413、404、兜底 500 均为 Anthropic 封套，上游失败按状态码映射 `error.type`（429→`rate_limit_error`、排队/超时→`overloaded_error`），OpenAI / Google 路径形状不变。
 
+**9084 协议面补齐与两进程错误封套（P6 批）**：9084 与 9080 共用 `src/anthropic-models.js`（Anthropic Models 形状/分页）、`src/anthropic-count.js`（Anthropic `count_tokens` 本地估算）、`src/google.js` 的 `toGoogleModel`（Google 清单/单模型形状）与 `src/protocol-error.js`（`googleErrorStatus` / `googleErrorBody` / `isGooglePath`）。9084 新增 Anthropic Models API 形状/分页与单模型检索、Anthropic 三条 `count_tokens` 路径、Google `GET /v1beta/models` / `GET /v1beta/models/{name}` / `:countTokens`；413/502 在两进程都按协议形状出口（OpenAI 路径逐字段不变）。9084 的 401/403/429/404/500 失败请求也落 `requests.jsonl`（`path` 去 query、`error` 记原因），Google 流式 `stream:true` 标记修正，`readBody` 在 `end`/`error`/`aborted` 三路统一 resolve。Google 路径的**鉴权失败**（401/403/429）仍保持原 OpenAI 形状（P5 回归锁住，不要顺手改）。
+
 ### 协议翻译层
 
 - `src/anthropic.js` — Anthropic ↔ OpenAI 双向，含 SSE 状态机

@@ -10,6 +10,8 @@
 
 ### Added
 
+- **9084 遗留入口协议面补齐（P6 批 A/B/C 项）**：9084 现在支持带 `anthropic-version` 的 `GET /v1/models` 返回 Anthropic Models 形状与 `limit`/`after_id`/`before_id` 分页（与 9080 共用 `src/anthropic-models.js`；不带版本头的 OpenAI 形状逐字段不变），并新增 `GET /v1/models/{id}` 单模型检索（OpenAI/Anthropic 双形状、未知 404、坏百分号编码 400）；新增 Anthropic `/v1/messages/count_tokens`、`/messages/count_tokens`、`/api/v1/messages/count_tokens`（共享 `src/anthropic-count.js` 本地估算、零上游零计费）；新增 Google `GET /v1beta/models`、`GET /v1beta/models/{name}`、`POST /v1beta/models/{model}:countTokens`（`toGoogleModel` 抽到 `src/google.js` 单一来源，估算走 `estimateGoogleTokens`；坏百分号编码在 `:generateContent` / `:countTokens` / 单模型检索统一 400；未知 Google 路径 404 回 Google 封套）。新增共享模块 `src/anthropic-models.js`、`src/anthropic-count.js`、`src/protocol-error.js`。
+- **9084 失败请求落请求日志 + Google 流式标记 + readBody 收尾（P6 批 E 项）**：401/403/429/404/500 失败请求现在也落 `requests.jsonl`（`path` 去 query、`error` 记原因、`key_id`/`upstream`/`channel` 照常，密钥/query 不落盘）；Google `streamGenerateContent` 的请求日志 `stream` 标记修正为 `true`（与 9080 同口径）；`readBody` 在 `end`/`error`/`aborted` 三路统一 resolve，客户端中途断开不再悬挂 handler。
 - **Gemini 客户端鉴权兼容（P5 批 A 项）**：`keys.tokenFromHeaders` 新增 `x-goog-api-key`（Gemini SDK / Gemini CLI 默认头）；新增 `keys.tokenFromQuery` 解析 Google REST 的 `?key=` 查询参数。调用处 `tokenFromHeaders(...) || tokenFromQuery(req.url)`——头优先、坏头不回落 query；请求日志只记去 query 的 path，密钥不落盘；9080/9084 CORS 放行 `x-goog-api-key`。此前 Gemini 协议客户端配置 base_url 后第一发即 401（P1-4/P3 补的清单、`:generateContent`、`:countTokens` 全被挡在鉴权段外）。
 - **Google `:embedContent` / `:batchEmbedContents`（P5 批 B 项）**：桥接 WorkBuddy `bge-m3` 嵌入（与 `/v1/embeddings` 同一条上游链路，零新上游）。单条 `{embedding:{values}}`、批量 `{embeddings:[{values}]}`；模型名归一化（`models/`、`workbuddy/` 前缀剥掉，空→`bge-m3`）；`outputDimensionality` 与实际维度不符 400（上游固定 1024 维不降维）；batch 混合模型/维度不一致 400；上游错误沿用 `embeddings.js` 分诊并以 Google 错误封套返回；鉴权段通道归属 `workbuddy`（先于 body.model resolve，绑定通道的 key 不误杀）；`/v1beta/models` 清单不列 `bge-m3`（嵌入与对话两套注册表）。
 - **9084 遗留入口 Anthropic 错误封套（P5 批 C 项）**：`anthErrorType` / `wantsAnthropicErrorShape` 抽到 `src/anthropic-error.js` 两进程共用；9084 的 `/v1/messages*` 与带 `anthropic-version` 的 `/v1/models*` 上鉴权 401/403、配额 429、413、404、兜底 500 均为 Anthropic 形状，上游失败按状态码映射 `error.type`（429→`rate_limit_error`、排队/超时→`overloaded_error`）；OpenAI / Google 路径形状逐字段不变。
@@ -117,6 +119,8 @@
 
 ### Fixed
 
+- **413/502 与 Google 上游失败错误封套按协议统一（P6 批 D 项）**：9080 的 `sendBodyTooLarge` / `sendUpstreamTooLarge` 与 9084 的 `sendBodyTooLarge` 改为按协议形状出口——Anthropic 路径 `{type:'error',error:{type,message}}`、Google 路径 `{error:{code,message,status}}`、OpenAI 路径逐字段保持原样；9084 Google 上游失败按 `src/protocol-error.js` 的 `googleErrorStatus` 映射（429→`RESOURCE_EXHAUSTED`、400→`INVALID_ARGUMENT`、404→`NOT_FOUND`、5xx→`UNAVAILABLE`，不再恒 `UNAVAILABLE`）；9080/9084 未知 Google 路径 404 改 Google 封套。**Google 路径鉴权失败（401/403/429）的既有 OpenAI 形状保持不变**（P5 回归断言锁住）。
+- **9084 Google `:generateContent` 坏百分号编码 500→400（P6 批 C 项）**：路径模型名统一走 try/catch 解码，坏编码回 400 Google `INVALID_ARGUMENT`（与 9080 同口径）。
 - **千问凭证口径统一**（P1-3 立案裁决）：`CLAUDE.md` 的「登录态只读、管理端绝不写入」
   是千问自持化（`0ebffbc`）之前的遗留描述，与 `7b672f7` 移植进来的官方登录态收编写回
   互斥已有六周，且该写回从未进过文档与 CHANGELOG。裁决为**保留写回、收窄边界**：
