@@ -145,20 +145,64 @@ function pickUsage(u) {
 // 让客户端选中一个必失败的模型）。owned_by 同口径。
 // P6-A：与 9080 P4 批同口径——带 anthropic-version 时回 Anthropic Models 形状
 // （分页/游标同 src/anthropic-models.js），不带时 OpenAI 形状逐字段不变。
-function cloudModelRows() {
+function cloudModelRows(apiKey) {
   const cfg = modelmap.load();
   const created = Math.floor(Date.now() / 1000);
   const upstream = new Set(cfg.cloud_upstream);
-  return cfg.cloud_upstream.map((id) => ({
+  let rows = cfg.cloud_upstream.map((id) => ({
     id,
     object: 'model',
     created,
     owned_by: upstream.has(id) ? 'dumate-web' : 'dumate-web-proxy',
   }));
+  // P7-F：与 9080 buildModelRows 的 key 过滤同口径——通道绑定 / model_allowlist /
+  // region 三条约束都在清单与单取生效（被禁模型单取回 404，不泄露存在性）。
+  if (apiKey) {
+    const bound = apiKey.channel || '';
+    const allowlist = Array.isArray(apiKey.model_allowlist)
+      ? apiKey.model_allowlist.map((x) => String(x).trim()).filter(Boolean) : [];
+    const keyRegion = (apiKey.region === 'intl' || apiKey.region === 'cn') ? apiKey.region : '';
+    if (bound || allowlist.length || keyRegion) {
+      const exactAliases = allowlist.filter((x) => !/[*?]/.test(x));
+      rows = rows.filter((m) => {
+        if (bound && bound !== 'dumate') return false;
+        if (allowlist.length) {
+          const direct = keysvc.modelMatches(allowlist, m.id);
+          const aliasHit = !direct && exactAliases.some((x) => modelmap.toCloudModel(x) === m.id);
+          if (!direct && !aliasHit) return false;
+        }
+        if (keyRegion === 'intl') return false; // 搭子纯国内，intl key 不可用
+        return true;
+      });
+    }
+  }
+  return rows;
+}
+
+// P7-F：鉴权段取请求模型名（Google 在 URL 路径、其余在 body.model）。
+// 只有 key 配了 model_allowlist 时才预读 body 并缓存到 req._rawBody（handler 的
+// readBody 直接复用，不二次消费流）；坏 JSON / 过大体返回 null，交给 handler 回 400/413。
+async function authModelFor(key, url, req) {
+  const gm = url.match(/^\/v1beta\/models\/([^:?]+):/);
+  if (gm) {
+    try { return decodeURIComponent(gm[1]); } catch (e) { return null; }
+  }
+  const allow = Array.isArray(key && key.model_allowlist)
+    ? key.model_allowlist.map((x) => String(x).trim()).filter(Boolean) : [];
+  if (allow.length && req.method === 'POST') {
+    const raw = await readBody(req);
+    req._rawBody = raw;
+    if (raw == null) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      return (parsed && typeof parsed === 'object' && parsed.model != null) ? String(parsed.model) : null;
+    } catch (e) { return null; }
+  }
+  return null;
 }
 
 async function handleOpenAIModels(req, res) {
-  const rows = cloudModelRows();
+  const rows = cloudModelRows(req._apiKey || null);
   if (!isAnthropicModelsRequest(req)) {
     return sendJSON(res, 200, { object: 'list', data: rows });
   }
@@ -177,7 +221,7 @@ async function handleOpenAIRetrieveModel(req, res, rawId) {
       error: { message: '模型 id 的百分号编码不合法', type: 'invalid_request_error', code: 'invalid_model_id' },
     });
   }
-  const hit = cloudModelRows().find((m) => String(m.id) === id);
+  const hit = cloudModelRows(req._apiKey || null).find((m) => String(m.id) === id);
   if (!hit) {
     if (anth) return sendJSON(res, 404, anthropicModelErrorBody(404, 'model: ' + id));
     return sendJSON(res, 404, {
@@ -443,14 +487,14 @@ async function handleAnthropicCountTokens(req, res) {
 
 // P6-C：9084 Google 协议面补齐——清单 / 单模型检索 / :countTokens（本地估算零计费）
 async function handleGoogleModels(req, res) {
-  const rows = cloudModelRows();
+  const rows = cloudModelRows(req._apiKey || null);
   return sendJSON(res, 200, { models: rows.map(toGoogleModel) });
 }
 
 async function handleGoogleRetrieveModel(req, res, rawName) {
   const id = decodeModelPath(rawName);
   if (id == null) return sendGoogleError(res, 400, '模型名百分号编码不合法');
-  const hit = cloudModelRows().find((m) => String(m.id) === id);
+  const hit = cloudModelRows(req._apiKey || null).find((m) => String(m.id) === id);
   if (!hit) {
     return sendGoogleError(res, 404, 'models/' + id + ' is not found for API version v1beta, or is not supported for generateContent.');
   }
@@ -623,7 +667,26 @@ const server = http.createServer(async (req, res) => {
       if (!key && ENV_API_KEY && keysvc.tokenMatches(token, ENV_API_KEY)) {
         key = { id: 0, name: 'env:DUMATE2API_KEY', enabled: true };
       }
-      const verdict = keysvc.validate(key, reqlog.clientIP(req), null);
+      // P7-F：把 9080 的三条 key 约束接进 9084——模型白名单（原始名或别名映射命中）、
+      // 通道绑定（9084 只服务搭子通道：POST 模型端点恒 dumate）、区域绑定（intl 不能打
+      // 纯国内搭子；GET 清单不传 channel，约束由 cloudModelRows 过滤表达）。
+      const authModel = await authModelFor(key, url, req);
+      let validateModel = authModel;
+      if (authModel && key && Array.isArray(key.model_allowlist) && key.model_allowlist.length) {
+        const allow = key.model_allowlist.map((x) => String(x).trim()).filter(Boolean);
+        if (allow.length && !keysvc.modelMatches(allow, authModel)) {
+          const cm = modelmap.toCloudModel(authModel);
+          if (cm && keysvc.modelMatches(allow, cm)) validateModel = cm;
+        }
+      }
+      const isModelPost = req.method === 'POST' && (
+        url === '/v1/chat/completions'
+        || url === '/v1/messages' || url === '/messages' || url === '/api/v1/messages'
+        || url === '/v1/messages/count_tokens' || url === '/messages/count_tokens' || url === '/api/v1/messages/count_tokens'
+        || /^\/v1beta\/models\/[^:?]+:(?:generateContent|streamGenerateContent|countTokens)$/.test(url)
+      );
+      const reqChannel = isModelPost ? 'dumate' : '';
+      const verdict = keysvc.validate(key, reqlog.clientIP(req), validateModel, reqChannel);
       if (!verdict.ok) {
         // 配额超限 429 化（与 9080 同口径）：客户端对 429 自动退避重试
         if (verdict.reason === 'quota_exceeded') {
