@@ -288,6 +288,10 @@ const routes = [
             session_key: s.session_key,
             turns: s.turns,
             failed: s.failed,
+            // P23-3：cancelled 从 P21-2 起就在 s 上累加，却一直没进响应对象——
+            // 「客户端取消单列」在会话页等于没生效（turns 与 failed 之间差一截，
+            // 界面把取消算成成功之外的空档）。结构与列表页 /v1/usage 对齐。
+            cancelled: s.cancelled,
             tokens: s.tokens,
             account_count: s.accounts.size,
             // 按相邻轮次实际账号变化计数；有轮次缺账号时无法确认完整次数。

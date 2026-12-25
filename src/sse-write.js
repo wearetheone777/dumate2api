@@ -131,6 +131,31 @@ function infoKeepaliveGraceMs() {
 }
 
 /**
+ * 非流式 1xx 保活的开关（P23-1）。
+ *
+ * 为什么需要开关：2026-12-25 用**真实客户端**逐个实测验出 python 那一栈
+ * （标准库 http.client → urllib3 2.x → requests 2.31）把 **102 当成最终响应**：
+ * 200~300ms 就返回 status=102 + 空正文，请求等于失败。这是客户端违反 RFC 9110
+ * （1xx 必须忽略、不得当最终响应），不是网关违反协议——curl 8.5 / GNU wget /
+ * Node http / undici 全部正常（证据见 docs/LANDING-2026-12-25-P23.md）。
+ *
+ * 但「部署里恰好有 python 客户端」是真实场景，而**降低频率救不了它**（只要发过
+ * 一个 1xx 就够它提前结束），所以只能给一个能整段关掉的开关：
+ *
+ *   DUMATE_INFO_KEEPALIVE_NONSTREAM=0|off|false|no → 非流式不再发任何 1xx
+ *   缺省 / 1 / on / 其它值 → 保持 P22 口径（开）
+ *
+ * 作用域只到 startDeferredInfoKeepalive（非流式）；流式那份 startInfoKeepalive
+ * 是 P20/P21 的既定口径（客户端本来就在吃 SSE），不受这个开关管。
+ */
+function nonStreamKeepaliveEnabled() {
+  const raw = process.env.DUMATE_INFO_KEEPALIVE_NONSTREAM;
+  const v = String(raw == null ? '' : raw).trim().toLowerCase();
+  if (v === '') return true;
+  return !(v === '0' || v === 'off' || v === 'false' || v === 'no');
+}
+
+/**
  * P22-1：**非流式**长等待的 1xx 保活。判据、自停条件与流式那份完全一致（同一个
  * startInfoKeepalive），只多一个「延迟启动」窗口：
  *
@@ -143,6 +168,9 @@ function infoKeepaliveGraceMs() {
  * 窗口内请求正常结束 → stop() 清掉刚起的定时器，一个字节都不多发。
  */
 function startDeferredInfoKeepalive(res, opts = {}) {
+  // P23-1：整段关掉时返回**同形状的 no-op 句柄**（stop 可随时调、graceMs 照报），
+  // 调用点（9080 一处 + 9084 三处）不需要知道开关存在。
+  if (!nonStreamKeepaliveEnabled()) return { stop() {}, ms: 0, graceMs: 0, disabled: true };
   return startInfoKeepalive(res, Object.assign({}, opts, {
     graceMs: opts.graceMs != null ? opts.graceMs : infoKeepaliveGraceMs(),
   }));
@@ -151,4 +179,5 @@ function startDeferredInfoKeepalive(res, opts = {}) {
 module.exports = {
   safeWriteHead, safeWrite, safeEnd, safeInfo,
   startInfoKeepalive, infoKeepaliveGraceMs, startDeferredInfoKeepalive,
+  nonStreamKeepaliveEnabled,
 };

@@ -85,7 +85,17 @@ async function buildKeyUsage(req) {
       total_tokens: hit.reduce((s, r) => s + (Number(r.total_tokens) || 0), 0),
     };
     // 最近一次请求时刻：对账时回答「这个 key 还活着吗」
-    out.last_request_at = hit.length ? Math.max(...hit.map((r) => Number(r.ts) || 0)) : null;
+    // P23-2：原写法 Math.max(...hit.map(...)) 是**展开传参**，参数个数有上限
+    // （实测 Node v26.13.1：默认栈 125470、--stack-size=600 时 76318、深栈再降），
+    // 越界抛 RangeError: Maximum call stack size exceeded → 端点 500。
+    // 账本轮转上限 32MB、最短一行 348B → 单 key 最多约 9.6 万行，与 7.6 万~12.5 万
+    // 的上限区间重叠（小栈/深栈部署会真触发）。改成单次遍历取最大：
+    // 语义与 Math.max(...hit.map((r) => Number(r.ts) || 0)) 逐字等价——
+    // 缺失/非法 ts 落成 0（Number(r.ts) || 0），空窗口仍回 null，重复值不变。
+    out.last_request_at = hit.length ? hit.reduce((max, r) => {
+      const t = Number(r.ts) || 0;
+      return t > max ? t : max;
+    }, -Infinity) : null;
     return out;
   };
   // 额度视图故障不影响自查响应（与配额面 fail-open 同口径）：回 null + 说明
