@@ -21,16 +21,24 @@
 | `/v1/voice/polish` 真机 401 | 协议已就绪，上游按账号/灰度开放；开放即用 | `src/qwenwork/voice.js` |
 | 需要官方机器身份的端点 | 订阅周期 `/algo/api/v3/user/status`、隐藏推理模型 —— device flow 账号不带 machine_id/machine_token，需真实指纹 | `CLAUDE.md`「调研缓办清单」 |
 | 平台能力边界 | TRAE `remote.js` / `solo.js` 两条子链路图像仍是占位降级；千问办公图像为文本槽占位（Qoder 已走 `imageUrls`） | `README.md` 图像输入说明 |
+| 可选后续（P8 探针记录，未立项） | `/health` 恒 200 且 `status:'ok'`，未暴露 `gatewayPaused` 字段（P7 有意语义，加字段需同步监控口径）；`body-limit.drainMs()` 仍用 `parseInt`（`DUMATE_BODY_DRAIN_MS=12abc` 取 12），与 `env-num.intEnv` 严格口径不一致（仅影响排空等待时长） | `src/server.js` `/health`、`src/body-limit.js` |
 
 ## 本地领先远端（未推送，全部只在本地）
 
-- `develop` 已本地快进合入 P2–P7 链（P6 批 + P7 批 `feat/p7-gateway-hardening-20261225`；当前 @ 本地 `develop` 最新提交，仍未 push）；P6/P7 工作树（`.worktrees/feat-p6-protocol-parity-20261225`、`.worktrees/feat-p7-gateway-hardening-20261225`）保留未删。
+- `develop` 已本地快进合入 P2–P8 链（P6 批 + P7 批 `feat/p7-gateway-hardening-20261225` + P8 批 `feat/p8-gateway-semantics-20261225`；当前 @ 本地 `develop` 最新提交，仍未 push）；P6/P7/P8 工作树（`.worktrees/feat-p6-protocol-parity-20261225`、`.worktrees/feat-p7-gateway-hardening-20261225`、`.worktrees/feat-p8-gateway-semantics-20261225`）保留未删。
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
 
+- **P8 批网关语义一致性（2026-12-25，分支 `feat/p8-gateway-semantics-20261225` / `.worktrees/feat-p8-gateway-semantics-20261225`）**：
+  - 路由组 × Key 约束同口径：`keys.keyAllowsTarget/keyTargetsReason`、`router.resolveWithGroup({key})` 按 channel/model_allowlist/region 过滤成员、组名鉴权走成员联合判定、清单按 key 收窄组与成员、`dispatchDirect` 换成员重过约束并跳过非直连成员（修掉 dumate→qwenwork 误路由）；
+  - `key-quota` 跨进程落盘改为 filelock 锁内「读磁盘 + 本进程增量合并 + 唯一 tmp 原子替换」（新增 `flushNow()`），修复 9080/9084 双进程后写者整份覆盖丢计数；
+  - `account_allowlist` 在搭子（web-pool/fallback-web/9080/9084）与千问/Qoder/TRAE（channel-pool）生效，全被挡回 403（此前仅 WorkBuddy 生效）；
+  - Key 生命周期：`expires_at` 归一（ms / 数字串 / ISO 日期，非法值管理端 400；存量非法值 fail-closed）、`isExpired` 统一校验与父子级联；配额 429 两进程都带 `Retry-After` 头；
+  - Qoder 瞬时重试改走 `channelPool.pickRetryCandidate`（保留 acquire/markPicked/sticky/白名单，只绕冷却），修复手工构造 sel 导致在途帽失效与 release 误减。
+  详见 `docs/LANDING-2026-12-25-P9.md`。
 - **P7 批网关边界加固与 9084 行为同口径（2026-12-25，分支 `feat/p7-gateway-hardening-20261225` / `.worktrees/feat-p7-gateway-hardening-20261225`）**：
   - 9080 失败请求落日志（鉴权 401/403、配额 429、重复 `/v1` 404、未知/Google 404、暂停 503、兜底 500；path 去 query、error 记原因）；
   - 入站 JSON 顶层必须非数组对象 + 协议字段类型校验（共享 `src/inbound-shape.js`，400 各协议形状，不再 500）；

@@ -10,6 +10,9 @@
 
 ### Added
 
+- **路由组 × Key 约束同口径 + 换成员安全（P8 批 A 项）**：新增 `keys.keyAllowsTarget` / `keys.keyTargetsReason`（channel / model_allowlist / region 单一判据）；`router.resolveWithGroup(model,{key})` 在可用性判定前过滤不允许成员并记录 `key_*` 跳过原因，组名鉴权按成员联合判定（dumate key 不再被组带去 qwenwork、qoder key 走 qoder 成员的组不再误 403）；`buildModelRows` 路由组按 Key 收窄成员/空组不列；`dispatchDirect` 运行时换成员重过 Key 约束并跳过非直连成员（修掉 dumate 成员误交 `handleDirectChannel` 兜底成 qwenwork 的错通道路由）。
+- **account_allowlist 全通道生效（P8 批 C 项）**：此前 `keys.accountAllowed` 仅在 WorkBuddy 接线，搭子与千问/TRAE/Qoder 的 `account_allowlist` 被静默忽略。现 `channel-pool` 新增 `filterCandidatesByKey` / `accountAllowlistError`（pickCandidate / availability / 新重试选号共用），千问/Qoder/TRAE 传 `opts.key` 并在白名单挡空时抛 403；`web-pool` 的 `pick` 过滤、`callWithFailover/callStreamWithFailover` 入口挡空直接 403 不外呼，`fallback-web`/`server.js`/`web-gateway.js`（三处）透传 key。
+- **配额 429 附带 Retry-After 头（P8 批 D 项）**：9080/9084 的 Key 每日配额超限 429 按 `reset_at` 计算 `Retry-After`（秒，至少 1），body 保留 `reset_at`；`sendGatewayError`/`sendProtocolError` 支持 `opts.headers` 透传。
 - **9080 失败请求落日志（P7 批 A 项）**：鉴权失败（401/403）、配额 429、重复 `/v1` 404、未知/Google 404 与兜底 500 现在也落 `requests.jsonl`（`path` 去 query、`error` 记原因、`res._logged` 防重复，`?key=` 不落盘），与 9084 P6-E 同口径。
 - **网关 5xx/503 Google 封套 + 9084 全站暂停闸门（P7 批 D 项）**：`src/protocol-error.js` 新增 `gatewayErrorBody` 统一 9080/9084 网关自身错误封套——Google 路径的 500/503 改回 `{error:{code,message,status}}`，401/403/429 保持 P5 锁定的 OpenAI 形状；9084 接入 `traeRuntime.gatewayPaused` 全站暂停（/health 豁免、落 `service_paused` 日志）。
 - **9084 Key 约束与模型发现同口径（P7 批 F 项）**：9084 鉴权段接入 `channel` / `model_allowlist`（原始名或 `toCloudModel` 别名命中）/ `region` 三条约束，POST 模型端点归 `dumate` 通道；清单与单模型检索（OpenAI/Anthropic/Google）按同一份过滤（被禁单取 404），绑到别的通道的 key 不再能绕过 9084 消耗搭子额度。
@@ -122,6 +125,9 @@
 
 ### Fixed
 
+- **key-quota 跨进程账本丢计数（P8 批 B 项）**：5 秒防抖落盘改为 `filelock.withLock` 锁内「读磁盘 + 本进程 pending 增量合并 + 唯一 tmp 原子替换」，成功后清空 pending（新增 `flushNow()`，跨天重置旧增量）；9080/9084 双进程并发写不再后写者整份覆盖先写者（实测两进程各 10 次落到磁盘只剩 10）。
+- **Key 过期时间形同虚设（P8 批 D 项）**：`expires_at` ISO/字符串值此前被 `Date.now() > expires_at` 静默判成永不过期；新增 `keys.normalizeExpiresAt`（ms / 数字串 / ISO 日期，非法值 create/update 抛错由管理端回 400）与 `isExpired`（存量非法值 fail-closed），validate、父子 Key 级联与 `admin/routes/keys.js` 的 `parent_revoked` 统一使用。
+- **Qoder 瞬时重试绕过池在途记账（P8 批 E 项）**：瞬时重试分支此前 `tried.clear()` 后手工构造 `sel={account,uid}`（不 `pool.acquire`/`markPicked`），`finally` 的 `release` 会误减并发名额；新增 `channel-pool.pickRetryCandidate`（保留在途帽/选号记账/粘性/账号白名单，只绕过冷却），Qoder 改为调用它。
 - **入站 JSON 顶层与协议字段类型校验（P7 批 B 项）**：`src/inbound-json.js` 要求顶层为非数组对象，`null`/数组/字符串/数字不再交给 handler 解引用成 500；新增共享 `src/inbound-shape.js` 校验 Anthropic/OpenAI/Responses/Google 的 `messages`/`system`/`contents`/`parts`/`tools`/`generationConfig` 等类型，9080/9084 统一按协议形状回 400（含 count_tokens、Google `:generateContent` / `:countTokens`）。
 - **数值上限配置校验 + 9084 body-limit 同源 + 413 稳定送达（P7 批 C 项）**：新增 `src/env-num.js` 的 `intEnv`，非法 `DUMATE_MAX_BODY_MB` / `DUMATE_MAX_UPSTREAM_MB` / `DUMATE_MIN_MAX_TOKENS` / `DUMATE_MAX_MAX_TOKENS` / `DUMATE_UPSTREAM_TIMEOUT_MS` / `DUMATE_LAG_WARN_MS` 回落默认而不是 NaN（此前 NaN 会让请求体/上游响应上限静默失效）；9084 改用共享 `src/body-limit.js`（删除本地 parseInt 实现，413 带 `Connection: close`、`error`/`aborted` 收尾）；`waitForBodyEnd` 在回 413 前最多等 100ms 排空，避免大包上传时内核 RST 吞掉 413。
 - **流式响应写入安全守卫（P7 批 E 项）**：新增 `src/sse-write.js`（`safeWriteHead`/`safeWrite`/`safeEnd`），9084 三路流式输出与 `sendJSON`、9080 `src/google.js` 的 `translateStreamToGoogle` 接入；客户端中途断开（`writableEnded`/`destroyed`）后收尾不再抛 `ERR_STREAM_WRITE_AFTER_END` 一类未捕获异常，`onDone`/埋点仍只收尾一次。
