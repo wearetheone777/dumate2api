@@ -72,4 +72,21 @@ function gatewayErrorBody(req, url, status, opts = {}) {
   };
 }
 
-module.exports = { googleErrorStatus, googleErrorBody, isGooglePath, gatewayErrorBody };
+
+// P9-A：路由组全成员不可用（resolveWithGroup 返回 errorStatus 503，暂时性故障）
+// 的错误封套。复用 gatewayErrorBody 的服务端错误类型——OpenAI 5xx→api_error、
+// Google 503→UNAVAILABLE、Anthropic→anthErrorType(503)（api_error），不再误用
+// 客户端错误类型 invalid_request_error / INVALID_ARGUMENT（按 type/status 分流
+// 的客户端会把暂时性不可用当成请求本身有问题）。
+function routeGroupErrorBody(req, url, message) {
+  const msg = String(message || '').slice(0, 500);
+  if (wantsAnthropicErrorShape(req, url)) {
+    return { type: 'error', error: { type: anthErrorType(503, msg), message: msg } };
+  }
+  if (isGooglePath(url)) {
+    return googleErrorBody(503, msg);
+  }
+  return { error: { message: msg, type: 'api_error', code: 503 } };
+}
+
+module.exports = { googleErrorStatus, googleErrorBody, isGooglePath, gatewayErrorBody, routeGroupErrorBody };

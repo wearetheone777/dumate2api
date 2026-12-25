@@ -5,7 +5,7 @@ const { mapModel, anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = requ
 const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error');
 const { isAnthropicModelsRequest, toAnthropicModel, anthropicModelErrorBody, sliceAnthropicModels } = require('./anthropic-models');
 const { estimateTokens, estimateAnthropicTokens } = require('./anthropic-count');
-const { googleErrorBody, googleErrorStatus, isGooglePath, gatewayErrorBody } = require('./protocol-error');
+const { googleErrorBody, googleErrorStatus, isGooglePath, gatewayErrorBody, routeGroupErrorBody } = require('./protocol-error');
 const { googleToOpenAI, openAIToGoogle, translateStreamToGoogle, estimateGoogleTokens,
   normalizeEmbedModel, parseGoogleEmbedRequest, openAIEmbedToGoogle, toGoogleModel } = require('./google');
 const { responsesToOpenAI, openAIToResponse, translateStreamToResponses } = require('./responses');
@@ -2423,6 +2423,7 @@ async function handleOpenAIChat(req, res) {
   if (route.error) {
     // 未知前缀/未知通道也落一行：否则「这个模型名为什么 400」在日志里同样查不到
     logGateReject(req, res, startedAt, info, route.errorStatus || 400, route.channel || '', route.error);
+    if (route.errorStatus === 503) return sendJSON(res, 503, routeGroupErrorBody(req, req.url, route.error));
     return sendJSON(res, route.errorStatus || 400, { error: { message: route.error, type: 'invalid_request_error', code: route.errorStatus || 400 } });
   }
   // dumate-points 伪模型（2026-11-07 融合项 P0-1）：拦截在 availability 之前
@@ -2799,6 +2800,7 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
   noteRouteGroup(req, res, route);
   if (route.error) {
     logGateReject(req, res, startedAt, info, route.errorStatus || 400, route.channel || '', route.error);
+    if (route.errorStatus === 503) return sendJSON(res, 503, routeGroupErrorBody(req, req.url, route.error));
     return sendJSON(res, route.errorStatus || 400, { error: { message: route.error, code: route.errorStatus || 400, status: 'INVALID_ARGUMENT' } });
   }
   const avail = router.availability(route.channel);
@@ -3055,6 +3057,7 @@ async function handleAnthropicMessages(req, res) {
   noteRouteGroup(req, res, route);
   if (route.error) {
     logGateReject(req, res, startedAt, info, route.errorStatus || 400, route.channel || '', route.error);
+    if (route.errorStatus === 503) return sendJSON(res, 503, routeGroupErrorBody(req, req.url, route.error));
     return sendJSON(res, route.errorStatus || 400, { type: 'error', error: { type: 'invalid_request_error', message: route.error } });
   }
   // dumate-points 伪模型（2026-11-07 融合项 P0-1）：Claude Code 全程走本入口，
