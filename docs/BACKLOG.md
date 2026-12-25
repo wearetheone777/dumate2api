@@ -9,7 +9,6 @@
 | 事项 | 现状与阻塞 | 入口 |
 |---|---|---|
 | **P25 新登记：合并读数的 5 秒残余窗口** | P25-2 把 `/v1/usage` 的额度视图改成「`key-quota.json` 落盘账本 + 本进程 pending」，跨进程偏低已消除；但**另一进程最近一个防抖周期（5 秒）内还没落盘的增量**仍看不到（`quota_note` 已如实说明这一点）。彻底消除要让两进程共享内存/实时 IPC，收益远小于引入的复杂度与故障面 | docs/LANDING-2026-12-25-P25.md |
-| **P25 新登记：admin/router.js 路径参数解码同类问题** | `find()` 里 `params: m.slice(1).map(decodeURIComponent)` 对非法百分号编码同样抛 `URIError` → 500 `internal_error`，与 P25-3 修掉的查询串问题同类。P25 按「只修一处」纪律只改 `admin/routes/reqlogs.js` 的参数取值；router 是全管理端共用入口，还需定「坏路径段回 400 还是当未匹配（404）」 | docs/LANDING-2026-12-25-P25.md |
 | **v2.5.1 发版决策** | 17 处角色守卫极性反转已修在本地（v2.5.0 带病发布：admin 写入口点了没反应、viewer 绕过前端守卫）。是否打补丁版 / 何时推送 PR 合并，需用户明确授权；本仓库约定 push/PR/tag 都要用户点头 | `docs/LANDING-2026-12-24-P2.md` |
 | **P2-6 交互窗口节流** | 账号级 90s 窗口 + 同 `session_key` 豁免 + 排队上限。文档要求**先打一次真机探针确认窗口语义（需授权）**；跨进程（网关/管理端）复杂度高，且 P1-1 的闸门只能摊平不能排队 | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-6（本地底稿） |
 | **P2-5 剩余真机项** | 四协议入口 + 单模型 + Google countTokens 的未鉴权 401 已补进 `verify-live-smoke.js`（零计费）；真调模型的 `verify-ccswitch.js` 仍只在有网关且 `--live` 时跑，9084 真机冒烟按「在跑才验」跳过 | `docs/TEST-INDEX.md` 的 verify-live-smoke 条 |
@@ -20,6 +19,7 @@
 
 | 缺口 | 说明 | 代码位置 |
 |---|---|---|
+| **P26 新登记：非请求面的 `new Date(x).toISOString()`** | `new Date(坏串).toISOString()` 抛 `RangeError: Invalid time value`，会让端点 500。P26 盘点的范围是「URL/query/body 的用户输入」，这两处输入是账号库/保活状态文件（手改坏才触发），按「只修一处稳健性」纪律未改；将来动这两处时顺手加 `Number.isFinite` 守卫即可（`system.js` 已是这个写法） | `src/admin/routes/qwenwork.js:841,842`、`src/admin/routes/keepalive.js:67,68` |
 | `/v1/files/upload` 的 `file_uuid` | 需 ACP 会话下发，端点形状可用但对话中无法引用已上传文件 | `src/server.js` 的 `handleFileUpload` |
 | `/v1/voice/polish` 真机 401 | 协议已就绪，上游按账号/灰度开放；开放即用 | `src/qwenwork/voice.js` |
 | 需要官方机器身份的端点 | 订阅周期 `/algo/api/v3/user/status`、隐藏推理模型 —— device flow 账号不带 machine_id/machine_token，需真实指纹 | `CLAUDE.md`「调研缓办清单」 |
@@ -34,12 +34,19 @@
 - P22 批（`feat/p22-20251225` / `.worktrees/feat-p22-20251225`）合回后 `develop` 领先 `origin/develop` **87** 个提交（85 + 本批 2），仍未 push。
 - P23 批（feat/p23-20251225 / .worktrees/feat-p23-20251225）合回后 develop 领先 origin/develop **89** 个提交（87 + 本批 2），仍未 push。
 - P25 批（feat/p25-20251225 / .worktrees/feat-p25-20251225）合回后 develop 领先 origin/develop **95** 个提交（93 + 本批 2），仍未 push。
+- P26 批（feat/p26-20251225 / .worktrees/feat-p26-20251225）合回后 develop 领先 origin/develop **97** 个提交（95 + 本批 2），仍未 push。
 - P9–P20 各批工作树（`.worktrees/feat-p9-*` … `.worktrees/feat-p20-20251225`）仍在本地，分支保留未删；P20 合回后 `develop` 领先 `origin/develop` **82** 个提交，仍未 push。
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
+- **P26 批：管理端输入面的抛错入口 + 请求错/服务错分类 + 用量统计的 499 口径（2026-12-25，分支 feat/p26-20251225 / .worktrees/feat-p26-20251225）**：
+  - 条目①（P25 登记的 router 路径参数同类问题）：盘点 admin 侧「用户输入 → 会抛错的内置函数」共 51 处 `decodeURIComponent`（50 处会把坏编码变 500，含 Cookie 解析与路径段）；新增 `src/admin/qs.js`（`safeDecode` / `decodeParam`），40 处 query/Cookie + `router.find` 全部换掉，`reqlogs` 的实现收口进同一模块；另五类内置函数逐类判死（请求体 JSON.parse 已有 400、磁盘/上游解析全有 catch、`path.*` 有白名单/常量表、`new RegExp` 模式全是常量、`parseInt`/`Date.parse` 不抛）；
+  - 条目②（异常封装口径）：`RequestError` + `classifyError` + `router.sendError` 唯一出口——请求体超限 413 `body_too_large`、漏网 URIError 400 `invalid_encoding`，未知异常仍 500 `internal_error`，**字段形状不动**；
+  - 条目③（一处稳健性）：`admin/routes/stats.js` 把 499（客户端中断）算成 failed，与请求日志页/Key 自查矛盾 → 同判并单列 `cancelled`，无 499 时数值逐字不变；
+  - 查证但不成立：`new RegExp` 注入面、备份/配置导入的路径穿越、`storage.js` 的清理白名单（已防护）、`parseInt`/`Date.parse` 坏值、坏路径段应回 404（不采纳）；
+  详见 docs/LANDING-2026-12-25-P26.md。
 - **P25 批：轮转路径的平台分隔符 + 额度视图跨进程合并读数 + reqlogs 参数解码（2026-12-25，分支 feat/p25-20251225 / .worktrees/feat-p25-20251225）**：
   - 条目①（P24 登记：rotated_file 反斜杠）：`src/admin/routes/reqlogs.js` 写死反斜杠拼归档路径，Linux/WSL 下返回 `/…/data` + 反斜杠 + `requests.jsonl.1` —— 既非 POSIX 正斜杠、也不是磁盘真实位置（轮转用 `path.join(LOG_DIR, FILE + '.1')`），`existsSync` 为 false。改为 `rotatedPathOf()` 按主机规则拼接（展示即落位），归档名从新导出的 `reqlog.FILE` 派生；轮转逻辑、文件名、容量与清理一字未动。补 2 项（含注入 `path.posix` / `path.win32` 覆盖两种分隔符）；
   - 条目②（P24 登记：额度视图跨进程偏低）：口径只读确认「谁写/谁读/桶在哪」——两个网关都写（`keys.validate → check`、`reqlog.record → addTokens`），`/v1/usage` 读本进程内存，管理端 keys 视图读磁盘，桶落盘在 `data/key-quota.json`（P8-B 锁内增量合并）。两端口实测（9080 三发 + 9084 一发，真值 4）：修前 3 与 1。修法**复用落盘文件**（不新造存储）：`readTodayMerged` = 磁盘 + pending，与 `todayOf` 逐维 max 保底；补 4 项（单进程逐字不变）+ 两端口 1 项（修前验红）。残余 5 秒窗口如实写进 `quota_note` 并登记；
