@@ -195,10 +195,12 @@ const routes = [
         region: region || undefined,
         // 回显会话筛选：界面据此显示「只看会话 xxx · 取消」的可取消标记
         session: sessionRaw || undefined,
-        // 提示数据源滚动：日志超 32MB 会轮转，太老的记录可能已被移到 .1
+        // P24-2：容量数字由 reqlog.MAX_BYTES 派生，不抄第二遍；同时写出字节数
+        // （MB 是 10^6 还是 2^20 的歧义，正是这批任务书把 32MB 读成 0MB 的由来）。
+        // 提示数据源滚动：日志超上限会轮转，太老的记录可能已被移到 .1
         rotated_file: `${reqlog.LOG_DIR}\\requests.jsonl.1`,
         retention: reqlog.retentionOf(),
-        note: `记录由网关逐条落盘，主文件最多 ${Math.round(32 * 1024 * 1024 / 1024 / 1024)}MB；`
+        note: `记录由网关逐条落盘，主文件最多 ${Math.round(reqlog.MAX_BYTES / (1024 * 1024))}MB（${reqlog.MAX_BYTES} 字节）；`
           + '归档 .1 可配置天数/行数上限，老记录可能已被清理。',
       });
     },

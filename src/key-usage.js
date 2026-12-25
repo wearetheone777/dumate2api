@@ -75,7 +75,15 @@ async function buildKeyUsage(req) {
     // 取消、在 /v1/usage 显示失败，用户按一次 Esc 失败率就往上跳一格。
     // 这里改成同口径：failed 排除 499，499 单列 cancelled（字段是**新增**的，
     // 其余字段的语义与数值不变）。
-    const failedRows = hit.filter((r) => Number(r.status) >= 400 && Number(r.status) !== 499);
+    // P24-3：status 0 = 上游还没产出响应就断了（「中断」）。管理端请求日志页
+    // 历来把它算 err（reqlogs.js 的 err 判据是 status >= 400 || status === 0）；
+    // 这里原先只判 >= 400，于是中断行在 ok / failed / cancelled 三个桶里一个都
+    // 不进 —— requests - failed - cancelled 大于真实成功数，这条请求被读成「成功」。
+    // 与 P22-3 修 499 同一动机：同一条账本行在两个页面必须同判。
+    const failedRows = hit.filter((r) => {
+      const s = Number(r.status);
+      return (s >= 400 || s === 0) && s !== 499;
+    });
     const out = {
       requests: hit.length,
       failed: failedRows.length,
