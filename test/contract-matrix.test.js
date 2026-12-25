@@ -165,7 +165,7 @@ function todoOpt(cell) {
 }
 
 function runCell(t, cell, fn) {
-  return t.test(cell, todoOpt(cell), async () => cm.withCell(cell, fn));
+  return t.test(cell, todoOpt(cell), cm.withCell(cell, fn));
 }
 
 // 13 个错误场景（entry × protocol × scenario），每条都校验状态码 + 封套内容（不是只看 200/403）。
@@ -327,7 +327,7 @@ const SCENARIOS = [
 
 // ============================ 1. 主矩阵（正常态两入口） ============================
 
-test('跨协议契约矩阵（9080 × 9084 × OpenAI / Anthropic / Google，136 格）', async (t) => {
+test('跨协议契约矩阵（9080 × 9084 × OpenAI / Anthropic / Google）', async (t) => {
   const data9080 = makeData('9080');
   const data9084 = makeData('9084');
   const s9080 = await startEntry('9080', data9080);
