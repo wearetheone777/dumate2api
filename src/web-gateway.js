@@ -23,7 +23,7 @@ const { anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = require('./ant
 const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error');
 const { isAnthropicModelsRequest, toAnthropicModel, anthropicModelErrorBody, sliceAnthropicModels } = require('./anthropic-models');
 const { estimateAnthropicTokens } = require('./anthropic-count');
-const { googleErrorBody, isGooglePath, gatewayErrorBody } = require('./protocol-error');
+const { googleErrorBody, isGooglePath, gatewayErrorBody, upstreamErrorBody, retryAfterHeaders } = require('./protocol-error');
 const traeRuntime = require('./trae-runtime');
 const { estimateGoogleTokens, toGoogleModel } = require('./google');
 const { resolveMaxTokens } = require('./budget');
@@ -31,6 +31,7 @@ const { resolveMaxTokens } = require('./budget');
 const { parseJsonBody, invalidJsonMessage } = require('./inbound-json');
 const { validateAnthropicBody, validateOpenAIBody, validateGoogleBody } = require('./inbound-shape');
 const bodyLimit = require('./body-limit');
+const { buildKeyUsage } = require('./key-usage');
 const { safeWriteHead, safeWrite, safeEnd } = require('./sse-write');
 
 const PORT = parseInt(process.env.DUMATE_WEB_GATEWAY_PORT || '9084', 10);
@@ -267,13 +268,11 @@ async function handleOpenAIChat(req, res) {
 
   if (!r.ok) {
     logRequest(req, res, startedAt, info, r.status, null, { error: r.error });
-    return sendJSON(res, r.status, {
-      error: {
-        message: r.error,
-        type: 'api_error',
-        details: r.errors || undefined,
-      },
-    });
+    // P13-2：上游失败封套与 9080 同口径——稳定 code + 429 映射 rate_limit_error
+    // 并转出 Retry-After（callWithFailover 已给出 retryAfterMs）。
+    const out = upstreamErrorBody(req, req.url, r.status, r.error);
+    if (r.errors) out.body.error.details = r.errors;
+    return sendJSON(res, out.status, out.body, retryAfterHeaders(r.retryAfterMs));
   }
 
   if (reqBody.stream) {
@@ -359,11 +358,10 @@ async function handleAnthropicMessages(req, res) {
   if (!r.ok) {
     logRequest(req, res, startedAt, info, r.status, null, { error: r.error });
     // 上游失败按状态码映射 error.type（429→rate_limit_error、排队/超时→overloaded_error…），
-    // 不再一律 api_error：客户端靠它决定要不要退避重试
-    return sendJSON(res, r.status, {
-      type: 'error',
-      error: { type: anthErrorType(r.status, r.error), message: r.error },
-    });
+    // 不再一律 api_error：客户端靠它决定要不要退避重试。P13-2：补稳定 code 与 Retry-After。
+    // req.url 在单测直调 handler 时可能缺省，这里按本 handler 的协议兜底。
+    const out = upstreamErrorBody(req, req.url || '/v1/messages', r.status, r.error);
+    return sendJSON(res, out.status, out.body, retryAfterHeaders(r.retryAfterMs));
   }
 
   if (anthropicReq.stream) {
@@ -580,7 +578,8 @@ async function handleGoogleGenerate(req, res, pathModel, isStream) {
 
   if (!r.ok) {
     logRequest(req, res, startedAt, info, r.status, null, { error: r.error });
-    return sendJSON(res, r.status, googleErrorBody(r.status, r.error));
+    // P13-2：Google 形状不变（error.code 是 HTTP 数值），补 429 的 Retry-After。
+    return sendJSON(res, r.status, googleErrorBody(r.status, r.error), retryAfterHeaders(r.retryAfterMs));
   }
 
   const j = r.json || {};
@@ -690,7 +689,10 @@ const server = http.createServer(async (req, res) => {
         || /^\/v1beta\/models\/[^:?]+:(?:generateContent|streamGenerateContent|countTokens)$/.test(url)
       );
       const reqChannel = isModelPost ? 'dumate' : '';
-      const verdict = keysvc.validate(key, reqlog.clientIP(req), validateModel, reqChannel);
+      // P13-1：GET /v1/usage 豁免每日配额（与 9080 P2-1 同口径）——超限的 key
+      // 必须还能查「为什么被限流」，且查询本身不占配额。
+      const quotaExempt = url === '/v1/usage' && req.method === 'GET';
+      const verdict = keysvc.validate(key, reqlog.clientIP(req), validateModel, reqChannel, { quotaExempt });
       if (!verdict.ok) {
         // 配额超限 429 化（与 9080 同口径）：客户端对 429 自动退避重试
         if (verdict.reason === 'quota_exceeded') {
@@ -710,6 +712,12 @@ const server = http.createServer(async (req, res) => {
         });
       }
       req._apiKey = key;
+    }
+
+    // P13-1：Key 自查用量（与 9080 同一份 buildKeyUsage；README 声明同名端点同口径）
+    if (url === '/v1/usage' && req.method === 'GET') {
+      const out = await buildKeyUsage(req);
+      return sendJSON(res, out.status, out.body);
     }
 
     if (url === '/v1/models' && req.method === 'GET') return await handleOpenAIModels(req, res);

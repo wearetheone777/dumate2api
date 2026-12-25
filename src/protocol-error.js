@@ -89,4 +89,38 @@ function routeGroupErrorBody(req, url, message) {
   return { error: { message: msg, type: 'api_error', code: 503 } };
 }
 
-module.exports = { googleErrorStatus, googleErrorBody, isGooglePath, gatewayErrorBody, routeGroupErrorBody };
+
+// P13-2：上游失败（429 限流 / 5xx / 上游业务失败）的跨入口统一封套。
+// 同一类失败在 9080/9084、三协议下都要有稳定 code（rate_limit_exceeded /
+// upstream_error）与可读 message；429 的 Retry-After 由 retryAfterHeaders 从
+// 上游给的 retryAfterMs 换算，客户端才能按服务端说的时长退避。
+function upstreamFailureCode(status) {
+  return (Number(status) || 0) === 429 ? 'rate_limit_exceeded' : 'upstream_error';
+}
+
+function retryAfterHeaders(retryAfterMs) {
+  const ms = Number(retryAfterMs);
+  if (!Number.isFinite(ms) || ms <= 0) return null;
+  return { 'Retry-After': String(Math.max(1, Math.ceil(ms / 1000))) };
+}
+
+function upstreamErrorBody(req, url, status, message) {
+  const code = Number(status) || 502;
+  const msg = String(message == null ? 'Upstream error' : message).slice(0, 500);
+  const errCode = upstreamFailureCode(code);
+  if (wantsAnthropicErrorShape(req, url)) {
+    return {
+      status: code,
+      body: { type: 'error', error: { type: anthErrorType(code, msg), message: msg, code: errCode } },
+    };
+  }
+  if (isGooglePath(url)) {
+    return { status: code, body: googleErrorBody(code, msg) };
+  }
+  return {
+    status: code,
+    body: { error: { message: msg, type: code === 429 ? 'rate_limit_error' : 'api_error', code: errCode } },
+  };
+}
+
+module.exports = { googleErrorStatus, googleErrorBody, isGooglePath, gatewayErrorBody, routeGroupErrorBody, upstreamFailureCode, upstreamErrorBody, retryAfterHeaders };

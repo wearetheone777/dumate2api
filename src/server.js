@@ -5,7 +5,8 @@ const { mapModel, anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = requ
 const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error');
 const { isAnthropicModelsRequest, toAnthropicModel, anthropicModelErrorBody, sliceAnthropicModels } = require('./anthropic-models');
 const { estimateTokens, estimateAnthropicTokens } = require('./anthropic-count');
-const { googleErrorBody, googleErrorStatus, isGooglePath, gatewayErrorBody, routeGroupErrorBody } = require('./protocol-error');
+const { googleErrorBody, googleErrorStatus, isGooglePath, gatewayErrorBody, routeGroupErrorBody, upstreamErrorBody } = require('./protocol-error');
+const { buildKeyUsage } = require('./key-usage');
 const { googleToOpenAI, openAIToGoogle, translateStreamToGoogle, estimateGoogleTokens,
   normalizeEmbedModel, parseGoogleEmbedRequest, openAIEmbedToGoogle, toGoogleModel } = require('./google');
 const { responsesToOpenAI, openAIToResponse, translateStreamToResponses } = require('./responses');
@@ -1304,104 +1305,12 @@ function enforceImageBudget(req, res, payload, ctx) {
 // ==================== OpenAI Compatible Endpoints ====================
 
 /**
- * Key 自查用量（M3，workbuddy-manager 出处）：GET /v1/usage
- *
- * 下游 Key 使用方用自己的 key 查「这个 key 用了多少」。聚合自
- * requests.jsonl（reqlog），窗口 today / 7d / 30d；quota 如实 null——
- * Key 配额维度（上限×重置周期）还没实现，null 与 0 含义不同。
- *
- * 安全红线：响应里绝不出现 hash 与 plain（自查端点不会把明文 key 还给
- * 调用方——req._apiKey 里两者都在，必须手工挑字段）。
- *
- * quota（P2-1，2026-12-24）：`daily_limit` 一直在 `keys.validate` 里**真的**
- * 执行（超限 429），但这个自查端点恒回 `null`——被限流的人查不到原因，只能来开
- * issue。现在回填额度。三条口径：
- *   - 没设限额 → `unlimited: true`，两个维度都是 null（不是 0，也不是「无限大」）；
- *   - `DUMATE_KEY_QUOTA=0` 关闭配额面 → `disabled: true`，此刻的 used 数字停在
- *     关机时刻，不可信，必须显式说出来；
- *   - 子 Key 占用父桶 → 单列 `family`，「我自己没超但全家超了」要能分开讲。
- * 计数读**本进程内存**（网关是权威，`reqlog.record` 挂钩发生在这里）；管理端才需要
- * `readTodayFromDisk`。数字可能与账本差最近 5 秒的落盘延迟，如实注明。
+ * Key 自查用量（M3）：GET /v1/usage。实现在共享模块 src/key-usage.js
+ * （9080 / 9084 共用同一份聚合与额度视图，P13-1）。
  */
 async function handleKeyUsage(req, res) {
-  const key = req._apiKey || null;
-  const keyId = key && key.id != null ? key.id : null;
-  if (keyId == null) {
-    return sendJSON(res, 401, { error: { message: 'Invalid or missing API key', type: 'authentication_error', code: 'unknown_key' } });
-  }
-  // 全量读（requests.jsonl 有 32MB 轮转兜底）后按 key 过滤聚合。
-  // 自查是低频动作，整文件扫描可接受；高频化再做 usage-agg 的持久桶
-  const { rows } = reqlog.read({ limit: 0, filter: (r) => r && r.key_id === keyId });
-  const now = Date.now();
-  const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
-  const windows = [
-    { name: 'today', since: dayStart.getTime() },
-    { name: '7d', since: now - 7 * 86400000 },
-    { name: '30d', since: now - 30 * 86400000 },
-  ];
-  const aggregate = (since) => {
-    const hit = rows.filter((r) => Number(r.ts) >= since);
-    const out = {
-      requests: hit.length,
-      failed: hit.filter((r) => Number(r.status) >= 400).length,
-      input_tokens: hit.reduce((s, r) => s + (Number(r.input_tokens) || 0), 0),
-      output_tokens: hit.reduce((s, r) => s + (Number(r.output_tokens) || 0), 0),
-      total_tokens: hit.reduce((s, r) => s + (Number(r.total_tokens) || 0), 0),
-    };
-    // 最近一次请求时刻：对账时回答「这个 key 还活着吗」
-    out.last_request_at = hit.length ? Math.max(...hit.map((r) => Number(r.ts) || 0)) : null;
-    return out;
-  };
-  // 额度视图故障不影响自查响应（与配额面 fail-open 同口径）：回 null + 说明
-  const quota = (() => { try { return keyQuotaView(key); } catch (e) { return null; } })();
-  return sendJSON(res, 200, {
-    key: {
-      id: keyId,
-      name: key.name || '',
-      enabled: key.enabled !== false,
-      channel: key.channel || null,
-      region: key.region || null,
-      expires_at: key.expires_at || null,
-      parent_id: key.parent_id || null,
-      daily_limit: key.daily_limit || null,
-    },
-    usage: Object.fromEntries(windows.map((w) => [w.name, aggregate(w.since)])),
-    quota,
-    quota_note: quotaNote(quota),
-    generated_at: now,
-  });
-}
-/**
- * 额度视图（P2-1）。判据全部交给 `key-quota.evaluate`，这里只负责
- * 「用哪份用量数字」——env 兜底 key（id=0）没有 daily_limit 字段，
- * 也就没有额度维度，如实 unlimited。
- */
-function keyQuotaView(key) {
-  const keyQuota = require('./key-quota');
-  const keyId = key && key.id != null ? key.id : null;
-  let familyId = null;
-  let familyLimits = null;
-  if (key && key.parent_id) {
-    try {
-      const parent = keysvc.load().keys.find((x) => x.id === Number(key.parent_id));
-      if (parent) {
-        familyId = parent.id;
-        familyLimits = parent.daily_limit || null;
-      }
-    } catch (e) { /* 父 key 读不到就当没有家庭维度（自查不能因配置面故障而 500） */ }
-  }
-  return keyQuota.evaluate(keyId, (key && key.daily_limit) || {}, {
-    familyId,
-    familyLimits: familyLimits || {},
-  });
-}
-
-/** 一句话口径：让人（和脚本）知道这个 quota 数字该怎么读 */
-function quotaNote(quota) {
-  if (!quota) return '额度不可用';
-  if (quota.disabled) return '配额面已关闭（DUMATE_KEY_QUOTA=0）——下面的用量停在关闭时刻，不可用于判额';
-  if (quota.unlimited) return '未设每日限额（不限），quota 各维度为 null';
-  return '当日额度（本地零点重置）；数字来自网关内存计数器，最多比账本新 5 秒';
+  const out = await buildKeyUsage(req);
+  return sendJSON(res, out.status, out.body);
 }
 
 // ==================== 模型清单（单一事实源）====================
@@ -2940,6 +2849,8 @@ async function handleOpenAIResponses(req, res) {
   noteRouteGroup(req, res, route);
   if (route.error) {
     logGateReject(req, res, startedAt, info, route.errorStatus || 400, route.channel || '', route.error);
+    // P13-2：路由组全不可用 503 用服务端封套（P9-A 补齐 Responses 入口）。
+    if (route.errorStatus === 503) return sendJSON(res, 503, routeGroupErrorBody(req, req.url, route.error));
     return sendJSON(res, route.errorStatus || 400, { error: { message: route.error, type: 'invalid_request_error', code: route.errorStatus || 400 } });
   }
   const avail = router.availability(route.channel);
@@ -2995,9 +2906,18 @@ async function handleOpenAIResponses(req, res) {
           return sendUpstreamTooLarge(res);
         }
         logRequest(req, res, startedAt, info, upstreamRes.statusCode || 502, null, { error: 'upstream_error' });
-        sendJSON(res, upstreamRes.statusCode || 502, {
-          error: { message: 'Upstream error: ' + data.substring(0, 300), type: 'api_error' },
-        }, retryHeadersFromResponse(upstreamRes));
+        // P13-2：与 Anthropic 入口同一份消息提取与稳定 code（429→rate_limit_error）。
+        let msg = 'Upstream error';
+        try {
+          const j = JSON.parse(data);
+          const e = j && j.error;
+          if (e && typeof e.message === 'string') msg = e.message;
+          else if (e && typeof e === 'string') msg = e;
+          else if (j && typeof j.message === 'string') msg = j.message;
+        } catch (e) { /* 非 JSON 保留通用文案 + 截断原文 */ }
+        if (msg === 'Upstream error' && data.trim()) msg = 'Upstream error: ' + data.trim().slice(0, 300);
+        const out = upstreamErrorBody(req, req.url, upstreamRes.statusCode || 502, msg);
+        sendJSON(res, out.status, out.body, retryHeadersFromResponse(upstreamRes));
       });
     }
 
@@ -3143,10 +3063,9 @@ async function handleAnthropicMessages(req, res) {
         } catch (e) { /* 非 JSON 保留通用文案 + 截断原文 */ }
         if (msg === 'Upstream error' && data.trim()) msg = 'Upstream error: ' + data.trim().slice(0, 300);
         logRequest(req, res, startedAt, info, status, null, { error: 'upstream_error' });
-        sendJSON(res, status, {
-          type: 'error',
-          error: { type: anthErrorType(status, msg), message: String(msg).slice(0, 500) },
-        }, retryHeadersFromResponse(upstreamRes));
+        // P13-2：三入口同一份封套 helper（补稳定 code）。
+        const out = upstreamErrorBody(req, req.url || '/v1/messages', status, msg);
+        sendJSON(res, out.status, out.body, retryHeadersFromResponse(upstreamRes));
       });
     }
 

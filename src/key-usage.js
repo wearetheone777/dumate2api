@@ -1,0 +1,105 @@
+// src/key-usage.js - GET /v1/usage 下游 Key 自查（9080 / 9084 共用，P13-1）
+//
+// 原实现只在 src/server.js 里，9084 也强制 Key 鉴权与每日额度，却没有这条
+// 只读自查入口（README 声明 9084 同名 OpenAI/Anthropic/Google 端点同口径、
+// 仅排除 Responses/媒体/语音）。抽成共享模块后两个入口同一份聚合与额度视图：
+//   - 数据来自 requests.jsonl（reqlog），窗口 today / 7d / 30d；
+//   - quota 三态交由 key-quota.evaluate；故障不影响自查（fail-open 回 null）；
+//   - 安全红线：响应里绝不出现 key hash 与明文。
+'use strict';
+const reqlog = require('./reqlog');
+const keysvc = require('./keys');
+
+/**
+ * 额度视图（P2-1）。判据全部交给 `key-quota.evaluate`，这里只负责
+ * 「用哪份用量数字」——env 兜底 key（id=0）没有 daily_limit 字段，
+ * 也就没有额度维度，如实 unlimited。
+ */
+function keyQuotaView(key) {
+  const keyQuota = require('./key-quota');
+  const keyId = key && key.id != null ? key.id : null;
+  let familyId = null;
+  let familyLimits = null;
+  if (key && key.parent_id) {
+    try {
+      const parent = keysvc.load().keys.find((x) => x.id === Number(key.parent_id));
+      if (parent) {
+        familyId = parent.id;
+        familyLimits = parent.daily_limit || null;
+      }
+    } catch (e) { /* 父 key 读不到就当没有家庭维度（自查不能因配置面故障而 500） */ }
+  }
+  return keyQuota.evaluate(keyId, (key && key.daily_limit) || {}, {
+    familyId,
+    familyLimits: familyLimits || {},
+  });
+}
+
+/** 一句话口径：让人（和脚本）知道这个 quota 数字该怎么读 */
+function quotaNote(quota) {
+  if (!quota) return '额度不可用';
+  if (quota.disabled) return '配额面已关闭（DUMATE_KEY_QUOTA=0）——下面的用量停在关闭时刻，不可用于判额';
+  if (quota.unlimited) return '未设每日限额（不限），quota 各维度为 null';
+  return '当日额度（本地零点重置）；数字来自网关内存计数器，最多比账本新 5 秒';
+}
+
+/**
+ * 构造 GET /v1/usage 响应。返回 { status, body }，由调用方按各自入口 sendJSON。
+ * 语义与原 9080 handleKeyUsage 逐字段一致。
+ */
+async function buildKeyUsage(req) {
+  const key = req._apiKey || null;
+  const keyId = key && key.id != null ? key.id : null;
+  if (keyId == null) {
+    return {
+      status: 401,
+      body: { error: { message: 'Invalid or missing API key', type: 'authentication_error', code: 'unknown_key' } },
+    };
+  }
+  // 全量读（requests.jsonl 有 32MB 轮转兜底）后按 key 过滤聚合。
+  // 自查是低频动作，整文件扫描可接受；高频化再做 usage-agg 的持久桶
+  const { rows } = reqlog.read({ limit: 0, filter: (r) => r && r.key_id === keyId });
+  const now = Date.now();
+  const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+  const windows = [
+    { name: 'today', since: dayStart.getTime() },
+    { name: '7d', since: now - 7 * 86400000 },
+    { name: '30d', since: now - 30 * 86400000 },
+  ];
+  const aggregate = (since) => {
+    const hit = rows.filter((r) => Number(r.ts) >= since);
+    const out = {
+      requests: hit.length,
+      failed: hit.filter((r) => Number(r.status) >= 400).length,
+      input_tokens: hit.reduce((s, r) => s + (Number(r.input_tokens) || 0), 0),
+      output_tokens: hit.reduce((s, r) => s + (Number(r.output_tokens) || 0), 0),
+      total_tokens: hit.reduce((s, r) => s + (Number(r.total_tokens) || 0), 0),
+    };
+    // 最近一次请求时刻：对账时回答「这个 key 还活着吗」
+    out.last_request_at = hit.length ? Math.max(...hit.map((r) => Number(r.ts) || 0)) : null;
+    return out;
+  };
+  // 额度视图故障不影响自查响应（与配额面 fail-open 同口径）：回 null + 说明
+  const quota = (() => { try { return keyQuotaView(key); } catch (e) { return null; } })();
+  return {
+    status: 200,
+    body: {
+      key: {
+        id: keyId,
+        name: key.name || '',
+        enabled: key.enabled !== false,
+        channel: key.channel || null,
+        region: key.region || null,
+        expires_at: key.expires_at || null,
+        parent_id: key.parent_id || null,
+        daily_limit: key.daily_limit || null,
+      },
+      usage: Object.fromEntries(windows.map((w) => [w.name, aggregate(w.since)])),
+      quota,
+      quota_note: quotaNote(quota),
+      generated_at: now,
+    },
+  };
+}
+
+module.exports = { buildKeyUsage, keyQuotaView, quotaNote };

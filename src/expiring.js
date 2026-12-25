@@ -67,16 +67,44 @@ function filePath() {
 // 到期时刻（毫秒）。只记「窗口内会被秒」的账号——没临期的根本不进门。
 let cache = { mtimeMs: -1, size: -1, data: null };
 
-function loadSnap() {
-  let st;
-  try { st = fs.statSync(filePath()); } catch (e) { return null; }
-  if (cache.data && st.mtimeMs === cache.mtimeMs && st.size === cache.size) return cache.data;
+// 直接从磁盘读快照（不碰进程缓存）。update 在锁内用它起步：既不会被自己
+// 进程里的旧缓存污染，也不会把缓存对象引用交给调用方原地修改。
+function readSnapFromDisk() {
   let data;
   try { data = JSON.parse(fs.readFileSync(filePath(), 'utf8')); } catch (e) { return null; }
   if (!data || typeof data !== 'object') return null;
   if (!data.channels || typeof data.channels !== 'object') return null;
+  return data;
+}
+
+function loadSnap() {
+  let st;
+  try { st = fs.statSync(filePath()); } catch (e) { return null; }
+  if (cache.data && st.mtimeMs === cache.mtimeMs && st.size === cache.size) return cache.data;
+  const data = readSnapFromDisk();
+  if (!data) return null;
   cache = { mtimeMs: st.mtimeMs, size: st.size, data };
   return data;
+}
+
+// P13-3：写前清理非本进程的陈旧 tmp（口径同 P12-A 速率缓存），避免崩溃残留。
+function cleanupStaleExpiringTmp(target) {
+  let names = [];
+  try { names = fs.readdirSync(path.dirname(target)); } catch (e) { return; }
+  const prefix = path.basename(target) + '.';
+  const suffix = '.tmp';
+  for (const n of names) {
+    if (!n.startsWith(prefix) || !n.endsWith(suffix)) continue;
+    const mid = n.slice(prefix.length, n.length - suffix.length);
+    if (!/^\d+$/.test(mid)) continue;
+    const pid = Number(mid);
+    if (pid === process.pid) continue;
+    let alive = false;
+    try { process.kill(pid, 0); alive = true; } catch (err) { alive = err.code === 'EPERM'; }
+    let old = false;
+    try { old = (Date.now() - fs.statSync(path.join(path.dirname(target), n)).mtimeMs) > 10000; } catch (err) { old = true; }
+    if (!alive || old) { try { fs.unlinkSync(path.join(path.dirname(target), n)); } catch (err) { /* 已被清 */ } }
+  }
 }
 
 /**
@@ -97,35 +125,46 @@ function update(channel, entries, opts = {}) {
   const now = Number.isFinite(opts.now) ? opts.now : Date.now();
   if (!channel || !Array.isArray(entries)) return false;
   try {
-    const snap = loadSnap() || { channels: {} };
-    if (!snap.channels[channel] || typeof snap.channels[channel] !== 'object') {
-      snap.channels[channel] = { at: 0, accounts: {} };
-    }
-    const ch = snap.channels[channel];
-    const keep = [...(opts.keepIds || [])].map(String); // Set / 数组都可
-    const acc = {};
-    // 旧条目里被 keep 的账号原样保留（查询失败不是「没有临期」的证据）
-    if (keep.length) {
-      for (const [id, n] of Object.entries(ch.accounts || {})) {
-        if (keep.includes(id)) acc[id] = n;
+    // P13-3：整段读-改-写进文件锁（跨进程串行），锁内直接读磁盘、绝不改缓存对象。
+    // 只有 renameAtomic 成功后才用真实 stat 刷新缓存——写盘失败时读视图保持
+    // 上一次落盘的内容，不会把未落盘的临期条目喂给 FEFO 选号。
+    return filelock.withLock(filePath(), () => {
+      const snap = readSnapFromDisk() || { channels: {} };
+      if (!snap.channels[channel] || typeof snap.channels[channel] !== 'object') {
+        snap.channels[channel] = { at: 0, accounts: {} };
       }
-    }
-    for (const e of entries) {
-      if (!e || e.accountId == null) continue;
-      const n = Number(e.nearest);
-      if (!Number.isFinite(n) || !(n > 0)) continue; // 无到期时刻的不进门，不编 0
-      acc[String(e.accountId)] = n;
-    }
-    if (!keep.length || !ch.at) ch.at = now;
-    ch.accounts = acc;
-    const json = JSON.stringify(snap, null, 2);
-    fs.mkdirSync(dataDir(), { recursive: true });
-    const tmp = filePath() + '.tmp';
-    fs.writeFileSync(tmp, json, 'utf8');
-    filelock.renameAtomic(tmp, filePath());
-    // 写方进程自己也更新缓存（statSync 再核对一次太贵，直接按 known-good 记账）
-    cache = { mtimeMs: Date.now(), size: Buffer.byteLength(json), data: snap };
-    return true;
+      const ch = snap.channels[channel];
+      const keep = [...(opts.keepIds || [])].map(String); // Set / 数组都可
+      const acc = {};
+      // 旧条目里被 keep 的账号原样保留（查询失败不是「没有临期」的证据）
+      if (keep.length) {
+        for (const [id, n] of Object.entries(ch.accounts || {})) {
+          if (keep.includes(id)) acc[id] = n;
+        }
+      }
+      for (const e of entries) {
+        if (!e || e.accountId == null) continue;
+        const n = Number(e.nearest);
+        if (!Number.isFinite(n) || !(n > 0)) continue; // 无到期时刻的不进门，不编 0
+        acc[String(e.accountId)] = n;
+      }
+      if (!keep.length || !ch.at) ch.at = now;
+      ch.accounts = acc;
+      const json = JSON.stringify(snap, null, 2);
+      const target = filePath();
+      fs.mkdirSync(dataDir(), { recursive: true });
+      cleanupStaleExpiringTmp(target);
+      const tmp = target + '.' + process.pid + '.tmp';
+      fs.writeFileSync(tmp, json, 'utf8');
+      filelock.renameAtomic(tmp, target);
+      // 落盘成功：按真实 stat 刷新缓存（不拿 Date.now() 自造 mtime），下次 loadSnap 命中
+      let st = null;
+      try { st = fs.statSync(target); } catch (err) { st = null; }
+      cache = st
+        ? { mtimeMs: st.mtimeMs, size: st.size, data: snap }
+        : { mtimeMs: -1, size: -1, data: null };
+      return true;
+    });
   } catch (e) {
     return false;
   }

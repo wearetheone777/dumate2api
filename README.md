@@ -191,7 +191,7 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 | `GET /v1beta/models` / `GET /v1beta/models/{name}` / `POST ...:generateContent` / `POST ...:embedContent` / `POST ...:batchEmbedContents` | Google Generative Language（清单 / 单条 / 生成 / 嵌入——嵌入走 WorkBuddy `bge-m3`） |
 | `GET /v1/models` / `GET /v1/models/{id}` / `GET /health` / `GET /v1/usage` | 模型列表 / 单模型检索（带 `anthropic-version` 时返回 Anthropic Models 形状与分页）/ 健康检查 / key 用量 |
 
-> **9084 遗留入口（网页凭证独立网关）**：同名 OpenAI / Anthropic / Google 端点保持同口径——含 Anthropic Models API（`/v1/models` 带 `anthropic-version` 形状/分页与单模型检索）、Anthropic `count_tokens`、Google 清单/单模型/`:countTokens`、413/502 按协议错误封套、全站暂停与失败请求日志；鉴权与模型清单/单取按 key 的 `channel` / `model_allowlist` / `region` 同口径过滤；它只打云端搭子通道（`cloud_upstream`），不含 Responses / 媒体 / 语音端点。
+> **9084 遗留入口（网页凭证独立网关）**：同名 OpenAI / Anthropic / Google 端点保持同口径——含 Anthropic Models API（`/v1/models` 带 `anthropic-version` 形状/分页与单模型检索）、Anthropic `count_tokens`、Google 清单/单模型/`:countTokens`、413/502 按协议错误封套、全站暂停与失败请求日志；Key 自查 `GET /v1/usage`（与 9080 同一份聚合与额度视图）；鉴权与模型清单/单取按 key 的 `channel` / `model_allowlist` / `region` 同口径过滤；它只打云端搭子通道（`cloud_upstream`），不含 Responses / 媒体 / 语音端点。
 
 **媒体与工具**（通道专属，语义互不抢）：
 
