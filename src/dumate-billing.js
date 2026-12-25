@@ -49,6 +49,7 @@ function verdictOf(cost) {
 const fs = require('fs');
 const path = require('path');
 const modelmap = require('./modelmap');
+const filelock = require('./filelock');
 const RATE_TTL_MS = 7 * 24 * 3600 * 1000;
 const RATE_HISTORY_MAX = 12;
 
@@ -153,8 +154,32 @@ function driftOf(entry, unit, value) {
   };
 }
 
+// P12-A：跨进程 RMW 加锁。saveRateEntry 的「读盘→改→写」必须整体在文件锁内，
+// 否则 9080/9084 并发写时后写者用自己读到的旧快照整份覆盖先写者（丢更新）。
+// tmp 用 pid 唯一名，替换走 renameAtomic（EPERM 重试），写前清理非本进程陈旧 tmp。
+function cleanupStaleRateTmp(target) {
+  let names = [];
+  try { names = fs.readdirSync(path.dirname(target)); } catch (e) { return; }
+  const prefix = path.basename(target) + '.';
+  const suffix = '.tmp';
+  for (const n of names) {
+    if (!n.startsWith(prefix) || !n.endsWith(suffix)) continue;
+    const mid = n.slice(prefix.length, n.length - suffix.length);
+    if (!/^\d+$/.test(mid)) continue;
+    const pid = Number(mid);
+    if (pid === process.pid) continue;
+    let alive = false;
+    try { process.kill(pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; }
+    let old = false;
+    try { old = (Date.now() - fs.statSync(path.join(path.dirname(target), n)).mtimeMs) > 10000; } catch (e) { old = true; }
+    if (!alive || old) { try { fs.unlinkSync(path.join(path.dirname(target), n)); } catch (e) { /* 已被清 */ } }
+  }
+}
+
 function saveRateEntry(model, entry) {
+  const target = rateCachePath();
   try {
+    return filelock.withLock(target, () => {
     const data = readRateCache();
     const key = modelmap.backendOf(model) || String(model || '');
     if (!key) return false;
@@ -199,10 +224,12 @@ function saveRateEntry(model, entry) {
     ) || at;
     data[key] = next;
 
-    const tmp = rateCachePath() + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 1));
-    fs.renameSync(tmp, rateCachePath());
-    return true;
+      cleanupStaleRateTmp(target);
+      const tmp = target + '.' + process.pid + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(data, null, 1));
+      filelock.renameAtomic(tmp, target);
+      return true;
+    });
   } catch (e) { return false; }
 }
 

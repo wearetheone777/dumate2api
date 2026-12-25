@@ -18,6 +18,7 @@
 // tmp+rename 原子替换（与 store.js 同纪律），中途被杀也不会留下半个 JSON。
 const fs = require('fs');
 const path = require('path');
+const filelock = require('./filelock');
 
 // 各通道的临期窗口（天）。来源不同、口径不同，别互相套：
 //  - dumate：签到积分包天然落在 25~30 天区间，窗口必须 ≥30 天才不会恒空
@@ -121,7 +122,7 @@ function update(channel, entries, opts = {}) {
     fs.mkdirSync(dataDir(), { recursive: true });
     const tmp = filePath() + '.tmp';
     fs.writeFileSync(tmp, json, 'utf8');
-    fs.renameSync(tmp, filePath());
+    filelock.renameAtomic(tmp, filePath());
     // 写方进程自己也更新缓存（statSync 再核对一次太贵，直接按 known-good 记账）
     cache = { mtimeMs: Date.now(), size: Buffer.byteLength(json), data: snap };
     return true;

@@ -744,6 +744,25 @@ const server = http.createServer(async (req, res) => {
       return await handleAnthropicMessages(req, res);
     }
 
+    // 重复 /v1 前缀提示（P10-2）：与 9080 同判据、同文案。base URL 已带 /v1
+    // 时客户端又拼一次，打过来是 /v1/v1/xxx。不静默重写，直接给可执行的提示。
+    const dupV1 = url.match(/^\/v1(\/v1)+(\/.*)?$/);
+    if (dupV1) {
+      const cleanUrl = `/v1${dupV1[2] || ''}`;
+      logReject(404, 'duplicated_v1_prefix');
+      sendJSON(res, 404, {
+        error: {
+          message: `路径里 /v1 重复了（收到 ${url}）。base URL 已包含 /v1 时不要再拼一次——`
+            + `把 base URL 设为 http://<host>:<port>/v1 后，请求路径直接写 ${cleanUrl.replace(/^\/v1/, '') || '/'}；`
+            + `或把 base URL 改为 http://<host>:<port>，请求路径写 ${cleanUrl}。`,
+          type: 'invalid_request_error',
+          code: 'duplicated_v1_prefix',
+          hint: { received: url, expected: cleanUrl },
+        },
+      });
+      return;
+    }
+
     logReject(404, 'not_found');
     if (isGooglePath(url)) return sendGoogleError(res, 404, 'Not found: ' + url);
     sendProtocolError(req, res, url, 404, { message: 'Not found: ' + url, oaiType: 'invalid_request_error' });

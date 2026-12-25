@@ -31,6 +31,13 @@
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
+- **P12 批：P10 契约矩阵不一致修复 + 2 个鲁棒性条目（2026-12-25，分支 `feat/p12-20251225` / `.worktrees/feat-p12-20251225`）**：
+  - P10-1：9080 仅 region Key 误返 503 → 预读门控加 `hasRegionRule`，区域规则鉴权段命中返 403 `region_not_available`（与 9084 同口径）；
+  - P10-2：9084 补重复 `/v1` 前缀 404 的 `code`/`hint`，与 9080 同判据同文案；
+  - P12-A：`dumate-billing` 速率缓存 `saveRateEntry` 跨进程 RMW 加 `filelock` + `renameAtomic` + 唯一 tmp + 陈旧 tmp 清理；
+  - P12-B：`expiring` 快照 `update` 的 `renameSync` → `renameAtomic`，补 EPERM 重试。
+  详见 `docs/LANDING-2026-12-25-P12.md`。
+
 - **P9 批网关鲁棒性残余缺陷修复（2026-12-25，分支 `feat/p9-robustness-20261225` / `.worktrees/feat-p9-robustness-20261225`）**：
   - 路由组全不可用 503 用服务端错误封套（`routeGroupErrorBody`，OpenAI `api_error` / Google `UNAVAILABLE` / Anthropic `api_error`，不再误用客户端 `invalid_request_error`/`INVALID_ARGUMENT`）；
   - key-quota 落盘前清理崩溃/磁盘满残留的陈旧 tmp（`cleanupStaleTmp`，pid 不存活或 mtime 过老）；

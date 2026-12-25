@@ -3652,8 +3652,12 @@ const server = http.createServer(async (req, res) => {
       let model = null;
       const hasModelRule = key && Array.isArray(key.model_allowlist) && key.model_allowlist.length > 0;
       const hasChannelRule = key && !!key.channel;
+      // P12-P10-1：仅配 region 的 key 也要预读 model——否则 reqChannel 推导为空，
+      // keys.validate 的区域规则（要求 channel 非空才判）被跳过，放行后才在 handler
+      // 里撞上 CN-only 通道报 503（与 9084 的 403 region_not_available 不一致）。
+      const hasRegionRule = key && !!key.region;
       const isAudioTranscribePath = /^\/(v1\/)?audio\/transcriptions/.test(url);
-      if ((hasModelRule || hasChannelRule) && req.method === 'POST' && !isAudioTranscribePath) {
+      if ((hasModelRule || hasChannelRule || hasRegionRule) && req.method === 'POST' && !isAudioTranscribePath) {
         // Google 的模型名在 URL 路径里，且**可能带通道前缀**（qwen/pro），
         // 所以不能排除 '/'——早期写成 [^:/?]+ 会把 qwen/pro 截断成匹配失败。
         const gm = url.match(/^\/v1beta\/models\/([^:?]+):/);

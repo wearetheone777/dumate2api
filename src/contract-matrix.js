@@ -33,12 +33,9 @@ function cellId(entryId, protocolId, scenario) {
   return `[${entryId} × ${protocolId} × ${scenario}]`;
 }
 
-const KNOWN_DIVERGENCE_TODO = Object.freeze({
-  [cellId('9080', 'openai', 'region-only-403')]: 'KNOWN-DIVERGENCE P10-1: 9080 仅 region Key 跳过 region_not_available 回 503（发现但未修，见 LANDING-2026-12-25-P10）',
-  [cellId('9080', 'anthropic', 'region-only-403')]: 'KNOWN-DIVERGENCE P10-1: 9080 仅 region Key 跳过 region_not_available 回 503（发现但未修，见 LANDING-2026-12-25-P10）',
-  [cellId('9080', 'google', 'region-only-403')]: 'KNOWN-DIVERGENCE P10-1: 9080 仅 region Key 跳过 region_not_available 回 503（发现但未修，见 LANDING-2026-12-25-P10）',
-  [cellId('9084', 'openai', 'duplicated-v1-404')]: 'KNOWN-DIVERGENCE P10-2: 9084 缺重复 /v1 前缀 404 提示（code/hint）（发现但未修，见 LANDING-2026-12-25-P10）',
-});
+// P12 批：P10-1（9080 region key 误返 503）与 P10-2（9084 重复 /v1 缺 code/hint）
+// 已修复，4 个已知不一致格移除，默认模式严格断言。见 docs/LANDING-2026-12-25-P12.md。
+const KNOWN_DIVERGENCE_TODO = Object.freeze({});
 
 function withCell(cell, fn) {
   return async (...args) => {

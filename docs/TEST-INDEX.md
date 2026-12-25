@@ -92,6 +92,8 @@
 | `node --test test/unit/key-quota-tmp-cleanup.test.js` | key-quota 崩溃/磁盘满残留 tmp 清理（P9 批 B 项，3 项）：`flushNow` 清理非本进程陈旧 tmp（pid 不存活）且主账本正确合并增量；mtime 过老的 tmp 按年龄清理；无增量不写盘（幂等） |
 | `node --test test/unit/sse-tail-line.test.js` | SSE 收尾残留行处理与畸形输入容错（P9 批 C 项，5 项）：google/responses 翻译器 `end` 对残留 buffer 再解析，末帧无尾换行时最后一个 `data:` 事件（content/usage）不丢；空 data 行与非 JSON 载荷不抛异常、不产出坏帧 |
 | `node --test test/unit/body-limit-drain-strict.test.js` | body-limit drainMs 严格解析（P9 批 D 项，4 项）：`DUMATE_BODY_DRAIN_MS=12abc`/`1.5` 回落默认（不再 parseInt 静默取 12/1）；`0` 合法（不排空）；负数回落默认；合法整数原样返回 |
+| `node --test test/unit/dumate-rate-cache-lock.test.js` | 速率缓存跨进程 RMW 加锁（P12-A 项，3 项）：两进程并发 `saveRateEntry` 不同模型落盘两条目都在（旧实现后写者覆盖丢一个）；陈旧 tmp（非本进程、pid 不存活）写前清理；同模型重复写幂等 |
+| `node --test test/unit/expiring-atomic-write.test.js` | expiring 快照原子写 EPERM 重试（P12-B 项，2 项）：stub `fs.renameSync` 首次抛 EPERM，`update` 经 `renameAtomic` 重试后成功写盘（旧实现裸 renameSync 直接失败）；正常路径一次 rename 成功 |
 | `node --test test/unit/account-allowlist-channels.test.js` | `account_allowlist` 全通道生效（P8 批 C 项，5 项）：`filterCandidatesByKey` 通道:id 与裸 id、空白名单原样；channel-pool `pickCandidate` 只选白名单账号、全挡 null；web-pool `pick` 过滤 + 全挡 `callWithFailover/Stream` 403 不外呼；`fallback-web` 透传 key；源码守卫（千问/Qoder/TRAE/server/9084 三处接线） |
 | `node --test test/unit/key-lifecycle.test.js` | Key 生命周期与 429 自愈头（P8 批 D 项，4 项）：`expires_at` ISO/数字串归一 ms、非法 create/update 抛错；`isExpired` 存量非法 fail-closed 与时间判据；子 Key 父 Key ISO 过期 → `parent_revoked`；起 9080/9084 子进程 `daily_limit.requests=1` 第二发 429 带 `Retry-After`（>0）且保留 `reset_at` |
 | `node --test test/unit/qoder-retry-pool-accounting.test.js` | Qoder 瞬时重试池记账（P8 批 E 项，3 项）：`pickRetryCandidate` 守在途帽（cap=1 占满返回 null）、命中即 acquire/release 归零、冷却不禁但白名单生效；源码守卫 qoder/index.js 走 `pickRetryCandidate` 不再手工构造未 acquire 的 sel |

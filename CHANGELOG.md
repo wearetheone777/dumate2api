@@ -10,6 +10,13 @@
 
 ### Fixed
 
+- **P12 批：P10 契约矩阵不一致修复 + 鲁棒性条目（2026-12-25）**：
+  - P10-1：9080 对仅配 region 的 key 误返 503 → 预读门控加 `hasRegionRule`，区域规则在鉴权段命中，与 9084 同口径返 403 `region_not_available`；
+  - P10-2：9084 补重复 `/v1` 前缀 404 的 `code`/`hint`，与 9080 同判据同文案；
+  - P12-A：`dumate-billing` 速率缓存 `saveRateEntry` 跨进程 RMW 加 `filelock` + `renameAtomic` + 唯一 tmp + 陈旧 tmp 清理，修跨进程丢更新；
+  - P12-B：`expiring` 快照 `update` 的 `renameSync` → `filelock.renameAtomic`，补 EPERM 退避重试。
+  详见 `docs/LANDING-2026-12-25-P12.md`。
+
 - **P9 批网关鲁棒性残余缺陷修复（2026-12-25）**：
   - 路由组全部不可用（503 暂时性故障）的错误封套改用服务端错误类型（`src/protocol-error.js` 新增 `routeGroupErrorBody`）：OpenAI `api_error`、Google `UNAVAILABLE`、Anthropic `api_error`，不再误标为客户端 `invalid_request_error` / `INVALID_ARGUMENT`；未知通道等 400 类错误形状不变。
   - `src/key-quota.js` 落盘前新增 `cleanupStaleTmp()`，清理崩溃/磁盘满残留的非本进程陈旧 tmp（pid 不存活或 mtime 过老），主账本原子替换口径不变。
