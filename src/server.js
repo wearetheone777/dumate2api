@@ -3240,96 +3240,101 @@ function translateStreamToAnthropic(upstreamRes, res, originalModel, onDone) {
     const lines = buffer.split('\n');
     buffer = lines.pop(); // keep incomplete line
 
-    for (const line of lines) {
-      if (!line.startsWith('data: ')) continue;
-      const dataStr = line.substring(6).trim();
-      if (dataStr === '[DONE]') continue;
-
-      try {
-        const chunk = JSON.parse(dataStr);
-        if (chunk.usage) {
-          if (chunk.usage.prompt_tokens != null) inputTokens = chunk.usage.prompt_tokens;
-          if (chunk.usage.completion_tokens != null) outputTokens = chunk.usage.completion_tokens;
-          const c = cachedTokensOf(chunk.usage);
-          if (c > 0) cachedTokens = c;
-          const cc = Number(chunk.usage.cache_creation_input_tokens);
-          if (Number.isFinite(cc) && cc > 0) cacheCreation = cc;
-        }
-        const delta = chunk.choices && chunk.choices[0] && chunk.choices[0].delta;
-        if (!delta) continue;
-
-        // Reasoning content -> thinking block
-        if (delta.reasoning_content) {
-          if (currentBlockType !== 'thinking') {
-            // Close previous block
-            if (blockIndex >= 0) {
-              sendEvent('content_block_stop', { type: 'content_block_stop', index: blockIndex });
-            }
-            blockIndex++;
-            currentBlockType = 'thinking';
-            sendEvent('content_block_start', {
-              type: 'content_block_start',
-              index: blockIndex,
-              content_block: { type: 'thinking', thinking: '' }
-            });
-          }
-          sendEvent('content_block_delta', {
-            type: 'content_block_delta',
-            index: blockIndex,
-            delta: { type: 'thinking_delta', thinking: delta.reasoning_content }
-          });
-        }
-
-        // Content -> text block
-        if (delta.content) {
-          if (currentBlockType !== 'text') {
-            if (blockIndex >= 0) {
-              sendEvent('content_block_stop', { type: 'content_block_stop', index: blockIndex });
-            }
-            blockIndex++;
-            currentBlockType = 'text';
-            sendEvent('content_block_start', {
-              type: 'content_block_start',
-              index: blockIndex,
-              content_block: { type: 'text', text: '' }
-            });
-          }
-          hasText = true;
-          sendEvent('content_block_delta', {
-            type: 'content_block_delta',
-            index: blockIndex,
-            delta: { type: 'text_delta', text: delta.content }
-          });
-        }
-
-        // 工具调用增量：只累积，流末统一发块（理由见 toolBuf 的声明处注释）。
-        // 三种形状都认：OpenAI 的 function.name、TRAE 上游原生的 function_call.name、
-        // 以及平铺在 tc 顶层的 name——直连通道的归一化程度不一，这里兜住。
-        if (Array.isArray(delta.tool_calls) && delta.tool_calls.length) {
-          for (const tc of delta.tool_calls) {
-            const ti = tc.index != null ? tc.index : 0;
-            let entry = toolBuf.get(ti);
-            if (!entry) { entry = { id: '', name: '', args: '' }; toolBuf.set(ti, entry); }
-            if (tc.id) entry.id = tc.id;
-            const nm = (tc.function && tc.function.name)
-              || (tc.function_call && tc.function_call.name) || tc.name || '';
-            if (nm) entry.name = nm;
-            const args = (tc.function && tc.function.arguments)
-              || (tc.function_call && tc.function_call.arguments) || tc.arguments || '';
-            if (args) entry.args += args;
-          }
-        }
-
-        // Finish reason
-        const finishReason = chunk.choices && chunk.choices[0] && chunk.choices[0].finish_reason;
-        if (finishReason) lastFinishReason = finishReason;
-      } catch (e) {
-        // ignore parse errors
-      }
-    }
+    for (const line of lines) handleLine(line);
   });
+  // P9-C：Anthropic 流式单行处理抽成函数，end 时对残留 buffer 再跑一次（末帧无尾换行不丢）
+  function handleLine(line) {
+    if (!line.startsWith('data: ')) return;
+    const dataStr = line.substring(6).trim();
+    if (dataStr === '[DONE]') return;
+
+    try {
+      const chunk = JSON.parse(dataStr);
+      if (chunk.usage) {
+        if (chunk.usage.prompt_tokens != null) inputTokens = chunk.usage.prompt_tokens;
+        if (chunk.usage.completion_tokens != null) outputTokens = chunk.usage.completion_tokens;
+        const c = cachedTokensOf(chunk.usage);
+        if (c > 0) cachedTokens = c;
+        const cc = Number(chunk.usage.cache_creation_input_tokens);
+        if (Number.isFinite(cc) && cc > 0) cacheCreation = cc;
+      }
+      const delta = chunk.choices && chunk.choices[0] && chunk.choices[0].delta;
+      if (!delta) return;
+
+      // Reasoning content -> thinking block
+      if (delta.reasoning_content) {
+        if (currentBlockType !== 'thinking') {
+          // Close previous block
+          if (blockIndex >= 0) {
+            sendEvent('content_block_stop', { type: 'content_block_stop', index: blockIndex });
+          }
+          blockIndex++;
+          currentBlockType = 'thinking';
+          sendEvent('content_block_start', {
+            type: 'content_block_start',
+            index: blockIndex,
+            content_block: { type: 'thinking', thinking: '' }
+          });
+        }
+        sendEvent('content_block_delta', {
+          type: 'content_block_delta',
+          index: blockIndex,
+          delta: { type: 'thinking_delta', thinking: delta.reasoning_content }
+        });
+      }
+
+      // Content -> text block
+      if (delta.content) {
+        if (currentBlockType !== 'text') {
+          if (blockIndex >= 0) {
+            sendEvent('content_block_stop', { type: 'content_block_stop', index: blockIndex });
+          }
+          blockIndex++;
+          currentBlockType = 'text';
+          sendEvent('content_block_start', {
+            type: 'content_block_start',
+            index: blockIndex,
+            content_block: { type: 'text', text: '' }
+          });
+        }
+        hasText = true;
+        sendEvent('content_block_delta', {
+          type: 'content_block_delta',
+          index: blockIndex,
+          delta: { type: 'text_delta', text: delta.content }
+        });
+      }
+
+      // 工具调用增量：只累积，流末统一发块（理由见 toolBuf 的声明处注释）。
+      // 三种形状都认：OpenAI 的 function.name、TRAE 上游原生的 function_call.name、
+      // 以及平铺在 tc 顶层的 name——直连通道的归一化程度不一，这里兜住。
+      if (Array.isArray(delta.tool_calls) && delta.tool_calls.length) {
+        for (const tc of delta.tool_calls) {
+          const ti = tc.index != null ? tc.index : 0;
+          let entry = toolBuf.get(ti);
+          if (!entry) { entry = { id: '', name: '', args: '' }; toolBuf.set(ti, entry); }
+          if (tc.id) entry.id = tc.id;
+          const nm = (tc.function && tc.function.name)
+            || (tc.function_call && tc.function_call.name) || tc.name || '';
+          if (nm) entry.name = nm;
+          const args = (tc.function && tc.function.arguments)
+            || (tc.function_call && tc.function_call.arguments) || tc.arguments || '';
+          if (args) entry.args += args;
+        }
+      }
+
+      // Finish reason
+      const finishReason = chunk.choices && chunk.choices[0] && chunk.choices[0].finish_reason;
+      if (finishReason) lastFinishReason = finishReason;
+    } catch (e) {
+      // ignore parse errors
+    }
+  }
+
 
   upstreamRes.on('end', () => {
+    buffer += decoder.end();
+    if (buffer.trim()) { handleLine(buffer); buffer = ''; }
     // Close any open block
     if (blockIndex >= 0) {
       sendEvent('content_block_stop', { type: 'content_block_stop', index: blockIndex });

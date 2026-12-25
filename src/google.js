@@ -426,55 +426,62 @@ function translateStreamToGoogle(upstreamRes, res, originalModel, onDone) {
     const lines = buffer.split('\n');
     buffer = lines.pop();
 
-    for (const line of lines) {
-      if (!line.startsWith('data: ')) continue;
-      const dataStr = line.substring(6).trim();
-      if (dataStr === '[DONE]') continue;
-      let chunkJson;
-      try { chunkJson = JSON.parse(dataStr); } catch { continue; }
+    for (const line of lines) handleLine(line);
+  });
 
-      if (chunkJson.usage) {
-        if (chunkJson.usage.prompt_tokens != null) inputTokens = chunkJson.usage.prompt_tokens;
-        if (chunkJson.usage.completion_tokens != null) outputTokens = chunkJson.usage.completion_tokens;
-        const c = cachedTokensOf(chunkJson.usage);
-        if (c > 0) cachedTokens = c;
-      }
-      const delta = chunkJson.choices && chunkJson.choices[0] && chunkJson.choices[0].delta;
-      if (!delta) continue;
-      if (chunkJson.choices && chunkJson.choices[0].finish_reason) {
-        finishReason = chunkJson.choices[0].finish_reason;
-      }
+  // P9-C：单行处理抽成函数，end 时对残留 buffer 再跑一次——上游末帧无尾换行时
+  // 最后一行此前被 buffer 留下、收尾时被静默丢弃（content / usage 帧丢失）。
+  function handleLine(line) {
+    if (!line.startsWith('data: ')) return;
+    const dataStr = line.substring(6).trim();
+    if (dataStr === '[DONE]') return;
+    let chunkJson;
+    try { chunkJson = JSON.parse(dataStr); } catch { return; }
 
-      const parts = [];
-      if (delta.reasoning_content) parts.push({ text: delta.reasoning_content, thought: true });
-      if (delta.tool_calls && delta.tool_calls.length) {
-        for (const tc of delta.tool_calls) {
-          parts.push({
-            functionCall: {
-              id: tc.id,
-              name: tc.function && tc.function.name,
-              args: (() => {
-                try { return JSON.parse((tc.function && tc.function.arguments) || '{}'); } catch { return {}; }
-              })(),
-            },
-          });
-        }
-      }
-      if (delta.content) parts.push({ text: delta.content });
+    if (chunkJson.usage) {
+      if (chunkJson.usage.prompt_tokens != null) inputTokens = chunkJson.usage.prompt_tokens;
+      if (chunkJson.usage.completion_tokens != null) outputTokens = chunkJson.usage.completion_tokens;
+      const c = cachedTokensOf(chunkJson.usage);
+      if (c > 0) cachedTokens = c;
+    }
+    const delta = chunkJson.choices && chunkJson.choices[0] && chunkJson.choices[0].delta;
+    if (!delta) return;
+    if (chunkJson.choices && chunkJson.choices[0].finish_reason) {
+      finishReason = chunkJson.choices[0].finish_reason;
+    }
 
-      if (parts.length) {
-        send({
-          candidates: [{
-            content: { role: 'model', parts },
-            finishReason: null,
-            index: 0,
-          }],
+    const parts = [];
+    if (delta.reasoning_content) parts.push({ text: delta.reasoning_content, thought: true });
+    if (delta.tool_calls && delta.tool_calls.length) {
+      for (const tc of delta.tool_calls) {
+        parts.push({
+          functionCall: {
+            id: tc.id,
+            name: tc.function && tc.function.name,
+            args: (() => {
+              try { return JSON.parse((tc.function && tc.function.arguments) || '{}'); } catch { return {}; }
+            })(),
+          },
         });
       }
     }
-  });
+    if (delta.content) parts.push({ text: delta.content });
+
+    if (parts.length) {
+      send({
+        candidates: [{
+          content: { role: 'model', parts },
+          finishReason: null,
+          index: 0,
+        }],
+      });
+    }
+  }
+
 
   upstreamRes.on('end', () => {
+    buffer += decoder.end();
+    if (buffer.trim()) { handleLine(buffer); buffer = ''; }
     send({ candidates: [{ content: { role: 'model', parts: [] }, finishReason: finishReasonMap(finishReason), index: 0 }] });
     if (inputTokens || outputTokens) {
       send({
