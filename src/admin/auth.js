@@ -26,6 +26,7 @@ const SESSION_IDLE_HOURS = 12;
 const COOKIE_NAME = 'dumate_admin';
 
 const secretPath = () => path.join(require('./store').DATA_DIR, SECRET_FILE);
+const { safeDecode } = require('./qs');
 
 // 128 * N * r = 256MB，Node 默认 maxmem 只有 32MB，不显式抬高就会抛
 // "memory limit exceeded"。校验侧同样要带，否则读别人的 hash 时又撞上。
@@ -292,7 +293,7 @@ function parseCookies(req) {
   const raw = req.headers.cookie || '';
   for (const part of raw.split(';')) {
     const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i > 0) out[part.slice(0, i).trim()] = safeDecode(part.slice(i + 1).trim());
   }
   return out;
 }

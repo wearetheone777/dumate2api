@@ -12,6 +12,7 @@ const api = require('../../dumate-web-api');
 // 探针核心（含口径说明 BILLING_NOTE）：手点与自动重测共用同一份实现，
 // 响应里的 note 字段由它给
 const rateProbe = require('../../dumate-rate-probe');
+const { safeDecode } = require('../qs');
 
 const routes = [
   {
@@ -115,7 +116,7 @@ const routes = [
     method: 'GET',
     path: '/billing-check',
     handler: async ({ req, res }) => {
-      const raw = decodeURIComponent(((req.url.match(/[?&]model=([^&]*)/) || [])[1] || '')).replace(/^dumate\//, '').trim();
+      const raw = safeDecode(((req.url.match(/[?&]model=([^&]*)/) || [])[1] || '')).replace(/^dumate\//, '').trim();
       const r = await rateProbe.measureOnce({ model: raw });
       if (!r.ok) {
         return sendJSON(res, 200, {

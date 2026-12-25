@@ -15,6 +15,8 @@ const { belongs } = require('../../channels');
 // 区域归属与埋点脏数据纠偏的单一来源（用量统计 / 会话分组共用）
 const { accountRegionMap, rowInRegion } = require('../../account-region');
 const { sendJSON } = require('../router');
+// P26-1：P25-3 定下的「坏值视同未给」解码口径，实现收口到共享模块
+const { decodeParam } = require('../qs');
 
 function clampInt(raw, def, min, max) {
   const n = parseInt(raw, 10);
@@ -134,14 +136,7 @@ function rotatedPathOf(logDir, pathMod = path) {
  * {error:"internal_error"}。一个输入错误被报成服务端内部错误，响应从列表信封变成
  * 通用错误封套。分页展示端点要能照常渲染：坏值回落到缺省值。
  */
-function decodeParam(raw) {
-  if (!raw) return null;
-  try {
-    return decodeURIComponent(raw);
-  } catch (e) {
-    return null;
-  }
-}
+// 实现已移到 src/admin/qs.js（P26-1），语义逐字不变：缺失或坏值 → null。
 const routes = [
   {
     // 分页列表。最新的在前。

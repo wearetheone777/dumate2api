@@ -20,6 +20,7 @@ const accounts = require('../../accounts');
 const records = require('../../records');
 const ledger = require('../../checkin-ledger');
 const { sendJSON } = require('../router');
+const { safeDecode } = require('../qs');
 
 const CHANNELS = ['dumate', 'traework', 'qoder', 'workbuddy'];
 
@@ -32,7 +33,7 @@ function intIn(v, min, max, dflt) {
 }
 function q(req, k) {
   const m = String(req.url || '').match(new RegExp(`[?&]${k}=([^&]*)`));
-  return m ? decodeURIComponent(m[1]) : '';
+  return m ? safeDecode(m[1]) : '';
 }
 
 /** 原始账号列表（带 cookie / lastCheckin，各通道字段不同） */

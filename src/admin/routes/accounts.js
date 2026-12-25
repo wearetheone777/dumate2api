@@ -16,6 +16,7 @@ const expiringSnap = require('../../expiring');
 // 余额变动流水（施工包 C）：签到与手动刷新查到的余额都在这里留痕
 const balanceHist = require('../../balance-hist');
 const { sendJSON } = require('../router');
+const { safeDecode } = require('../qs');
 
 // 登录链接。百度 SSO 的登录页，登录后 cookie 落在 .baidu.com 域，
 // 正是调 console/dumate 接口需要的。
@@ -569,7 +570,7 @@ const routes = [
           // 出站代理（E 包收口补点）：登录时还没有账号，走全局默认代理；
           // 配置非法按查不到信息处理（入库流程不中断）
           try { info = await web.api.userInfo(cookie, { agent: web.agentFor(null) }); } catch (e) { info = null; }
-          const name = (wantName ? decodeURIComponent(wantName) : '') ||
+          const name = (wantName ? safeDecode(wantName) : '') ||
             (info && info.nickname) || '';
 
           const created = accounts.create({ cookie, name });
@@ -1167,8 +1168,8 @@ const routes = [
     handler: ({ res, req }) => {
       const q = (k) => (req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1];
       const limit = Math.min(1000, parseInt(q('limit') || '200', 10) || 200);
-      const accountId = q('account_id') ? Number(decodeURIComponent(q('account_id'))) : null;
-      const type = q('type') ? decodeURIComponent(q('type')) : null;
+      const accountId = q('account_id') ? Number(safeDecode(q('account_id'))) : null;
+      const type = q('type') ? safeDecode(q('type')) : null;
       const days = Math.min(180, Math.max(1, parseInt(q('days') || '30', 10) || 30));
       const since = Date.now() - days * 86400000;
 

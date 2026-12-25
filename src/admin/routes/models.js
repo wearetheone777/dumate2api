@@ -3,6 +3,7 @@ const http = require('http');
 const modelmap = require('../../modelmap');
 const discovery = require('../../discovery');
 const { sendJSON } = require('../router');
+const { safeDecode } = require('../qs');
 
 // 实测上游是否接受某个模型 ID。只发最小请求（1 token）：
 // 云端目录由 /gateway/apis/v1/models 提供，但「目录里有」不等于
@@ -248,7 +249,7 @@ const routes = [
     method: 'GET',
     path: '/info',
     handler: async ({ res, req }) => {
-      const chRaw = decodeURIComponent((req.url.match(/[?&]channel=([^&]*)/) || [])[1] || '');
+      const chRaw = safeDecode((req.url.match(/[?&]channel=([^&]*)/) || [])[1] || '');
       const ch = require('../../channels').normalize(chRaw);
       const force = /[?&]refresh=1/.test(req.url || '');
       // all=1 看 TRAE 上游表全量（含 subagent / custom_model 占位 / summary）。
@@ -256,11 +257,11 @@ const routes = [
       const all = /[?&]all=1/.test(req.url || '');
       // 区域（2026-11-03 国际版）：qoder → cn|global；traework → cn|intl。
       // 只有 qoder/traework 有区域概念，其余通道忽略
-      const regionRaw = decodeURIComponent(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+      const regionRaw = safeDecode(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
       const region = ['cn', 'global', 'intl'].includes(regionRaw) ? regionRaw : '';
       // 账号级视图（2026-11-16 P0-1）：模型表里倍率/档位/max_mode 都按账号下发，
       // 传了 accountId 就取该账号那一份；不传是该区聚合视图（能力取宽、上限取窄）
-      const accountId = decodeURIComponent(((req.url.match(/[?&]accountId=([^&]*)/) || [])[1] || ''));
+      const accountId = safeDecode(((req.url.match(/[?&]accountId=([^&]*)/) || [])[1] || ''));
       try {
         if (ch) {
           const r = await require('../../model-info').rowsFor(ch, { force, all, region, accountId });

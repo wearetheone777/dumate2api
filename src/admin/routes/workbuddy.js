@@ -12,10 +12,11 @@ const models = require('../../workbuddy/models');
 const billing = require('../../workbuddy/billing');
 const wb = require('../../workbuddy');
 const constants = require('../../workbuddy/constants');
+const { safeDecode } = require('../qs');
 
 /** 解析 ?region= 查询参数（intl 也认，归一成 global 术语） */
 function regionOf(url) {
-  const raw = decodeURIComponent(((url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+  const raw = safeDecode(((url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
   if (raw === 'intl') return 'global';
   if (raw === 'cn' || raw === 'global') return raw;
   return '';
@@ -31,7 +32,7 @@ function regionOf(url) {
 function uidsOf(url) {
   const m = url.match(/[?&]uids=([^&]*)/);
   if (!m) return null;
-  const raw = decodeURIComponent(m[1] || '');
+  const raw = safeDecode(m[1] || '');
   const ids = new Set();
   for (const part of raw.split(',')) {
     const n = Number(String(part).trim());
@@ -640,7 +641,7 @@ const routes = [
       const rules = require('../../workbuddy/rules');
       // ?account_id= 附加单账号视图：挂的规则 + 对指定模型的判定结果（排查用）
       const accId = Number(((req.url.match(/[?&]account_id=(\d+)/) || [])[1]) || 0);
-      const model = decodeURIComponent(((req.url.match(/[?&]model=([^&]*)/) || [])[1]) || '').trim();
+      const model = safeDecode(((req.url.match(/[?&]model=([^&]*)/) || [])[1]) || '').trim();
       const out = {
         ok: true,
         rules: rules.listRules(),
@@ -954,7 +955,7 @@ const routes = [
     method: 'GET',
     path: '/billing-check',
     handler: async ({ req, res }) => {
-      const model = decodeURIComponent(((req.url.match(/[?&]model=([^&]*)/) || [])[1] || ''))
+      const model = safeDecode(((req.url.match(/[?&]model=([^&]*)/) || [])[1] || ''))
         .replace(/^workbuddy\//, '').trim();
       if (!model) return sendJSON(res, 400, { ok: false, error: '缺 model 参数（如 ?model=glm-5.3）' });
       // 输出规模：套餐积分是整数，Δ 的分辨率 = 1 ÷ (tokens/1000)。默认数到 400

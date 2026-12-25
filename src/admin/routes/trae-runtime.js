@@ -11,9 +11,10 @@ const { sendJSON } = require('../router');
 const runtime = require('../../trae-runtime');
 const models = require('../../traework/models');
 const authStore = require('../../traework/auth');
+const { safeDecode } = require('../qs');
 
 function regionOf(req) {
-  const raw = decodeURIComponent((String(req.url || '').match(/[?&]region=([^&]*)/) || [])[1] || '').toLowerCase();
+  const raw = safeDecode((String(req.url || '').match(/[?&]region=([^&]*)/) || [])[1] || '').toLowerCase();
   return raw === 'intl' ? 'intl' : 'cn';
 }
 

@@ -11,6 +11,7 @@ const pointsAgg = require('../../points-agg');
 // 余额变动流水（施工包 C / GAP F4）：时间线/曲线/速率三个只读视图
 const balanceHist = require('../../balance-hist');
 const { sendJSON } = require('../router');
+const { safeDecode } = require('../qs');
 
 const CACHE_TTL_MS = 60 * 1000;
 let cache = { at: 0, data: null };
@@ -302,7 +303,7 @@ const routes = [
     method: 'GET',
     path: '/balance-timeline',
     handler: ({ res, req }) => {
-      const q = (k) => decodeURIComponent((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
+      const q = (k) => safeDecode((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
       // limit<=0 在 balance-hist 里的语义是「不限」，但 `parseInt('0') || 200`
       // 会把它改成 200：余额趋势页请求整窗（limit=0）时只拿到最新 200 行，
       // 图与窗口消耗都少算。只有参数**缺省**才用 200，显式 0 原样透传。
@@ -324,7 +325,7 @@ const routes = [
     method: 'GET',
     path: '/balance-curve',
     handler: ({ res, req }) => {
-      const q = (k) => decodeURIComponent((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
+      const q = (k) => safeDecode((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
       const r = balanceHist.curve({
         account: q('account') || null,
         from: Number(q('from')) || 0,
@@ -340,7 +341,7 @@ const routes = [
     method: 'GET',
     path: '/balance-rate',
     handler: ({ res, req }) => {
-      const q = (k) => decodeURIComponent((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
+      const q = (k) => safeDecode((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
       const hours = parseInt(q('hours'), 10) || 0;
       const r = balanceHist.rate({
         account: q('account') || null,
@@ -402,7 +403,7 @@ const routes = [
     method: 'GET',
     path: '/rate-ledger',
     handler: ({ res, req }) => {
-      const backend = decodeURIComponent((req.url.match(/[?&]backend=([^&]*)/) || [])[1] || '');
+      const backend = safeDecode((req.url.match(/[?&]backend=([^&]*)/) || [])[1] || '');
       const ledger = require('../../dumate-rate-ledger').ledger();
       if (!backend) return sendJSON(res, 200, ledger);
       const row = ledger.rows.find((r) => r.backend === backend || (r.aliases || []).includes(backend));

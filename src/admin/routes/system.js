@@ -3,6 +3,7 @@ const http = require('http');
 const discovery = require('../../discovery');
 const launcher = require('../../upstream-launcher');
 const livecfg = require('../../livecfg');
+const { safeDecode } = require('../qs');
 
 // 要观察的网关端口。默认 9080（对外网关，2026-11 端口统一后只有这一套），
 // 并行跑第二个实例时通过 DUMATE_ADMIN_GATEWAY_PORT 指过去——管理端与网关是
@@ -61,7 +62,7 @@ async function discoveryTrail() {
 function regionOf(url) {
   const m = String(url || '').match(/[?&]region=([^&]*)/);
   if (!m) return '';
-  const raw = decodeURIComponent(m[1]).toLowerCase();
+  const raw = safeDecode(m[1]).toLowerCase();
   if (raw === 'cn') return 'cn';
   if (raw === 'intl' || raw === 'global') return 'intl';
   return '';

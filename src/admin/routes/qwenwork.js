@@ -23,6 +23,7 @@ const login = require('../../qwenwork/login');
 const credits = require('../../qwenwork/credits');
 // 临期积分快照（FEFO 数据源）：写方在 /accounts，读方在 qwenwork/index.js
 const expiringSnap = require('../../expiring');
+const { safeDecode } = require('../qs');
 
 // 缓存：余额要打站点接口，仪表盘刷新不该每次都穿透。
 // 按账号分桶——缓存里存的是「谁有多少」，混在一起会张冠李戴。
@@ -444,7 +445,7 @@ const routes = [
     method: 'GET',
     path: '/billing-check',
     handler: async ({ req, res }) => {
-      const model = decodeURIComponent(((req.url.match(/[?&]model=([^&]*)/) || [])[1] || ''))
+      const model = safeDecode(((req.url.match(/[?&]model=([^&]*)/) || [])[1] || ''))
         .replace(/^qwen\//, '').trim();
       if (!model) return sendJSON(res, 400, { ok: false, error: '缺 model 参数（如 ?model=flash）' });
       const billing = require('../../qwenwork/billing');

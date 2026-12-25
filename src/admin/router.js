@@ -1,5 +1,10 @@
 // src/admin/router.js - /api/admin/* 路由分发（对应参考 main.py 的 include_router）
 const { currentUser, audit } = require('./auth');
+// P26-1/2：参数安全解码与「请求错 / 服务错」分类（口径见两个模块的文件头）
+const { safeDecode } = require('./qs');
+const { requestError, classifyError } = require('./errors');
+// P26-2：请求体的读法与 413 前的排空预算复用 P14-2 就落地的共享实现（不写第二份）
+const bodyLimit = require('../body-limit');
 
 const routes = [];
 
@@ -39,7 +44,7 @@ function find(method, pathname) {
   for (const r of routes) {
     if (r.method !== method) continue;
     const m = pathname.match(anchor(r.pattern));
-    if (m) return { route: r, params: m.slice(1).map(decodeURIComponent) };
+    if (m) return { route: r, params: m.slice(1).map((s) => safeDecode(s)) };
   }
   return null;
 }
@@ -72,23 +77,13 @@ function sendJSON(res, status, data) {
 // 默认值不动——放宽全局上限等于把所有接口一起放宽。
 const MAX_BODY = 1024 * 1024;
 
+// P26-2：超限返回 null（与 src/body-limit.js 同契约），由 handle() 统一回 413。
+// **不要**在这里 reject：超限当场结束连接会让内核用 RST 丢弃尚未读走的入站缓冲，
+// 客户端只看到 ECONNRESET、收不到 413（2MB 载荷压测 10 轮里踩到 1 次）。
+// body-limit.readBody 早就是「先记超限点、后台限时排空」的写法，还带 req._bodyBytesRead，
+// 正好给 waitForTooLargeDrain 按 Content-Length 剩余量算预算（P14-2 口径）。
 function readBody(req, limit = MAX_BODY) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let size = 0;
-    req.on('data', (c) => {
-      size += c.length;
-      if (size > limit) {
-        // 不再累积，但要把剩余数据读掉，否则连接不会正常结束
-        reject(new Error('body too large'));
-        req.resume();
-        return;
-      }
-      chunks.push(c);
-    });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', reject);
-  });
+  return bodyLimit.readBody(req, { maxBytes: limit });
 }
 
 async function handle(req, res, pathname) {
@@ -114,6 +109,11 @@ async function handle(req, res, pathname) {
   let body = null;
   if (req.method !== 'GET') {
     const raw = await readBody(req, Number(hit.route.maxBody) || MAX_BODY);
+    if (raw === null) {
+      // 超限：先给请求体一个有界窗口走完再回 413（否则 RST 吞掉响应，同 P14-2）
+      await bodyLimit.waitForTooLargeDrain(req);
+      throw requestError(413, 'body_too_large');
+    }
     if (raw) {
       try {
         body = JSON.parse(raw);
@@ -128,4 +128,12 @@ async function handle(req, res, pathname) {
   return hit.route.handler({ req, res, body, params: hit.params, user: req.user || null });
 }
 
-module.exports = { register, mount, handle, sendJSON, readBody };
+// 统一错误出口（P26-2）：可归因于请求的错误回 4xx + 明确 code，其余回旧口径 500。
+// 由 admin/server.js 的两个 catch 调用（同步入口 + 路由 promise 链），出口唯一。
+function sendError(res, err) {
+  const c = classifyError(err);
+  if (c) return sendJSON(res, c.status, c.body);
+  return sendJSON(res, 500, { error: 'internal_error' });
+}
+
+module.exports = { register, mount, handle, sendJSON, readBody, sendError };

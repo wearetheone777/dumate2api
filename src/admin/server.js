@@ -267,7 +267,8 @@ const server = http.createServer((req, res) => {
     handleRequest(req, res);
   } catch (err) {
     log('request error:', err.message);
-    if (!res.headersSent) sendJSON(res, 500, { error: 'internal_error' });
+    // P26-2：分类出口在 router.sendError（请求错 4xx + code；未知异常仍是 500 internal_error）
+    if (!res.headersSent) router.sendError(res, err);
     else res.end();
   }
 });
@@ -313,7 +314,7 @@ function handleRequest(req, res) {
     // 会 reject，不加 catch 就是 unhandledRejection → 进程退出
     return router.handle(req, res, url).catch((err) => {
       log('route error:', err.message);
-      if (!res.headersSent) sendJSON(res, 500, { error: 'internal_error' });
+      if (!res.headersSent) router.sendError(res, err);
       else res.end();
     });
   }

@@ -4,6 +4,7 @@ const keysvc = require('../../keys');
 const reqlog = require('../../reqlog');
 const keyQuota = require('../../key-quota');
 const { sendJSON } = require('../router');
+const { safeDecode } = require('../qs');
 
 // 网关的鉴权开关是**网关进程**的环境变量，管理端读自己的 process.env 永远
 // 是错的（两个进程环境不同，曾导致页面恒显示「鉴权关闭」而 9082 实际已开；
@@ -118,7 +119,7 @@ const routes = [
       const isAdmin = !!user && user.role === 'admin';
       // 通道过滤：管理端切到千问时只列与千问相关的 key
       // （channel 为 qwenwork，或未限定通道的通用 key）
-      const chRaw = decodeURIComponent((req.url.match(/[?&]channel=([^&]*)/) || [])[1] || '');
+      const chRaw = safeDecode((req.url.match(/[?&]channel=([^&]*)/) || [])[1] || '');
       const ch = normalize(chRaw);
       const allKeys = keysvc.list();
       const keyById = new Map(allKeys.map((k) => [k.id, k]));

@@ -52,11 +52,12 @@ async function exchangeFromBroker(url, session) {
   return r;
 }
 const degrade = require('../../traework/degrade');
+const { safeDecode } = require('../qs');
 
 // 区域过滤（2026-11-03 页面按区域整体切换）：'cn' / 'intl'。账号列表按
 // 区域出——国内/国际是两个独立视图，不是一页里混排打标签
 function regionFilter(rows, url) {
-  const raw = decodeURIComponent(((url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+  const raw = safeDecode(((url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
   if (raw !== 'cn' && raw !== 'intl') return { region: '', rows };
   return { region: raw, rows: rows.filter((r) => (r.region || 'cn') === raw) };
 }
@@ -153,12 +154,12 @@ const routes = [
       const onlyVisible = /[?&]visible=1/.test(req.url || '');
       const force = /[?&]refresh=1/.test(req.url || '');
       // 区域（2026-11-03 国际版）：cn（缺省）/ intl——两区模型表不同，分开看
-      const regionRaw = decodeURIComponent(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+      const regionRaw = safeDecode(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
       const region = regionRaw === 'intl' ? 'intl' : 'cn';
       // 账号级取数（2026-11-16 P0-1）：模型表里倍率/档位/max_mode/multimodal 都按
       // 账号下发。不传 accountId 时沿用「该区最新一份」，并在响应里把作用域写出来
       // ——「这张表是谁取的」必须可回答，否则能力判断错了又查不出来。
-      const accountId = decodeURIComponent(((req.url.match(/[?&]accountId=([^&]*)/) || [])[1] || ''));
+      const accountId = safeDecode(((req.url.match(/[?&]accountId=([^&]*)/) || [])[1] || ''));
       let out = { ok: false, error: '', models: [], fetchedAt: 0 };
       try {
         out = await models.fetchModels({ force, region, accountId });
@@ -423,7 +424,7 @@ const routes = [
       const days = Math.min(90, Math.max(1,
         parseInt((req.url.match(/[?&]days=(\d+)/) || [])[1] || '14', 10) || 14));
       // 区域过滤（2026-11-03）：国内/国际视图各自的趋势曲线
-      const raw = decodeURIComponent(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+      const raw = safeDecode(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
       const region = raw === 'cn' || raw === 'intl' ? raw : '';
       return sendJSON(res, 200, { days, region: region || undefined, rows: credits.dailyUsage(days, region) });
     },
@@ -436,7 +437,7 @@ const routes = [
       const limit = Math.min(1000, Math.max(1,
         parseInt((req.url.match(/[?&]limit=(\d+)/) || [])[1] || '100', 10) || 100));
       // 区域过滤（2026-11-03）：行自带 region（creditRecords 已按账号回查）
-      const raw = decodeURIComponent(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+      const raw = safeDecode(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
       const region = raw === 'cn' || raw === 'intl' ? raw : '';
       let rows = credits.creditRecords(limit);
       // 「国内」视图包含 region 缺失的历史行（国际版上线前只有国内账号）；
@@ -472,11 +473,11 @@ const routes = [
     method: 'GET',
     path: '/billing-check',
     handler: async ({ req, res }) => {
-      const model = decodeURIComponent(((req.url.match(/[?&]model=([^&]*)/) || [])[1] || ''))
+      const model = safeDecode(((req.url.match(/[?&]model=([^&]*)/) || [])[1] || ''))
         .replace(/^traework\//, '').trim();
       if (!model) return sendJSON(res, 400, { ok: false, error: '缺 model 参数（如 ?model=glm-5.2）' });
       // 区域（2026-11-03 国际版）：intl 时选号与标称倍率都按国际模型表走
-      const regionRaw = decodeURIComponent(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+      const regionRaw = safeDecode(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
       const region = regionRaw === 'intl' ? 'intl' : '';
       const billing = require('../../traework/billing');
 
@@ -779,7 +780,7 @@ const routes = [
     method: 'GET',
     path: '/login/status',
     handler: async ({ res, req }) => {
-      const sid = decodeURIComponent(((req.url.match(/[?&]sessionId=([^&]*)/) || [])[1] || ''));
+      const sid = safeDecode(((req.url.match(/[?&]sessionId=([^&]*)/) || [])[1] || ''));
       if (!sid) return sendJSON(res, 400, { error: '缺少 sessionId' });
       return sendJSON(res, 200, loginBroker.status(sid));
     },

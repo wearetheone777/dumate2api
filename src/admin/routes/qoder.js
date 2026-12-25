@@ -12,6 +12,7 @@ const session = require('../../qoder/session');
 const login = require('../../qoder/login');
 const constants = require('../../qoder/constants');
 const qoder = require('../../qoder');
+const { safeDecode } = require('../qs');
 
 /**
  * 管理端的上游读/写动作要用**新鲜** access token。
@@ -43,7 +44,7 @@ const routes = [
       // 幂等 + 每账号只试一次，所以重复调用没有代价。
       authStore.backfillPhone(session).catch(() => {});
 
-      const regionRaw = decodeURIComponent(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+      const regionRaw = safeDecode(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
       const region = regionRaw === 'intl' ? 'global' : (regionRaw === 'cn' || regionRaw === 'global' ? regionRaw : '');
       const all = authStore.list();
       const rows = region ? all.filter((a) => constants.normalizeRegion(a.region) === region) : all;
@@ -77,7 +78,7 @@ const routes = [
       const force = /[?&]refresh=1/.test(req.url || '');
       // 区域（页面区分两区模型表）：cn（缺省）/ global。取该区域的
       // 主账号；没有该区域账号时如实报错——不静默拿另一区的表顶上
-      const regionRaw = decodeURIComponent(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+      const regionRaw = safeDecode(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
       const region = regionRaw === 'global' || regionRaw === 'intl' ? 'global' : '';
       let pref;
       if (region) {
@@ -125,7 +126,7 @@ const routes = [
     method: 'GET',
     path: '/credits',
     handler: async ({ res, req }) => {
-      const regionRaw = decodeURIComponent(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+      const regionRaw = safeDecode(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
       const region = regionRaw === 'intl' ? 'global' : (regionRaw === 'cn' || regionRaw === 'global' ? regionRaw : '');
       let list = authStore.list();
       if (region) list = list.filter((a) => constants.normalizeRegion(a.region) === region);
@@ -329,7 +330,7 @@ const routes = [
       const credits = require('../../qoder/credits');
       // 区域过滤（2026-11-03）：行自带 region。「国内」视图包含缺失的历史行
       // （国际版上线前只有国内账号）；「国际」只看明确 intl 的行
-      const regionRaw = decodeURIComponent(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+      const regionRaw = safeDecode(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
       const region = regionRaw === 'intl' || regionRaw === 'global' ? 'intl' : (regionRaw === 'cn' ? 'cn' : '');
       let rows = credits.creditRecords(limit);
       if (region === 'intl') rows = rows.filter((r) => r.region === 'intl');
@@ -440,7 +441,7 @@ const routes = [
     handler: async ({ req, res }) => {
       const days = Math.min(90, Math.max(1,
         parseInt((req.url.match(/[?&]days=(\d+)/) || [])[1] || '30', 10) || 30));
-      const regionRaw = decodeURIComponent(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+      const regionRaw = safeDecode(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
       const region = regionRaw === 'intl' ? 'global' : (regionRaw === 'cn' || regionRaw === 'global' ? regionRaw : '');
       const since = Date.now() - days * 86400000;
       const reqlog = require('../../reqlog');
@@ -596,10 +597,10 @@ const routes = [
     handler: async ({ req, res }) => {
       // 区域先解析（自动挑模型要按区域取表）：global 时选号限定国际账号——
       // 国际模型拿国内账号打必然失败，不让池子随机派
-      const regionRaw = decodeURIComponent(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+      const regionRaw = safeDecode(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
       const region = regionRaw === 'global' || regionRaw === 'intl' ? 'global' : (regionRaw === 'cn' ? 'cn' : '');
       const credits = require('../../qoder/credits');
-      const modelRaw = decodeURIComponent(((req.url.match(/[?&]model=([^&]*)/) || [])[1] || '')).replace(/^qoder\//, '').trim();
+      const modelRaw = safeDecode(((req.url.match(/[?&]model=([^&]*)/) || [])[1] || '')).replace(/^qoder\//, '').trim();
       // 标称倍率从 model-info 的归一化行取（两种上游形状都已摊平）；
       // 表不可用时 expected 如实 null——探针仍然跑，只报实测值
       let expected = null;
@@ -748,7 +749,7 @@ const routes = [
     path: '/output-probes',
     handler: async ({ res, req }) => {
       const probe = require('../../qoder/output-probe');
-      const regionRaw = decodeURIComponent(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+      const regionRaw = safeDecode(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
       const region = regionRaw ? constants.normalizeRegion(regionRaw === 'intl' ? 'global' : regionRaw) : '';
       const doc = probe.loadProbes();
       const rows = Object.entries(doc)
@@ -896,7 +897,7 @@ const routes = [
       const withinMs = days * 86400000;
       // 区域过滤（2026-11-03）：批次账本按账号回查区域——国际视图不该
       // 带出国内账号的批次（账号已删的旧批次按国内算，与历史口径一致）
-      const regionRaw = decodeURIComponent(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+      const regionRaw = safeDecode(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
       const region = regionRaw === 'intl' || regionRaw === 'global' ? 'intl' : (regionRaw === 'cn' ? 'cn' : '');
       const accountRegion = new Map();
       if (region) {
@@ -1025,7 +1026,7 @@ const routes = [
     path: '/dashboard',
     handler: async ({ res, req }) => {
       // 区域过滤（2026-11-03）：国内/国际独立视图
-      const regionRaw = decodeURIComponent(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+      const regionRaw = safeDecode(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
       const region = regionRaw === 'intl' ? 'global' : (regionRaw === 'cn' || regionRaw === 'global' ? regionRaw : '');
       const all = authStore.list().filter((a) => !region || constants.normalizeRegion(a.region) === region);
       const now = Date.now();
@@ -1071,7 +1072,7 @@ const routes = [
     path: '/model-locks',
     handler: async ({ res, req }) => {
       const locks = require('../../qoder/model-locks');
-      const regionRaw = decodeURIComponent(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+      const regionRaw = safeDecode(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
       const region = regionRaw === 'intl' ? 'global' : (regionRaw === 'cn' || regionRaw === 'global' ? regionRaw : '');
       let list = authStore.list();
       if (region) list = list.filter((a) => constants.normalizeRegion(a.region) === region);

@@ -49,6 +49,7 @@ function clampInt(raw, def, min, max) {
 const CH = require('../../channels');
 // 区域归属与纠偏逻辑收敛在 account-region（请求日志 / 会话分组 / 用量三处共用）
 const { accountRegionMap, hasRegion, rowInRegion } = require('../../account-region');
+const { safeDecode } = require('../qs');
 
 function loadRows(days, ch, region) {
   const since = Date.now() - days * 86400000;
@@ -136,10 +137,10 @@ const routes = [
     handler: async ({ res, req }) => {
       const days = clampInt((req.url.match(/[?&]days=(\d+)/) || [])[1], 30, 1, 90);
       // 通道筛选：dumate / qwenwork / traework；缺省或未知值 = 全部通道
-      const chRaw = decodeURIComponent((req.url.match(/[?&]channel=([^&]*)/) || [])[1] || '');
+      const chRaw = safeDecode((req.url.match(/[?&]channel=([^&]*)/) || [])[1] || '');
       const ch = normalize(chRaw);
       // 区域筛选（2026-11-03）：国内/国际独立视图
-      const regionRaw = decodeURIComponent((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '').toLowerCase();
+      const regionRaw = safeDecode((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '').toLowerCase();
       const region = regionRaw === 'cn' || regionRaw === 'intl' ? regionRaw : '';
       const rows = loadRows(days, ch, region);
       const today = dayKey(Date.now());
@@ -321,7 +322,7 @@ const routes = [
     method: 'GET',
     path: '/agg',
     handler: ({ res, req }) => {
-      const q = (k) => decodeURIComponent((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
+      const q = (k) => safeDecode((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
       // 区域视图：聚合账本的桶里只有 channel/account/model，没有 region 字段。
       // 用账号库把 account 映射回区域后过滤——否则国际视图的 TTFB/缓存卡
       // 会混进国内账号的数据（与 /overview 的口径不一致）。
