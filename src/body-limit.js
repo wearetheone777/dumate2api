@@ -88,8 +88,16 @@ function readBody(req, opts = {}) {
       }
       chunks.push(c);
     });
-    const finishPartial = () => finish(req._bodyTooLarge ? null : Buffer.concat(chunks).toString('utf8'));
+    // P15-1：后台排空计时器必须在请求正常收尾时清掉——finish(null) 在超限当场就 resolve 了，
+    // 排空计时器是之后才挂的，旧实现只有「超限 5s 后 destroy」这一条路，请求早已读完也仍
+    // 挂着定时器；若 socket 被复用/长时间挂起，5s 后的 destroy 会砸在已收尾的请求上。
+    const clearDrain = () => { if (drainTimer) { clearTimeout(drainTimer); drainTimer = null; } };
+    const finishPartial = () => {
+      clearDrain();
+      finish(req._bodyTooLarge ? null : Buffer.concat(chunks).toString('utf8'));
+    };
     req.on('end', () => {
+      clearDrain();
       if (req._bodyTooLarge) return finish(null);
       finish(Buffer.concat(chunks).toString('utf8'));
     });

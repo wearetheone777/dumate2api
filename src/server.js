@@ -931,8 +931,10 @@ function readBodyBuffer(req, maxBytes) {
       }
       chunks.push(c);
     });
-    req.on('end', () => finish(Buffer.concat(chunks)));
-    req.on('error', () => finish(Buffer.concat(chunks)));
+    // P15-1：同 readBody，请求正常收尾后清掉后台排空计时器
+    const clearDrain = () => { if (drainTimer) { clearTimeout(drainTimer); drainTimer = null; } };
+    req.on('end', () => { clearDrain(); finish(Buffer.concat(chunks)); });
+    req.on('error', () => { clearDrain(); finish(Buffer.concat(chunks)); });
   });
 }
 
@@ -941,6 +943,12 @@ function readBodyBuffer(req, maxBytes) {
 // **多带 `Connection: close`**：超限时我们并不保证把上传读完（只排空很短一段），
 // 长连接继续复用会让下一请求落在半截的流上；显式关闭最省事也最诚实。
 async function sendBodyTooLarge(res, req, path) {
+  // P15-1：**先补回请求对象与路径**——res.req 是 Node 自带的关联 IncomingMessage，
+  // 漏传 req 的调用方（P14-2 只改了函数体，多个 sendBodyTooLarge(res) 调用点没传 req）
+  // 会让 waitForTooLargeDrain(undefined) 立刻放行，等于回到「不等排空就 413 + 关连接」，
+  // 客户端拿到 ECONNRESET 而不是 413。这里双保险：调用点全部显式传 req，函数内再兜底。
+  if (!req && res && res.req) req = res.req;
+  if (!path && req && req.url) path = String(req.url).split('?')[0];
   // P14-2：不再用固定 100ms —— 按 Content-Length 剩余量给预算（剩得少就等它推完，
   // 否则关连接时入站缓冲还有未读字节，内核 RST 会把 413 吞掉变 ECONNRESET）
   await bodyLimit.waitForTooLargeDrain(req);
@@ -1729,7 +1737,7 @@ async function handleImageGenerations(req, res) {
   req._logPath = '/v1/images/generations';
   req._channel = 'dumate';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   let body;
   const pb = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pb.err) {
@@ -1764,7 +1772,7 @@ async function handleVideo(req, res) {
   req._logPath = '/v1/videos/generations';
   req._channel = 'dumate';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   let body;
   const pb = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pb.err) {
@@ -1792,7 +1800,7 @@ async function handleSpeech(req, res) {
   req._logPath = '/v1/audio/speech';
   req._channel = 'dumate';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   let body;
   const pb = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pb.err) {
@@ -2047,7 +2055,7 @@ async function handleWebSearch(req, res) {
   req._logPath = '/v1/search/web';
   req._channel = 'qwenwork';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   let body;
   const pb = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pb.err) {
@@ -2077,7 +2085,7 @@ async function handleVoicePolish(req, res) {
   req._logPath = '/v1/voice/polish';
   req._channel = 'qwenwork';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   let body;
   const pb = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pb.err) {
@@ -2105,7 +2113,7 @@ async function handleImageSearch(req, res) {
   req._logPath = '/v1/search/images';
   req._channel = 'qwenwork';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   let body;
   const pb = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pb.err) {
@@ -2133,7 +2141,7 @@ async function handleWorkbuddySearch(req, res) {
   req._logPath = '/v1/search/agenttool';
   req._channel = 'workbuddy';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   const pb = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pb.err) {
     return sendJSON(res, 400, { error: { message: invalidJsonMessage(pb), type: 'invalid_request_error' } });
@@ -2160,7 +2168,7 @@ async function handleWorkbuddyFetch(req, res) {
   req._logPath = '/v1/webfetch';
   req._channel = 'workbuddy';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   const pb = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pb.err) {
     return sendJSON(res, 400, { error: { message: invalidJsonMessage(pb), type: 'invalid_request_error' } });
@@ -2184,7 +2192,7 @@ async function handleWorkbuddyEmbeddings(req, res) {
   req._logPath = '/v1/embeddings';
   req._channel = 'workbuddy';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   const pb = parseJsonBody(bodyStr);
   if (pb.err) {
     return sendJSON(res, 400, { error: { message: invalidJsonMessage(pb), type: 'invalid_request_error' } });
@@ -2212,7 +2220,7 @@ async function handleFileUpload(req, res) {
   req._logPath = '/v1/files/upload';
   req._channel = 'qwenwork';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   let body;
   const pb = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pb.err) {
@@ -2303,7 +2311,7 @@ async function handlePointsModel(req, res, { protocol, stream, startedAt, info }
 
 async function handleOpenAIChat(req, res) {
   const startedAt = Date.now();  const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   let reqBody;
   const p = parseJsonBody(bodyStr);
   if (p.err) {
@@ -2642,7 +2650,7 @@ async function handleGoogleEmbedContent(req, res, isBatch, pathModel) {
   req._logPath = isBatch ? '/v1beta:batchEmbedContents' : '/v1beta:embedContent';
   req._channel = 'workbuddy';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendGoogleError(res, 413, 'Request body too large');
+  if (bodyStr == null) return sendBodyTooLarge(res, req, isBatch ? '/v1beta:batchEmbedContents' : '/v1beta:embedContent');
   const pb = parseJsonBody(bodyStr);
   if (pb.err) {
     const msg = invalidJsonMessage(pb);
@@ -2826,7 +2834,7 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
 async function handleOpenAIResponses(req, res) {
   const startedAt = Date.now();
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   let reqBody;
   const pr = parseJsonBody(bodyStr);
   if (pr.err) {

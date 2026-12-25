@@ -25,6 +25,7 @@ const net = require('net');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { tmpDir } = require('./helpers/tmpdir');
+const { startGateway } = require('./helpers/start-gateway');
 const cm = require('../src/contract-matrix');
 
 const STRICT = process.env.CONTRACT_MATRIX_STRICT === '1';
@@ -74,13 +75,6 @@ function makeData(tag, paused) {
   return dir;
 }
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer();
-    s.once('error', reject);
-    s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
-  });
-}
 
 function request(port, method, pathname, headers, body) {
   return new Promise((resolve) => {
@@ -106,43 +100,41 @@ function request(port, method, pathname, headers, body) {
   });
 }
 
-async function waitUp(port) {
-  for (let i = 0; i < 80; i++) {
-    await new Promise((r) => setTimeout(r, 150));
-    if ((await request(port, 'GET', '/health')).status === 200) return true;
-  }
-  return false;
-}
-
-async function startEntry(entryId, data) {
-  const port = await freePort();
+// P15-2：起网关改走 test/helpers/start-gateway.js —— 端口竞争重试 + /health role 身份校验。
+// 旧 waitUp 只认状态码 200：并行矩阵进程拿到同一端口时，后起子进程 EADDRINUSE 退出，
+// 探活却命中先起进程的网关，B 的全部请求落到 A 上（共用 A 的 key-quota 桶 → 「今日请求数 2/1」）。
+function startEntry(entryId, data) {
   const isMain = entryId === '9080';
   const script = path.resolve(__dirname, isMain ? '../src/server.js' : '../src/web-gateway.js');
-  const env = Object.assign({}, process.env, {
-    DUMATE2API_KEY: TOKENS.env,
-    DUMATE_MAX_BODY_MB: '1',
-    DUMATE_ADMIN_DATA: data,
-    DUMATE_POOL_STATE: path.join(data, 'pool-state.json'),
+  return startGateway({
+    script,
+    role: isMain ? 'gateway' : 'web-gateway',
+    makeEnv: (port) => {
+      const env = Object.assign({}, process.env, {
+        DUMATE2API_KEY: TOKENS.env,
+        DUMATE_MAX_BODY_MB: '1',
+        DUMATE_ADMIN_DATA: data,
+        DUMATE_POOL_STATE: path.join(data, 'pool-state.json'),
+      });
+      if (isMain) {
+        Object.assign(env, {
+          DUMATE2API_PORT: String(port),
+          DUMATE2API_HOST: '127.0.0.1',
+          DUMATE_AUTOSTART: 'off',
+          DUMATE_EXPOSE_CATALOG: '0',
+          DUMATE_QWENWORK_AUTOSTART: 'off',
+          DUMATE_TRAEWORK_AUTOSTART: 'off',
+          DUMATE_QODER_AUTOSTART: 'off',
+        });
+      } else {
+        Object.assign(env, {
+          DUMATE_WEB_GATEWAY_PORT: String(port),
+          DUMATE_WEB_GATEWAY_HOST: '127.0.0.1',
+        });
+      }
+      return env;
+    },
   });
-  if (isMain) {
-    Object.assign(env, {
-      DUMATE2API_PORT: String(port),
-      DUMATE2API_HOST: '127.0.0.1',
-      DUMATE_AUTOSTART: 'off',
-      DUMATE_EXPOSE_CATALOG: '0',
-      DUMATE_QWENWORK_AUTOSTART: 'off',
-      DUMATE_TRAEWORK_AUTOSTART: 'off',
-      DUMATE_QODER_AUTOSTART: 'off',
-    });
-  } else {
-    Object.assign(env, {
-      DUMATE_WEB_GATEWAY_PORT: String(port),
-      DUMATE_WEB_GATEWAY_HOST: '127.0.0.1',
-    });
-  }
-  const child = spawn(process.execPath, [script], { env, stdio: 'ignore' });
-  const up = await waitUp(port);
-  return { child, port, up };
 }
 
 const auth = (t) => ({ Authorization: 'Bearer ' + (t || TOKENS.env) });

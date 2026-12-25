@@ -10,6 +10,12 @@
 
 ### Fixed
 
+- **P15 批：413 关闭交接 + 测试端端口竞争/额度隔离 + 9084 上游非 JSON（2026-12-25）**：
+  - P15-1：9080 的 12 处 `sendBodyTooLarge(res)` 调用漏传 `req`（含 `handleOpenAIChat` / `handleOpenAIResponses` / 媒体与搜索端点），`waitForTooLargeDrain(undefined)` 立即放行导致「不等排空就 413 + 关连接」；全部改传 `req`，`sendBodyTooLarge` 增加 `res.req`/`req.url` 兜底，Google embed 的 413 走统一出口，`readBody`/`readBodyBuffer` 收尾清后台排空计时器；4 路并发 × 3 批 = 12 次矩阵 0 失败、413 格 72/72，24 路并发 1.1MB 全部 413；
+  - P15-2：查证 `key-quota.json` 实际就在 `DUMATE_ADMIN_DATA` 下（P14 假设不成立）；并行「今日请求数 2/1」真因是测试端 `freePort()` 端口竞争（8 路并发 3200 次分配 833 次重复，后起网关 EADDRINUSE 退出但旧 `waitUp` 命中先起网关）；新增 `test/helpers/start-gateway.js`（随机端口 + 子进程退出检测 + role 校验 + settle + 重试）并接入 `contract-matrix`，补并发双 9084 额度隔离回归测试；
+  - P15-3：9084 三个协议 handler 把「上游 HTTP 200 但响应体非 JSON 对象」当成功空回答（`sendJSON(200, null)` / `r.json || {}`）→ 改为 502 `protocolError.upstreamErrorBody` 统一封套（稳定 `code: upstream_error`），合法 JSON 不误伤。
+  新增离线单测：`p15-413-close`（3）、`p15-gateway-start-quota`（3）、`p15-invalid-upstream-json`（2）。详见 `docs/LANDING-2026-12-25-P15.md`。
+
 - **P14 批：备份原子化 + 413 被 RST 吞掉 + 临期快照缓存键（2026-12-25）**：
   - P14-1：`agent-setup.backupConfig` 备份改 tmp + 原子 rename（与同文件 `writeIndex` 同口径），崩溃不再留下「名字合法、内容半截」的备份（`restore` 的回退源）；补陈旧 tmp 清理，「超出 10 份」兜底删除跳过 `.tmp`；
   - P14-2：413 前的等待从固定 100ms 改为按 Content-Length 剩余量给预算（剩余 ≤8MB 等到请求体走完，上限 `min(DUMATE_BODY_DRAIN_MS, 2500ms)`；剩余大 / chunked 保持最小窗口）；9080 请求体与三个音频上限、9084 请求体与 `countTokens` 的 413 + `Connection: close` 出口全部接上，消除「关连接时入站缓冲未读 → RST 吞掉 413」的 ECONNRESET 抖动（4 路并发 6/12 → 0~1/16）；

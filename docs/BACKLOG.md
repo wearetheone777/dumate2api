@@ -31,6 +31,11 @@
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
+- **P15 批：413 关闭交接 + 测试端端口竞争/额度隔离 + 9084 上游非 JSON（2026-12-25，分支 `feat/p15-20251225` / `.worktrees/feat-p15-20251225`）**：
+  - P15-1：9080 的 12 处 `sendBodyTooLarge(res)` 漏传 req（含 chat/Responses/媒体/搜索）导致跳过排空等待 → 恢复「等请求体走完再 413 + Connection: close」，`sendBodyTooLarge` 加 res.req/url 兜底，Google embed 413 走统一出口，`readBody/readBodyBuffer` 收尾清排空计时器；4 路并发 × 3 批 = 12 次矩阵 0 失败、413 格 72/72，测试内 24 路并发 24/24 拿到 413；
+  - P15-2：查证 `key-quota.json` 实际就在 `DUMATE_ADMIN_DATA` 下（P14 假设不成立），真因是测试端 `freePort()` 端口竞争（8 路并发 3200 次分配 833 次重复；后起 9084 EADDRINUSE 退出但 waitUp 命中先起网关 → 「今日请求数 2/1」）；新增 `test/helpers/start-gateway.js`（随机端口 + 退出检测 + role 校验 + settle + 重试）并接入矩阵，补并发双实例额度隔离测试；
+  - P15-3：9084 三协议 handler 把「上游 200 但响应体非 JSON 对象」当成功空回答 → 改 502 `upstreamErrorBody` 统一封套（先红：旧实现回 `200 null`）。
+  新增离线单测 8 项。详见 `docs/LANDING-2026-12-25-P15.md`。
 - **P14 批：备份原子化 + 413 被 RST 吞掉 + 临期快照缓存键（2026-12-25，分支 `feat/p14-20251225` / `.worktrees/feat-p14-20251225`）**：
   - P14-1（P12-C 线索）：`agent-setup.backupConfig` 改 tmp + 原子 rename（与同文件 `writeIndex` 同口径），补陈旧 tmp 清理，`entry.size` 取最终文件；「超出 10 份」兜底删除跳过 `.tmp`（不再删掉别的进程正在写的 tmp）；
   - P14-2（P13 并发抖动）：413 前的等待从固定 100ms 改成按 Content-Length 剩余量给预算（剩余 ≤8MB 等到请求体走完，上限 `min(DUMATE_BODY_DRAIN_MS, 2500ms)`）；**所有 413 + `Connection: close` 出口统一接上**（9080 请求体 + 三个音频上限、9084 请求体 + countTokens）；4 路并发复现 6/12 失败 → 修复后 0~1/16；

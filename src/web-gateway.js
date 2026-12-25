@@ -94,6 +94,17 @@ function sendGoogleError(res, status, message, extraHeaders) {
   return sendJSON(res, status, googleErrorBody(status, message), extraHeaders);
 }
 
+// P15-3：上游 HTTP 200 但响应体不是合法 JSON 对象（HTML 拦截页 / 空体 / 截断 JSON）时，
+// 绝不能当成功空回答（r.json || {} / sendJSON(200, null)）——客户端会以为模型正常回了空内容。
+// 与 9080 非流式路径的 JSON.parse try/catch→502 同口径：统一按 502 上游错误封套（带稳定 code）。
+function hasUsableUpstreamJson(r) {
+  return !!(r && r.json && typeof r.json === 'object' && !Array.isArray(r.json));
+}
+function sendUpstreamInvalidJson(req, res, url, r) {
+  const out = upstreamErrorBody(req, url, 502, 'Upstream returned invalid JSON');
+  return sendJSON(res, out.status, out.body, retryAfterHeaders(r && r.retryAfterMs));
+}
+
 function decodeModelPath(raw) {
   try { return decodeURIComponent(raw); } catch (e) { return null; }
 }
@@ -276,6 +287,11 @@ async function handleOpenAIChat(req, res) {
     return sendJSON(res, out.status, out.body, retryAfterHeaders(r.retryAfterMs));
   }
 
+  if (!hasUsableUpstreamJson(r)) {
+    logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_invalid_json' });
+    return sendUpstreamInvalidJson(req, res, req.url || '/v1/chat/completions', r);
+  }
+
   if (reqBody.stream) {
     // 云端返回的是 SSE 文本；这里重新解析再转发，以便统计 usage。
     // 直接透传流会更省事，但那样就拿不到 token 数，而这个网关的价值之一
@@ -363,6 +379,11 @@ async function handleAnthropicMessages(req, res) {
     // req.url 在单测直调 handler 时可能缺省，这里按本 handler 的协议兜底。
     const out = upstreamErrorBody(req, req.url || '/v1/messages', r.status, r.error);
     return sendJSON(res, out.status, out.body, retryAfterHeaders(r.retryAfterMs));
+  }
+
+  if (!hasUsableUpstreamJson(r)) {
+    logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_invalid_json' });
+    return sendUpstreamInvalidJson(req, res, req.url || '/v1/messages', r);
   }
 
   if (anthropicReq.stream) {
@@ -586,6 +607,11 @@ async function handleGoogleGenerate(req, res, pathModel, isStream) {
     logRequest(req, res, startedAt, info, r.status, null, { error: r.error });
     // P13-2：Google 形状不变（error.code 是 HTTP 数值），补 429 的 Retry-After。
     return sendJSON(res, r.status, googleErrorBody(r.status, r.error), retryAfterHeaders(r.retryAfterMs));
+  }
+
+  if (!hasUsableUpstreamJson(r)) {
+    logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_invalid_json' });
+    return sendUpstreamInvalidJson(req, res, req.url || '/v1beta/models/m:generateContent', r);
   }
 
   const j = r.json || {};
