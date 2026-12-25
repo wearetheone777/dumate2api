@@ -1354,9 +1354,11 @@ async function send(payload, onChunk, opts = {}) {
           // 不是上游的判决，排队期间它会挡住本该发出去的尝试。
           await sleep(retryStepMs);
           tried.clear();
-          const idx = i % usable.length;
-          const cand = usable[idx];
-          sel = cand ? { account: cand, uid: channelPool.uidOf(CHANNEL, cand.id), sessionKey } : null;
+          // P8-E：重试仍经池选号（保留在途帽/选号记账/白名单），只绕过冷却过滤。
+          // 旧实现手工构造 sel 不 acquire，finally 的 release 会误减并发名额。
+          sel = channelPool.pickRetryCandidate(CHANNEL, usable, {
+            startIndex: i % usable.length, sessionKey, key: opts.key,
+          });
         }
         if (!sel) {
           const av2 = channelPool.availability(CHANNEL, usable, { model, key: opts.key });

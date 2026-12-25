@@ -451,6 +451,39 @@ function pickCandidate(channel, candidates, opts = {}) {
   }
 }
 
+/**
+ * 瞬时重试选号（P8-E）：Qoder 排队轮询在「全部账号都瞬时失败」后等一个短间隔
+ * 再试，刻意**绕过冷却过滤**（上游排队是请求级随机，冷却只是本地观测），但
+ * 必须保留在途帽与选号记账（pool.acquire / markPicked / sticky）——旧实现手工
+ * 构造 sel 不 acquire，finally 的 release 会把别的并发请求的名额误减掉。
+ *
+ * @param {string} channel
+ * @param {Array} candidates
+ * @param {{startIndex?:number, sessionKey?:string, key?:object}} [opts]
+ * @returns {{account:object, uid:string, sessionKey:string}|null}
+ */
+function pickRetryCandidate(channel, candidates, opts = {}) {
+  const list = filterCandidatesByKey(channel,
+    (candidates || []).filter((a) => a && a.id !== undefined && !credentialDead(a)), opts.key);
+  if (!list.length) return null;
+  const n = list.length;
+  const startRaw = Number.isInteger(opts.startIndex) ? opts.startIndex : 0;
+  const start = ((startRaw % n) + n) % n;
+  const sessionKey = opts.sessionKey || '';
+  const inFlightMax = inflightMaxOf(channel);
+  const now = Date.now();
+  for (let i = 0; i < n; i++) {
+    const account = list[(start + i) % n];
+    const uid = uidOf(channel, account.id);
+    if (pool.acquire(uid, inFlightMax ? { inFlightMax } : undefined)) {
+      markPicked(uid, now);
+      if (sessionKey) sticky.bind(sessionKey, uid);
+      return { account, uid, sessionKey };
+    }
+  }
+  return null;
+}
+
 /** 释放一次请求占用的在途名额（调用方 finally 里调；uid 无效时静默） */
 function release(uid) {
   try { pool.release(uid); } catch (e) { /* 释放失败不影响请求结果 */ }
@@ -682,7 +715,7 @@ function fallbackLowestFloor(channel, candidates, opts = {}) {
 
 module.exports = {
   uidOf, sessionKeyOf, sessionKeyFor, systemTextOf, pickCandidate, availability, release, noteSuccess, noteError,
-  hasAccountAllowlist, filterCandidatesByKey, accountAllowlistError,
+  hasAccountAllowlist, filterCandidatesByKey, accountAllowlistError, pickRetryCandidate,
   clearModelBlock,
   noteCredits, creditsOf,
   // 策略读取器（离线验证与 /config 端点报当前生效策略用）
