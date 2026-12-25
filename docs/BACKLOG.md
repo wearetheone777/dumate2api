@@ -31,6 +31,7 @@
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
+- **P19 批：9080 Anthropic 失败面封套 + traework lastErr 归因 + 一处流式误判（2026-12-25，分支 feat/p19-20251225 / .worktrees/feat-p19-20251225）**：条目① /v1/messages 失败面逐格对照（16 格：修 8 格 / 保留 8 格），并修掉 enforceImageBudget 返回假值导致「413 之后继续打上游 → 双响应 → 进程退出」的可用性缺陷；条目② traework lastErr 分档（鉴权类 401 + auth_error，真 5xx 保留可重试语义）；条目③ 流式 error 帧与零帧不再收成合法空回合。新增离线测试 3 个文件 / 22 项。详见 docs/LANDING-2026-12-25-P19.md。
 - **P18 批：traework 软/硬冷却区分 + 直连 Google 流式不再 200 空体 + 一处稳健性（2026-12-25，分支 `feat/p18-20251225` / `.worktrees/feat-p18-20251225`）**：
   - 条目① `traework` 选号失败分档：软冷却 → 429 + `Retry-After`（客户端退避），禁用/熔断/在途满 → 503；与千问/Qoder/WorkBuddy 同口径（P17 遗留①结案）。
   - 条目② 直连 `:streamGenerateContent` 的 200 空体：根因是翻译器提前发头 + Google SSE 没有错误事件；改为延迟发头 + 零字节 502 + 首帧前失败走协议封套（P17 遗留②结案）。

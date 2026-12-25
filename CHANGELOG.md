@@ -10,6 +10,11 @@
 
 ### Fixed
 
+- **P19 批：9080 Anthropic 失败面封套 + traework lastErr 归因 + 一处流式误判（2026-12-25）**：
+  - P19-1（P18 遗留①）：把 9080 /v1/messages 的失败面逐一探针（请求侧 4 面 + 网关侧 2 面 + 上游 8 面 + 413 两类），修掉仍不一致的 8 格（6 类根因）：图片超限 413 从 **OpenAI 形状**改为 Anthropic 封套（type:error + invalid_request_error + code image_too_large + images 明细）；上游 200 空对象 / 只有元数据从 **200 伪成功**改为 502 upstream_error（文案 missing required fields，判据复用 src/upstream-shape.js，补 P18-3 只接了 Google 非流式的漏网格）；通道不可用 / 路由组全不可用 / 上游连接重置三处补稳定 code（channel_unavailable / route_group_unavailable / upstream_unavailable）；上游 401/403 的 code 从 upstream_error 改为 **auth_error**。顺带修掉同一函数里的可用性缺陷：enforceImageBudget 收尾 return sendJSON(...) 返回 undefined，调用方 if (...) return; 判假 → 413 发出后请求继续打到上游写第二次响应，在 /v1/messages 非流式路径上抛 ERR_HTTP_HEADERS_SENT 且无人接 → **网关进程退出**（探针实测子进程 exit 1）；改为协议封套 + 返回 true。**9080 chat 的上游错误体原样透传口径未动**；
+  - P19-2（P18 遗留②）：traework send() 末尾 if (lastErr) throw lastErr 把「凭证被吊销」与「上游真 5xx」压成同一信号（前者没有 statusCode → 502 + upstream_error）。新增 isAuthFailure 判据（refreshRejected / 401 / 403 且文案有凭证证据；429/5xx/超时一律不算）与 lastErrorOut 出口：鉴权类改判 **401 + code auth_error** 并提示重新登录，真 5xx 状态码原样上抛；
+  - P19-3：流式 /v1/messages 把上游 SSE 里的 error 帧与「零字节收尾」都收成**合法空回合**（message_start + 空 text 块 + message_stop，客户端不重试、埋点记成功）；改为在「一个块都没发出去」时发 Anthropic SSE 的 error 事件（error.type 按上游 code 映射），已出内容仍按原收尾。
+  新增离线测试 3 个文件 / 22 项（p19-anthropic-error-shapes 14、p19-anthropic-stream-failure 5、p19-traework-last-error 3）。详见 docs/LANDING-2026-12-25-P19.md。
 - **P18 批：traework 软/硬冷却区分 + 直连 Google 流式不再 200 空体 + 一处稳健性（2026-12-25）**：
   - P18-1（P17 遗留①）：`traework` 的选号失败把「上游限流让我等 30 秒」和「禁用/熔断/在途满」压成同一句 503 → 收场时先问 `channelPool.availability`：软冷却（`softOnly && nextInMs>0`）回 **429 + `Retry-After`**（文案说明 N 秒后可重试），其余仍 503，口径与千问/Qoder/WorkBuddy 一致；`lastErr`（已选中账号后的真失败）与「一个账号都没有」两条出口刻意不动。`test/p17-direct-real-failures` 的 traework 期望同步改为 429。
   - P18-2（P17 遗留②）：直连 `:streamGenerateContent` 在同一条失败下回 **200 + 0 字节**（非流式与 OpenAI 流式都是 4xx/5xx）→ 根因是 Google 翻译器一进来就 `writeHead(200)`，首帧前失败时头已发出且 Google SSE 没有 `event: error` 等价物，只能裸关流。改为**响应头推迟到第一帧**：上游零字节收尾回 502 Google 封套；首帧前失败改走 `directErrorResponse`（协议封套，429 带 `Retry-After`）而不是固定 OpenAI 形状。「零字节」按上游是否给过字节判（`sawBytes`），避免把「只发 usage / 只发 finish_reason」的合法回答误杀成 502。选择 (a) 而不是 (b)：转发与转流已实现且可用，501/400 会把真实可用路径一起打死。

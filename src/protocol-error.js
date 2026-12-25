@@ -81,7 +81,9 @@ function gatewayErrorBody(req, url, status, opts = {}) {
 function routeGroupErrorBody(req, url, message) {
   const msg = String(message || '').slice(0, 500);
   if (wantsAnthropicErrorShape(req, url)) {
-    return { type: 'error', error: { type: anthErrorType(503, msg), message: msg } };
+    // P19-1：Anthropic 分支补稳定 code（OpenAI 分支的 code 是历史契约里的数字 503，
+    // 不改；Anthropic 侧没有数字 code，字符串 code 才是机器可判的那一位）。
+    return { type: 'error', error: { type: anthErrorType(503, msg), message: msg, code: 'route_group_unavailable' } };
   }
   if (isGooglePath(url)) {
     return googleErrorBody(503, msg);
@@ -95,7 +97,13 @@ function routeGroupErrorBody(req, url, message) {
 // upstream_error）与可读 message；429 的 Retry-After 由 retryAfterHeaders 从
 // 上游给的 retryAfterMs 换算，客户端才能按服务端说的时长退避。
 function upstreamFailureCode(status) {
-  return (Number(status) || 0) === 429 ? 'rate_limit_exceeded' : 'upstream_error';
+  const n = Number(status) || 0;
+  if (n === 429) return 'rate_limit_exceeded';
+  // P19-2：鉴权类失败必须有**独立**的 code。旧实现与真 5xx 一样回 upstream_error，
+  // 客户端只能靠 HTTP 状态猜；而直连通道把「凭证被吊销」压在 401/403 上时，
+  // 一个 code 就把「重试无用、要重新登录」和「上游抖一下、重试有效」混成同一件事。
+  if (n === 401 || n === 403) return 'auth_error';
+  return 'upstream_error';
 }
 
 function retryAfterHeaders(retryAfterMs) {

@@ -1312,11 +1312,23 @@ function enforceImageBudget(req, res, payload, ctx) {
     ? `图片超限：第 ${verdict.oversize[0].n} 张 ${imageBudget.human(verdict.oversize[0].bytes)} > ${imageBudget.human(lim.maxBytes)}`
     : `图片超限：合计 ${imageBudget.human(verdict.stats.bytes)} > ${imageBudget.human(lim.maxTotalBytes)}`;
   logGateReject(req, res, startedAt, info, 413, req._channel || '', short);
-  return sendJSON(res, 413, {
-    error: {
-      message: verdict.message,
-      type: 'invalid_request_error',
-      code: verdict.code,
+  // P19-1：两处都是真缺陷。
+  //   ① 封套必须跟请求协议走——旧实现固定回 OpenAI 的 {error:{message,type,...}}，
+  //      Anthropic 客户端（Claude Code）读不到 type:'error' / error.type，判不出这
+  //      不是「重试就好」的错；Google 客户端读不到数字 code/status。
+  //      统一交给 protocol-error 的单一实现（与其它 413 出口同源）。
+  //   ② **必须返回 true**：旧写法 return sendJSON(...) 返回的是 undefined，
+  //      调用方的 if (enforceImageBudget(req, res, ...)) return; 判假 → 413 发出后
+  //      请求继续打到上游、再写第二次响应。在 /v1/messages 非流式路径上第二次发送
+  //      抛 ERR_HTTP_HEADERS_SENT，且它发生在 collectAndFinish 的回调里——
+  //      同函数的 catch 又补发一次、再抛一次没人接，**整个网关进程退出**
+  //      （2026-12-25 探针实测：一个超限图片请求之后，下一条请求拿到 ECONNRESET，
+  //      子进程 exit 1）。其它协议路径同样是「双响应」，只是不崩。
+  const out = gatewayErrorBody(req, req.url || '', 413, {
+    message: verdict.message,
+    code: verdict.code,
+    oaiType: 'invalid_request_error',
+    extra: {
       images: {
         count: verdict.stats.count,
         inline: verdict.stats.dataCount,
@@ -1328,6 +1340,8 @@ function enforceImageBudget(req, res, payload, ctx) {
       },
     },
   });
+  sendJSON(res, out.status, out.body);
+  return true;
 }
 
 // ==================== OpenAI Compatible Endpoints ====================
@@ -3035,7 +3049,8 @@ async function handleAnthropicMessages(req, res) {
   const avail = router.availability(route.channel);
   if (!avail.ok) {
     logGateReject(req, res, startedAt, info, 503, route.channel, avail.reason);
-    return sendJSON(res, 503, { type: 'error', error: { type: 'api_error', message: `channel ${route.channel} unavailable: ${avail.reason}` } });
+    // P19-1：补稳定 code（Anthropic 侧没有数字 code，字符串 code 是机器可判的那一位）
+    return sendJSON(res, 503, { type: 'error', error: { type: 'api_error', code: 'channel_unavailable', message: `channel ${route.channel} unavailable: ${avail.reason}` } });
   }
   req._channel = route.channel;
 
@@ -3088,7 +3103,8 @@ async function handleAnthropicMessages(req, res) {
   forwardWithFallback(target, '/chat/completions', 'POST', {}, outBody, req, (upstreamRes) => {
     if (upstreamRes.fakeResponse) {
       logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_unavailable' });
-      return sendJSON(res, 502, { type: 'error', error: { type: 'api_error', message: 'DuMate upstream unavailable' } });
+      // P19-1：补稳定 code（与非流式 502 出口同一词汇，客户端不必按文案猜）
+      return sendJSON(res, 502, { type: 'error', error: { type: 'api_error', code: 'upstream_unavailable', message: 'DuMate upstream unavailable' } });
     }
 
     // 上游错误必须先于翻译分支处理：429/4xx 的 JSON 错误体交给 Anthropic 翻译器
@@ -3130,6 +3146,17 @@ async function handleAnthropicMessages(req, res) {
         }
         try {
           const openaiResp = JSON.parse(data);
+          // P19-1：上游 200 + 合法 JSON 但没有内容载体字段（{} / 只有 id+usage）时，
+          // openAIToAnthropic 会把它翻成一条 content:[] 的**合法空消息**——客户端看到
+          // 「模型什么都没说」并记一次成功。判据复用 src/upstream-shape.js（P17 已建，
+          // 只看载体字段在不在），与 9084 三个 handler、9080 Google 非流式同一份。
+          // 这是 P18-3 的漏网格：那批只接了 Google 非流式。
+          if (!upstreamShape.usable(openaiResp)) {
+            logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_missing_fields' });
+            const mo = upstreamErrorBody(req, req.url || '/v1/messages', 502, upstreamShape.MISSING_FIELDS_MESSAGE);
+            sendJSON(res, mo.status, mo.body, retryHeadersFromResponse(upstreamRes));
+            return;
+          }
           const anthropicResp = openAIToAnthropic(openaiResp, anthropicReq.model);
           logRequest(req, res, startedAt, info, upstreamRes.statusCode, reqlog.pickUsage(openaiResp.usage));
           sendJSON(res, 200, anthropicResp);
@@ -3186,6 +3213,13 @@ function translateStreamToAnthropic(upstreamRes, res, originalModel, onDone) {
   let cachedTokens = 0;
   let cacheCreation = 0;
   let lastFinishReason = null;
+  // P19-3：流式成功/失败判据。上游 SSE 里可能根本没有内容帧（零字节收尾），
+  // 也可能把错误放在一帧 data: {"error":{...}} 里——旧实现两种都当没看见，
+  // 收尾时补一个空 text 块 + message_stop，客户端把它当**合法空回合**（不重试）。
+  //   sawFrame：见过任何一帧内容载体（choices 数组，含空数组 / usage 帧）
+  //   streamErr：上游在流里明说的错误（code/message）
+  let sawFrame = false;
+  let streamErr = null;
   // Anthropic 的 usage 口径：input_tokens **不含**缓存，缓存单独报在
   // cache_read_input_tokens。上游的 prompt_tokens 含缓存，所以出口要减。
   const usageOut = () => ({
@@ -3220,6 +3254,17 @@ function translateStreamToAnthropic(upstreamRes, res, originalModel, onDone) {
 
     try {
       const chunk = JSON.parse(dataStr);
+      // P19-3：错误帧先认出来（形状：{"error":{"code":429,"message":"..."}} 或 {type:'error'}）。
+      // 不能顺手当数据帧丢掉——那正是「上游明说限流、客户端却看到正常空回合」的成因。
+      if (chunk && (chunk.error || chunk.type === 'error')) {
+        if (!streamErr) {
+          streamErr = (chunk.error && typeof chunk.error === 'object') ? chunk.error : { message: 'upstream error' };
+        }
+        return;
+      }
+      // 内容载体判据与 upstream-shape 同源：choices 在（哪怕空数组）= 上游确实回答了；
+      // 只有元数据的帧不算。
+      if (chunk && (Array.isArray(chunk.choices) || chunk.usage)) sawFrame = true;
       if (chunk.usage) {
         if (chunk.usage.prompt_tokens != null) inputTokens = chunk.usage.prompt_tokens;
         if (chunk.usage.completion_tokens != null) outputTokens = chunk.usage.completion_tokens;
@@ -3305,6 +3350,27 @@ function translateStreamToAnthropic(upstreamRes, res, originalModel, onDone) {
   upstreamRes.on('end', () => {
     buffer += decoder.end();
     if (buffer.trim()) { handleLine(buffer); buffer = ''; }
+    // P19-3：一个内容块都没发出去时，先判上游到底有没有回答，再决定收尾方式。
+    // 顺序不能反：只要已经吐过 block / 正文 / 工具调用，就按正常收尾（收不回去）。
+    // 同理，错误帧只在「什么都没发」时才转成 error 事件——否则客户端会收到
+    // 半截正文 + 一个错误，比直接中断更难查。
+    const nothingSent = blockIndex < 0 && !toolBuf.size && !hasText;
+    if (nothingSent && streamErr) {
+      const sm = String(streamErr.message || streamErr.code || 'upstream error');
+      const sc = Number(streamErr.code);
+      const st = sc >= 400 && sc < 600 ? sc : 502;
+      sendEvent('error', { type: 'error', error: { type: anthErrorType(st, sm), message: sm } });
+      finish(st);
+      w.end();
+      return;
+    }
+    if (nothingSent && !sawFrame) {
+      const mm = 'Upstream response missing required fields';
+      sendEvent('error', { type: 'error', error: { type: anthErrorType(502, mm), message: mm } });
+      finish(502);
+      w.end();
+      return;
+    }
     // Close any open block
     if (blockIndex >= 0) {
       sendEvent('content_block_stop', { type: 'content_block_stop', index: blockIndex });
