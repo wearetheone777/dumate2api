@@ -17,6 +17,7 @@
 // 关停：DUMATE_KEY_QUOTA=0 整体关闭（validate 恒通过，计数器不累加）。
 const fs = require('fs');
 const path = require('path');
+const filelock = require('./filelock');
 
 const DATA_DIR = process.env.DUMATE_ADMIN_DATA || path.resolve(__dirname, '..', 'data');
 const FILE = path.join(DATA_DIR, 'key-quota.json');
@@ -41,8 +42,24 @@ function nextMidnight() {
 
 // ── 内存态 ──
 const state = { day: today(), buckets: {} }; // buckets[keyId] = { requests, tokens }
+// P8-B：本进程自上次成功落盘后的增量（跨进程锁内合并到磁盘，避免整份覆盖）。
+// 内存 state 仍是本进程判额的权威；磁盘是跨进程/重启后的账本。
+let pending = { day: state.day, buckets: {} };
 let dirty = false;
 let flushTimer = null;
+
+function pendingBucket(keyId) {
+  const k = String(keyId);
+  if (!pending.buckets[k]) pending.buckets[k] = { requests: 0, tokens: 0 };
+  return pending.buckets[k];
+}
+function pendingAdd(kind, keyId, n) {
+  if (!(Number(n) > 0)) return;
+  pendingBucket(keyId)[kind] += n;
+}
+function hasPending() {
+  return Object.values(pending.buckets).some((b) => b.requests > 0 || b.tokens > 0);
+}
 
 // 启动恢复：只认今天桶（读到旧日期的整份丢弃——跨天语义就是清零）
 try {
@@ -56,6 +73,7 @@ function bucketOf(keyId) {
   if (state.day !== today()) {
     state.day = today();
     state.buckets = {};
+    pending = { day: state.day, buckets: {} };
     dirty = true;
   }
   const k = String(keyId);
@@ -66,20 +84,58 @@ function bucketOf(keyId) {
   return state.buckets[k];
 }
 
+/**
+ * 落盘（P8-B）：锁内读磁盘 → 同一天则把本进程 pending 增量加到磁盘桶 →
+ * 唯一临时文件原子替换 → 成功后清空 pending。两个进程（9080/9084）并发写
+ * 时是「合并」而不是「后写者整份覆盖先写者」，磁盘不会丢计数。
+ */
+function flushPending() {
+  if (!dirty && !hasPending()) return false;
+  const dayNow = today();
+  if (pending.day !== dayNow) {
+    // 跨过零点：旧日的未落盘增量不进入新日桶（新日从 0 起，与内存同口径）
+    pending = { day: dayNow, buckets: {} };
+    dirty = false;
+    return false;
+  }
+  if (!hasPending()) { dirty = false; return false; }
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  filelock.withLock(FILE, () => {
+    let disk = { day: dayNow, buckets: {} };
+    try {
+      const j = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+      if (j && j.day === dayNow && j.buckets && typeof j.buckets === 'object') {
+        disk = { day: dayNow, buckets: j.buckets };
+      }
+    } catch (e) { /* 首日无文件 / 坏文件按空账本重建 */ }
+    for (const [id, d] of Object.entries(pending.buckets)) {
+      const b = disk.buckets[id] || { requests: 0, tokens: 0 };
+      b.requests = (Number(b.requests) || 0) + (Number(d.requests) || 0);
+      b.tokens = (Number(b.tokens) || 0) + (Number(d.tokens) || 0);
+      disk.buckets[id] = b;
+    }
+    const tmp = `${FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(disk), 'utf8');
+    filelock.renameAtomic(tmp, FILE);
+  });
+  pending = { day: dayNow, buckets: {} };
+  dirty = false;
+  return true;
+}
+
 function scheduleFlush() {
   if (flushTimer || !dirty) return;
   flushTimer = setTimeout(() => {
     flushTimer = null;
-    if (!dirty) return;
-    try {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-      const tmp = `${FILE}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(state), 'utf8');
-      fs.renameSync(tmp, FILE);
-      dirty = false;
-    } catch (e) { /* 落盘失败下轮再试，内存仍权威 */ }
+    try { flushPending(); } catch (e) { /* 落盘失败下轮再试，内存仍权威 */ }
   }, FLUSH_MS);
   if (flushTimer.unref) flushTimer.unref();
+}
+
+/** 立即落盘（幂等；测试与进程退出前用）：有增量返回 true，无增量返回 false */
+function flushNow() {
+  if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+  try { return flushPending(); } catch (e) { return false; }
 }
 
 /**
@@ -117,6 +173,8 @@ function check(keyId, limits, opts = {}) {
   // 无论超限与否，这一发都已发生（原口径：请求数在 validate 内即时 +1）
   b.requests += 1;
   if (fam) fam.requests += 1;
+  pendingAdd('requests', keyId, 1);
+  if (famId != null) pendingAdd('requests', famId, 1);
   dirty = true;
   scheduleFlush();
   const reset_at = nextMidnight();
@@ -146,10 +204,14 @@ function addTokens(keyId, tokens, opts = {}) {
   const v = Math.round(n);
   const b = bucketOf(keyId);
   b.tokens += v;
+  pendingAdd('tokens', keyId, v);
   const famId = opts.familyId != null && String(opts.familyId) !== String(keyId)
     ? opts.familyId
     : null;
-  if (famId != null) bucketOf(famId).tokens += v;
+  if (famId != null) {
+    bucketOf(famId).tokens += v;
+    pendingAdd('tokens', famId, v);
+  }
   dirty = true;
   scheduleFlush();
 }
@@ -269,4 +331,4 @@ function readTodayFromDisk(keyId) {
   }
 }
 
-module.exports = { check, addTokens, todayOf, readTodayFromDisk, enabled, nextMidnight, evaluate, FILE };
+module.exports = { check, addTokens, todayOf, readTodayFromDisk, enabled, nextMidnight, evaluate, flushNow, FILE };
