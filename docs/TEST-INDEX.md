@@ -30,6 +30,9 @@
 | 命令 | 锁什么 |
 |---|---|
 | `node test/verify-channel.js` | 通道过滤（复用管理端路由与 qwenwork 模块读落盘数据，12 项）：搭子/千问过滤、历史记录归属、积分 `req_id` 配对。**改完通道相关代码先跑它** |
+| `node --test test/unit/p16-direct-error.test.js` | 直连通道错误封套（P16-1）与已发头安全收尾（P16-3），5 项纯离线。锁两件事：`directErrorResponse` 在 429/502 下的三协议形状与稳定 code（Anthropic `type:'error'+error.type+code`、Google 数字 `code`+`status`、OpenAI `rate_limit_error`/`api_error`），以及 `Retry-After` 只由 `retryAfterMs` 换算、无值时不编造；`safeSendErrorJSON` 在 `headersSent` 后**不得再 writeHead**（旧 `sendJSON` 在这里抛 `ERR_HTTP_HEADERS_SENT`，而 `dispatchDirect` 的注释误以为「由它内部吞」）、已发头未结束必须 `end()` 收尾、已结束不重复 `end()` |
+| `node --test test/unit/p16-upstream-envelope-parity.test.js` | 9080/9084 上游失败封套一致性（P16-2），4 项纯离线：`upstreamErrorBody` × 3 协议 × [429,500,502,503,504] 的 `code`/`type`/`googleStatus`；`retryAfterHeaders` 的边界（0/-5/'abc'/undefined→null）；源码守卫——`server.js` 不得再出现 `Upstream parse error` 与 `status:'INTERNAL'`（9084 同场景是 `upstream_error`/`UNAVAILABLE`）、`respondDirectError` 必须调 `directErrorResponse`、`web-gateway.js` 仍走同一份 `upstreamErrorBody`/`retryAfterHeaders` |
+| `node --test test/p16-direct-inject.test.js` | 直连通道失败注入下的三协议真实 HTTP 封套（P16-1），2 项：用 `test/helpers/start-gateway.js` 起 9080 + 仅测试 env `DUMATE_DIRECT_FAIL_INJECT`（注入点在 `handleDirectChannel` 的 try 内），断言 429/500 在三协议下的形状与 `Retry-After`；反向对照——不设该 env 时同一请求不得出现 429 与注入文案。先红证据：改前 Anthropic 路径收到 `{"error":{"message":"qianfan 没有可用账号","type":"api_error"}}` |
 | `node test/verify-stream-error-termination.js` | 直连通道失败必须让翻译器收尾而非裸 `res.end()`（崩溃级，11 项）。`FAKE_QODER_MODE=post\|pre` 两种错误形态：`post` 先吐一帧再报错（与 `err.sent` 同形），`pre` 一帧都不吐就报错（模拟额度耗尽） |
 | `node test/verify-display-name.js` | 搭子账号显示名解析：占位名识别、优先级、空值边界 |
 | `node test/verify-session-key-logging.js` | 四个协议入口都必须把会话键落进请求日志（12 项，起子进程网关 + 假后端）。锁两件事：**漏一个入口不会报错**，只会让那条通道的行恒空（2026-12-16 实测搭子占日志七成全是空键）；**跨协议同口径**——同一段对话经 OpenAI chat / Responses / Anthropic / Google 进来必须得到同一个键。另带两个反向对照：换 system 要换键、取不到首条 user 要留空 |

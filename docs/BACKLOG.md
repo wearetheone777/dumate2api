@@ -31,6 +31,11 @@
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
+- **P16 批：直连通道错误封套 + 两端口封套一致性 + 一处稳健性（2026-12-25，分支 `feat/p16-20251225` / `.worktrees/feat-p16-20251225`）**：
+  - P16-1（P15 留下的未闭环项）：`respondDirectError` 对 Anthropic / Google 路径固定回 OpenAI 形状 → 新增 `src/direct-error.js`（封套委托 `protocol-error.upstreamErrorBody`、`Retry-After` 走 `retryAfterHeaders`）；新增**仅测试**的失败注入 `src/direct-fail-inject.js`（env `DUMATE_DIRECT_FAIL_INJECT`，注入点在 `handleDirectChannel` 的 try 内、走既有捕获接缝）；先红证据：真实直连失败时 Anthropic 路径返回 `{"error":{"message":"qianfan 没有可用账号","type":"api_error"}}`，改后三协议各自形状 + 稳定 code + Retry-After；
+  - P16-2：9080 三处「上游 200 非 JSON」手写体（OpenAI/Anthropic 无 code、Google `INTERNAL`）统一改调 `upstreamErrorBody`，与 9084 的 `sendUpstreamInvalidJson` 同文案同形状（Google 502 → `UNAVAILABLE` 可重试）；9080 Google 上游 4xx/5xx 手写体同样收口；**9080 chat 的 4xx/5xx 原样透传分支未动**；
+  - P16-3：`sendJSON` 在 `headersSent` 后会抛 `ERR_HTTP_HEADERS_SENT`，而 `dispatchDirect` 的注释误以为「由它内部吞」——多成员组「已发头后失败」会让异常逃出 async 链（Node 15+ 默认 throw → 进程退出）；新增 `safeSendErrorJSON`（已发头只 `end()` 收尾，不再 writeHead）。
+  新增离线测试 3 个文件 / 11 项（`p16-direct-error` 5、`p16-upstream-envelope-parity` 4、`p16-direct-inject` 2）。详见 `docs/LANDING-2026-12-25-P16.md`。
 - **P15 批：413 关闭交接 + 测试端端口竞争/额度隔离 + 9084 上游非 JSON（2026-12-25，分支 `feat/p15-20251225` / `.worktrees/feat-p15-20251225`）**：
   - P15-1：9080 的 12 处 `sendBodyTooLarge(res)` 漏传 req（含 chat/Responses/媒体/搜索）导致跳过排空等待 → 恢复「等请求体走完再 413 + Connection: close」，`sendBodyTooLarge` 加 res.req/url 兜底，Google embed 413 走统一出口，`readBody/readBodyBuffer` 收尾清排空计时器；4 路并发 × 3 批 = 12 次矩阵 0 失败、413 格 72/72，测试内 24 路并发 24/24 拿到 413；
   - P15-2：查证 `key-quota.json` 实际就在 `DUMATE_ADMIN_DATA` 下（P14 假设不成立），真因是测试端 `freePort()` 端口竞争（8 路并发 3200 次分配 833 次重复；后起 9084 EADDRINUSE 退出但 waitUp 命中先起网关 → 「今日请求数 2/1」）；新增 `test/helpers/start-gateway.js`（随机端口 + 退出检测 + role 校验 + settle + 重试）并接入矩阵，补并发双实例额度隔离测试；

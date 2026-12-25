@@ -28,6 +28,11 @@ const dumatePoints = require('./dumate-points');
 const serviceIdentity = require('./service-identity');
 // 上游限流等待头（2026-12-17 P0-1）：guard-retry-after-ms / retry-after 单一解析
 const { retryHeadersFromResponse } = require('./retry-after');
+// 直连通道失败的协议封套与安全发送（P16）：Anthropic/Google 各回自己的形状，
+// 且已发头时不再 writeHead（旧的 sendJSON 会抛 ERR_HTTP_HEADERS_SENT）。
+const { directErrorResponse, safeSendErrorJSON } = require('./direct-error');
+// 仅测试可用的直连失败注入（env 未设时零行为变化），见 src/direct-fail-inject.js
+const directFailInject = require('./direct-fail-inject');
 const { intEnv } = require('./env-num');
 
 // 按通道选用预算策略。收敛在这里而不是在四个调用点各写一遍 if——
@@ -358,6 +363,9 @@ async function handleDirectChannel(req, res, payload, route, ctx) {
   };
 
   try {
+    // P16-1：仅测试可用的失败注入（env 未设时立即返回，生产行为不变）。
+    // 必须在 provider 选号之前抛——测的是分发后的收尾，不是某个 provider 的凭证状态。
+    directFailInject.maybeThrow(route, payload);
     // TRAE 宝身份标记（2026-11-03）：resolve() 把 `traebao/` 前缀剥掉后才到
     // provider 手里，send() 靠 payload.model 认不出身份——显式经 opts 传。
     if (route.personalAssistant) req._personalAssistant = true;
@@ -626,11 +634,13 @@ function respondDirectError(req, res, startedAt, info, e) {
   // （retryAfterSeconds / waitTime，见 upstream-errors.throttleRetryMs）。
   // 不带给客户端，它就只能盲退避——退不够会再撞一次限流（加深冷却），
   // 退过头则白白拉长用户等待。Codex / Claude Code 都认这个头。
-  const ra = Number(e && e.retryAfterMs);
-  const extra = status === 429 && ra > 0
-    ? { 'Retry-After': String(Math.ceil(ra / 1000)) }
-    : null;
-  return sendJSON(res, status, { error: { message, type: 'api_error' } }, extra);
+  // P16-1：封套必须跟请求协议走。旧实现固定回 OpenAI 形状，导致
+  //   - Anthropic 路径（/v1/messages）没有 `type:'error'` 与 `error.type`，客户端无法判重试；
+  //   - Google 路径（/v1beta）没有数字 `code` 与 `status`，Gemini SDK 无法判可重试。
+  // 封套与 Retry-After 都走 protocol-error 的单一实现（与其它上游失败出口同源）。
+  // P16-3：headersSent 后 safeSendErrorJSON 只收尾、不再 writeHead（旧代码在这里抛错）。
+  const out = directErrorResponse(req, status, message, e && e.retryAfterMs);
+  return safeSendErrorJSON(res, out, sendJSON);
 }
 
 /**
@@ -2778,9 +2788,11 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
           return sendUpstreamTooLarge(res, req, '/v1beta:generateContent');
         }
         logRequest(req, res, startedAt, info, upstreamRes.statusCode, null, { error: 'upstream_error' });
-        sendJSON(res, upstreamRes.statusCode, {
-          error: { code: upstreamRes.statusCode, message: 'Upstream error: ' + data.substring(0, 300), status: googleErrorStatus(upstreamRes.statusCode) },
-        }, retryHeadersFromResponse(upstreamRes));
+        // P16-2：与 9084 的 Google 上游失败同源（googleErrorBody + Retry-After）。
+        // 手写体曾经把 502 映射成 UNKNOWN/INTERNAL，与 googleErrorStatus 的
+        // 「5xx → UNAVAILABLE（可重试）」漂移。
+        const out = upstreamErrorBody(req, req.url, upstreamRes.statusCode, 'Upstream error: ' + data.substring(0, 300));
+        sendJSON(res, out.status, out.body, retryHeadersFromResponse(upstreamRes));
       });
     }
 
@@ -2811,7 +2823,10 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
           res.end(JSON.stringify(openAIToGoogle(openaiResp, googleReq.model)));
         } catch (e) {
           logRequest(req, res, startedAt, info, 502, null, { error: 'parse_error' });
-          sendJSON(res, 502, { error: { code: 502, message: 'Upstream parse error: ' + data.substring(0, 200), status: 'INTERNAL' } });
+          // P16-2：与 9084 的 sendUpstreamInvalidJson 同文案同形状。
+          // 旧实现写 INTERNAL，Gemini SDK 视为不可重试；而「上游回 HTML 拦截页」恰是暂时性的。
+          const out = upstreamErrorBody(req, req.url, 502, 'Upstream returned invalid JSON');
+          sendJSON(res, out.status, out.body, retryHeadersFromResponse(upstreamRes));
         }
       };
       upstreamRes.on('data', (c) => {
@@ -2951,7 +2966,9 @@ async function handleOpenAIResponses(req, res) {
           sendJSON(res, 200, openAIToResponse(openaiResp, reqBody.model));
         } catch (e) {
           logRequest(req, res, startedAt, info, 502, null, { error: 'parse_error' });
-          sendJSON(res, 502, { error: { message: 'Upstream parse error: ' + data.substring(0, 200), type: 'api_error' } });
+          // P16-2：与 9084 同封套（稳定 code=upstream_error），不再手写无 code 的 OpenAI 形状。
+          const out = upstreamErrorBody(req, req.url, 502, 'Upstream returned invalid JSON');
+          sendJSON(res, out.status, out.body, retryHeadersFromResponse(upstreamRes));
         }
       });
     }
@@ -3101,7 +3118,11 @@ async function handleAnthropicMessages(req, res) {
           logRequest(req, res, startedAt, info, upstreamRes.statusCode, reqlog.pickUsage(openaiResp.usage));
           sendJSON(res, 200, anthropicResp);
         } catch (e) {
-          sendJSON(res, 502, { type: 'error', error: { type: 'api_error', message: 'Upstream parse error: ' + data.substring(0, 200) } });
+          // P16-2：Anthropic 路径的解析失败同样走稳定封套（code=upstream_error）；
+          // 旧实现既没 code 也没埋点，客户端与排查都看不出是解析失败。
+          logRequest(req, res, startedAt, info, 502, null, { error: 'parse_error' });
+          const out = upstreamErrorBody(req, req.url || '/v1/messages', 502, 'Upstream returned invalid JSON');
+          sendJSON(res, out.status, out.body, retryHeadersFromResponse(upstreamRes));
         }
       });
     }
