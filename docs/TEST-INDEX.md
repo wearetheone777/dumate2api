@@ -7,8 +7,10 @@
 > 覆盖面提醒：`npm run verify`（`node test/run-all.js`）会自动发现并跑
 > `test/unit/*.test.js`、顶层 `test/*.test.js` 与全部 `test/verify-*.js`（顶层测试
 > 2026-12-17 起纳入，此前只在 `npm test` 里跑）；`npm test` 只跑前两组单测。
-> 所以本页是**定向复测用的索引**，不是手抄整套回归。全量跑偶有因并发负载/环境
-> 串扰失败的，**单跑复核——单跑绿就不是回归**。
+> 所以本页是**定向复测用的索引**，不是手抄整套回归。全量跑若见失败，**先单跑复核——
+> 单跑绿就不是回归**。口径依据：2026-12-25（P20 批）按并行口径实测 44 轮约 4.1 万用例
+> **0 失败**（26 轮 `test/*.test.js` + 10 轮含 `test/unit` + 8×2 轮双套件争用），端口/临时目录/
+> 全局状态/时钟/定时竞速五类风险逐条审计均不成立；文件数与来源见 `docs/LANDING-2026-12-25-P20.md`。
 
 **通用前提**：下列脚本**全部离线**——不需要起任何服务，多数也不需要账号与网络。
 **唯一例外是 live 脚本**（`verify-ccswitch.js` / `verify-live-smoke.js`）：默认不进离线回归，
@@ -40,6 +42,8 @@
 | `node --test test/p18-upstream-empty-body.test.js` | 搭子链路上游 200 无载体字段（P18-3，2 项）：桩上游 `{}` → 502 `upstream_error`（Google 封套，文案 `missing required fields`）；正常 `choices` 不误伤。改 `handleGoogleGenerateContent` 非流式成功分支先跑它 |
 | `node --test test/p19-anthropic-error-shapes.test.js` | 9080 /v1/messages 全部失败面 × Anthropic 封套（P19-1，14 项）：请求侧 4 面、网关侧 2 面（含 channel_unavailable / route_group_unavailable 稳定 code）、图片超限 413、上游 401/403/429/500/非 JSON/缺字段/连接重置、两个不误伤格 |
 | `node --test test/p19-anthropic-stream-failure.test.js` | 流式 /v1/messages 不许把上游 error 帧与零帧收成合法空回合（P19-3，5 项）：error 事件 + 不发 message_stop；空 delta 帧不误伤 |
+| `node --test test/p20-google-keepalive.test.js` | 直连 Google 首帧前的保活（P20-2，5 项）：头发出前发 102 过渡响应且**不提交**最终状态码；上游不完整行到达即发头、之后不再发 1xx；零字节收尾仍 502 封套；发头后沉默有 `: ping`；真套接字上 102 不抢最终状态码。改 `src/google.js` 的 `translateStreamToGoogle` 或 `src/sse-write.js` 先跑它 |
+| `node --test test/p20-fallback-web-zero-stream.test.js` | 网页回落流式零字节伪成功（P20-3，2 项）：上游 200 + 0 字节 → `ok:false` + 502 + `code:upstream_error`；有正文帧的正常流仍 200 不误伤。改 `src/fallback-web.js` 流式成功分支先跑它 |
 | `node --test test/unit/p19-traework-last-error.test.js` | traework 已选中账号后失败的归因（P19-2，3 项）：凭证失效 → 401 + code auth_error；真 5xx 保留 503；isAuthFailure 纯判据（429/5xx/超时不算） |
 | `node --test test/unit/p17-upstream-shape.test.js` | 上游 2xx + 缺关键字段被当成功（P17-3，4 项）：`src/upstream-shape.js` 判据矩阵（空对象/只有 id+usage/错误信封不可用；`choices:[]`、`content:[]`、`candidates:[]`、思考块、工具调用仍可用），9084 三协议 handler + 9080 `fallback-web` 非流式链路在空对象下必须 502 `upstream_error`，正常 `choices` 不误伤 |
 | `node test/verify-stream-error-termination.js` | 直连通道失败必须让翻译器收尾而非裸 `res.end()`（崩溃级，11 项）。`FAKE_QODER_MODE=post\|pre` 两种错误形态：`post` 先吐一帧再报错（与 `err.sent` 同形），`pre` 一帧都不吐就报错（模拟额度耗尽） |

@@ -17,7 +17,7 @@ const modelmap = require('./modelmap');
 const { markFirstToken } = require('./reqlog');
 const images = require('./images');
 const { cachedTokensOf } = require('./usage-norm');
-const { safeWriteHead, safeWrite, safeEnd } = require('./sse-write');
+const { safeWriteHead, safeWrite, safeEnd, safeInfo } = require('./sse-write');
 // 嵌入默认模型（bge-m3）单一来源在 workbuddy/embeddings.js——不要在这里再写一遍字面量
 const { DEFAULT_MODEL: EMBED_DEFAULT_MODEL } = require('./workbuddy/embeddings');
 
@@ -399,9 +399,37 @@ function translateStreamToGoogle(upstreamRes, res, originalModel, onDone) {
   // 推迟后：首帧前失败由调用方回正经的 4xx/5xx 封套；零帧收尾（见 end 处理）回 502，
   // 绝不会再出现「200 空体」。
   let headSent = false;
+
+  // P20-2：**首帧前的保活**（P18 留下的取舍）。
+  // `: ping` 是 SSE 注释，属于响应体，没有 200 头就写不出去；而 P18 的全部价值就是
+  // 「头推迟到上游真给字节之后」——两者在「推迟发头」上互斥，所以首帧前发 `: ping`
+  // 与「失败仍可回 4xx/5xx」不可能同时成立。协议层唯一合法的替代手段是 **1xx 过渡响应**：
+  // 头发出前每 keepaliveMs 发一个 102 Processing，它不提交状态码（零字节收尾照样能
+  // 回 502 封套），但连接上确实有字节在走，按空闲超时判死的客户端/中间代理就不会断。
+  // 头一旦发出，改发 `: ping`（此时 200 已定，注释帧安全），按「距上次写」判空闲。
+  const keepaliveMs = Math.max(10, Number(process.env.DUMATE_GOOGLE_KEEPALIVE_MS || 5000) || 5000);
+  let lastWriteAt = Date.now();
+  let kaTimer = null;
+  const stopKeepalive = () => { if (kaTimer) { clearInterval(kaTimer); kaTimer = null; } };
+  const keepaliveTick = () => {
+    if (finished || res.writableEnded || res.destroyed) return stopKeepalive();
+    if (Date.now() - lastWriteAt < keepaliveMs) return;
+    if (!headSent) {
+      // 还没资格发头：只发 1xx。发不出去（HTTP/1.0、连接已收）就别再空转。
+      if (!safeInfo(res, 102)) stopKeepalive();
+      return;
+    }
+    if (safeWrite(res, ': ping\n\n')) lastWriteAt = Date.now();
+    else stopKeepalive();
+  };
+  kaTimer = setInterval(keepaliveTick, Math.max(5, Math.floor(keepaliveMs / 2)));
+  if (kaTimer.unref) kaTimer.unref();
+  if (typeof res.once === 'function') res.once('close', stopKeepalive);
+
   const writeHead = () => {
     if (headSent) return;
     headSent = true;
+    lastWriteAt = Date.now();
     safeWriteHead(res, 200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
@@ -411,6 +439,7 @@ function translateStreamToGoogle(upstreamRes, res, originalModel, onDone) {
   };
   // 零帧收尾：上游一个字节的流数据都没给，不许把它当成功空回答。
   const failEmpty = (message) => {
+    stopKeepalive();
     if (!headSent) {
       headSent = true;
       safeWriteHead(res, 502, { 'Content-Type': 'application/json', ...(res._cors || {}) });
@@ -423,7 +452,10 @@ function translateStreamToGoogle(upstreamRes, res, originalModel, onDone) {
     finish(502);
   };
 
-  const send = (obj) => { writeHead(); safeWrite(res, `data: ${JSON.stringify(obj)}\n\n`); };
+  const send = (obj) => {
+    writeHead();
+    if (safeWrite(res, `data: ${JSON.stringify(obj)}\n\n`)) lastWriteAt = Date.now();
+  };
   let buffer = '';
   // 上游是否给过任何字节：判「零帧」用它，而不是用「有没有发出过帧」。
   // 上游只发 usage / 只有 finish_reason 而没有正文（delta:{}）是合法的真实回答，
@@ -443,6 +475,7 @@ function translateStreamToGoogle(upstreamRes, res, originalModel, onDone) {
   const finish = (status) => {
     if (finished) return;
     finished = true;
+    stopKeepalive();
     if (onDone) {
       onDone({ input: inputTokens, output: outputTokens, total: inputTokens + outputTokens }, status);
     }
@@ -450,6 +483,10 @@ function translateStreamToGoogle(upstreamRes, res, originalModel, onDone) {
 
   upstreamRes.on('data', (chunk) => {
     sawBytes = true;
+    // P20-2：上游**第一个字节**到达就发头——这正是 P18 注释里写明的判据（上游已给过
+    // 字节，说明 2xx 已成立，「200」是安全承诺）。此前要等到第一条完整帧才发头，首块
+    // 若只有一个不完整的行，客户端还在等头，而且这段时间里连 `: ping` 都发不出去。
+    writeHead();
     // 首个上游字节到达即记首字（口径同 Responses / Anthropic 两个翻译器）。
     markFirstToken(res);
     buffer += decoder.write(chunk);

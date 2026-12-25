@@ -10,6 +10,11 @@
 
 ### Fixed
 
+- **P20 批：并行 flaky 实测 + 直连 Google 首帧前保活（102）+ 一处流式伪成功（2026-12-25）**：
+  - P20-1：按**并行**口径（`node --test test/*.test.js`，不是 run-all 的串行）测 26 轮，再扩大面（+ `test/unit`，2557 用例）10 轮、两条套件同时跑 8×2 轮（人为加倍争用），共 **44 轮约 4.1 万用例 0 失败**；逐类审计端口/共享临时目录/全局状态/时钟/定时竞速**均不成立**（裸 `freePort()` 机制探针 3200 次分配 0 重复，6 路并发 60 次 0 失败），故**不产生测试端改动**，只在 TEST-INDEX 纠正「全量并发偶有失败」的旧口径并附本批测量；
+  - P20-2（P18 留下的取舍）：`: ping` 是 SSE 注释行、属**响应体**，首帧前发它等于首帧前就发 200，与「零字节收尾仍能回 4xx/5xx」在协议层**互斥**。改用 HTTP/1.1 唯一合法的替代——**1xx 过渡响应**：头发出前每 `DUMATE_GOOGLE_KEEPALIVE_MS`（默认 5s）发 `102 Processing`（不提交最终状态码，`headersSent` 仍为 false，零字节收尾照样能回 502）；**上游第一个字节到达即发头**（P18 注释里写明的判据）；头发出后改发 `: ping` 防帧间长沉默；停表挂在 `finish`/`failEmpty`/`res.once('close')`。`src/sse-write.js` 新增 `safeInfo()`（HTTP/1.0、已发头、已结束一律不发）。**零字节 502 封套不回归**；
+  - P20-3：9080 网页回落链路的**流式分支缺「零字节」判据**——上游回 HTTP 200 + 0 字节（`Content-Length: 0` / 中间层清空 / 200 空信封）时 `web-pool.streamOnce` 正常 end、一次 `onChunk` 都不发 → `ok: true` → 客户端拿到「200 + 0 字节」，埋点记成功；同一个失败在非流式分支（P17-2/P17-3）早已是 502。补 `!pushedAny → 502 + code upstream_error`，文案与状态码与非流式兄弟分支逐字一致。
+  新增离线测试 2 个文件 / 7 项（`p20-google-keepalive` 5、`p20-fallback-web-zero-stream` 2），先红后绿。详见 `docs/LANDING-2026-12-25-P20.md`。
 - **P19 批：9080 Anthropic 失败面封套 + traework lastErr 归因 + 一处流式误判（2026-12-25）**：
   - P19-1（P18 遗留①）：把 9080 /v1/messages 的失败面逐一探针（请求侧 4 面 + 网关侧 2 面 + 上游 8 面 + 413 两类），修掉仍不一致的 8 格（6 类根因）：图片超限 413 从 **OpenAI 形状**改为 Anthropic 封套（type:error + invalid_request_error + code image_too_large + images 明细）；上游 200 空对象 / 只有元数据从 **200 伪成功**改为 502 upstream_error（文案 missing required fields，判据复用 src/upstream-shape.js，补 P18-3 只接了 Google 非流式的漏网格）；通道不可用 / 路由组全不可用 / 上游连接重置三处补稳定 code（channel_unavailable / route_group_unavailable / upstream_unavailable）；上游 401/403 的 code 从 upstream_error 改为 **auth_error**。顺带修掉同一函数里的可用性缺陷：enforceImageBudget 收尾 return sendJSON(...) 返回 undefined，调用方 if (...) return; 判假 → 413 发出后请求继续打到上游写第二次响应，在 /v1/messages 非流式路径上抛 ERR_HTTP_HEADERS_SENT 且无人接 → **网关进程退出**（探针实测子进程 exit 1）；改为协议封套 + 返回 true。**9080 chat 的上游错误体原样透传口径未动**；
   - P19-2（P18 遗留②）：traework send() 末尾 if (lastErr) throw lastErr 把「凭证被吊销」与「上游真 5xx」压成同一信号（前者没有 statusCode → 502 + upstream_error）。新增 isAuthFailure 判据（refreshRejected / 401 / 403 且文案有凭证证据；429/5xx/超时一律不算）与 lastErrorOut 出口：鉴权类改判 **401 + code auth_error** 并提示重新登录，真 5xx 状态码原样上抛；

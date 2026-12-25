@@ -26,11 +26,17 @@
 ## 本地领先远端（未推送，全部只在本地）
 
 - `develop` 已本地快进合入 P2–P8 链（P6 批 + P7 批 `feat/p7-gateway-hardening-20261225` + P8 批 `feat/p8-gateway-semantics-20261225`；当前 @ 本地 `develop` 最新提交，仍未 push）；P6/P7/P8 工作树（`.worktrees/feat-p6-protocol-parity-20261225`、`.worktrees/feat-p7-gateway-hardening-20261225`、`.worktrees/feat-p8-gateway-semantics-20261225`）保留未删。
+- P9–P20 各批工作树（`.worktrees/feat-p9-*` … `.worktrees/feat-p20-20251225`）仍在本地，分支保留未删；P20 合回后 `develop` 领先 `origin/develop` **82** 个提交，仍未 push。
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
+- **P20 批：并行 flaky 实测 + 直连 Google 首帧前保活（102）+ 一处流式伪成功（2026-12-25，分支 `feat/p20-20251225` / `.worktrees/feat-p20-20251225`）**：
+  - 条目① 并行口径（`node --test test/*.test.js`）26 轮 + 扩大面 10 轮（2557 用例）+ 双套件争用 8×2 轮 = **44 轮约 4.1 万用例 0 失败**；端口/临时目录/全局状态/时钟/定时竞速五类风险逐条审计**均不成立**（含裸 `freePort()` 3200 次 0 重复、60 次并发 0 失败）；**无测试端改动**，只纠正 TEST-INDEX 旧口径。
+  - 条目② 结论：首帧前发 `: ping` **做不到**（SSE 注释属响应体，必须先发 200；发了 200 就回到 P18 要消灭的「200 空体」）。改用 102 Processing 过渡响应：头前发 1xx、首字节即发头、头后发 `: ping`、零字节仍 502。
+  - 条目③ `fallback-web.js` 流式分支补零字节判据（上游 200 + 0 字节不再被当成功，改 502 `upstream_error`）。
+  新增离线测试 2 个文件 / 7 项。详见 `docs/LANDING-2026-12-25-P20.md`。
 - **P19 批：9080 Anthropic 失败面封套 + traework lastErr 归因 + 一处流式误判（2026-12-25，分支 feat/p19-20251225 / .worktrees/feat-p19-20251225）**：条目① /v1/messages 失败面逐格对照（16 格：修 8 格 / 保留 8 格），并修掉 enforceImageBudget 返回假值导致「413 之后继续打上游 → 双响应 → 进程退出」的可用性缺陷；条目② traework lastErr 分档（鉴权类 401 + auth_error，真 5xx 保留可重试语义）；条目③ 流式 error 帧与零帧不再收成合法空回合。新增离线测试 3 个文件 / 22 项。详见 docs/LANDING-2026-12-25-P19.md。
 - **P18 批：traework 软/硬冷却区分 + 直连 Google 流式不再 200 空体 + 一处稳健性（2026-12-25，分支 `feat/p18-20251225` / `.worktrees/feat-p18-20251225`）**：
   - 条目① `traework` 选号失败分档：软冷却 → 429 + `Retry-After`（客户端退避），禁用/熔断/在途满 → 503；与千问/Qoder/WorkBuddy 同口径（P17 遗留①结案）。

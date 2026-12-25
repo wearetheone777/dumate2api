@@ -337,7 +337,26 @@ function callWebPool(body, opts = {}) {
         return finish({ ok: true, status: 200, json: r.json, account: r.account });
       }
 
-      // 流式：chunk 已在 onChunk 里推过，这里只收尾
+      // 流式：chunk 已在 onChunk 里推过，这里只收尾。
+      // P20-3：**一字节正文都没推过的「成功」不是成功**。web-pool 在上游回
+      // 「HTTP 200 + 0 字节」（Content-Length: 0 / 中间层清空 / 200 空信封）时会正常
+      // end：text 空、held 空 → 一次 onChunk 都没有 → finish({ ok: true, status: 200 })。
+      // 非流式分支 P17-2 / P17-3 早把这一类判成 502，流式这里只有一句 settle(200)，
+      // 于是同一个失败在流式是「200 + 0 字节」——客户端看到「模型什么都没说」，埋点
+      // 却记一条成功。口径与非流式统一：502 + 稳定 code upstream_error。
+      if (!pushedAny) {
+        settle(502);
+        emitter.headers = errorHeaders();
+        push(JSON.stringify({
+          error: {
+            message: upstreamShape.MISSING_FIELDS_MESSAGE,
+            type: 'api_error',
+            code: 'upstream_error',
+          },
+        }));
+        end();
+        return finish({ ok: false, status: 502, error: upstreamShape.MISSING_FIELDS_MESSAGE });
+      }
       settle(200);
       end();
       return finish({ ok: true, status: 200, account: r.account });
