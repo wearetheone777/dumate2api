@@ -27,6 +27,7 @@
 ## 本地领先远端（未推送，全部只在本地）
 
 - `develop` 已本地快进合入 P2–P8 链（P6 批 + P7 批 `feat/p7-gateway-hardening-20261225` + P8 批 `feat/p8-gateway-semantics-20261225`；当前 @ 本地 `develop` 最新提交，仍未 push）；P6/P7/P8 工作树（`.worktrees/feat-p6-protocol-parity-20261225`、`.worktrees/feat-p7-gateway-hardening-20261225`、`.worktrees/feat-p8-gateway-semantics-20261225`）保留未删。
+- P21 批（`feat/p21-20251225` / `.worktrees/feat-p21-20251225`）合回后 `develop` 领先 `origin/develop` **85** 个提交（83 + 本批 2），仍未 push。
 - P9–P20 各批工作树（`.worktrees/feat-p9-*` … `.worktrees/feat-p20-20251225`）仍在本地，分支保留未删；P20 合回后 `develop` 领先 `origin/develop` **82** 个提交，仍未 push。
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
