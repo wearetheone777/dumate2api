@@ -89,6 +89,32 @@ function bucketOf(keyId) {
  * 唯一临时文件原子替换 → 成功后清空 pending。两个进程（9080/9084）并发写
  * 时是「合并」而不是「后写者整份覆盖先写者」，磁盘不会丢计数。
  */
+// P9-B：清理崩溃/磁盘满残留的陈旧 tmp。flushPending 用 `${FILE}.${pid}.tmp`
+// 原子替换主账本，主账本不会损坏；但进程被杀或磁盘满时 writeFileSync 失败/
+// 中断，tmp 残留且原实现永不清理，长期累积。写前在锁内清掉**非本进程**的
+// 陈旧 tmp（pid 不存活，或 mtime 超过 STALE_TMP_MS），本进程正在写的不动。
+const STALE_TMP_MS = 10000;
+function cleanupStaleTmp() {
+  let names = [];
+  try { names = fs.readdirSync(DATA_DIR); } catch (e) { return; }
+  const prefix = path.basename(FILE) + '.';
+  const suffix = '.tmp';
+  for (const n of names) {
+    if (!n.startsWith(prefix) || !n.endsWith(suffix)) continue;
+    const mid = n.slice(prefix.length, n.length - suffix.length);
+    if (!/^\d+$/.test(mid)) continue;
+    const pid = Number(mid);
+    if (pid === process.pid) continue;
+    let alive = false;
+    try { process.kill(pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; }
+    let old = false;
+    try { old = (Date.now() - fs.statSync(path.join(DATA_DIR, n)).mtimeMs) > STALE_TMP_MS; } catch (e) { old = true; }
+    if (!alive || old) {
+      try { fs.unlinkSync(path.join(DATA_DIR, n)); } catch (e) { /* 已被清 */ }
+    }
+  }
+}
+
 function flushPending() {
   if (!dirty && !hasPending()) return false;
   const dayNow = today();
@@ -101,6 +127,7 @@ function flushPending() {
   if (!hasPending()) { dirty = false; return false; }
   fs.mkdirSync(DATA_DIR, { recursive: true });
   filelock.withLock(FILE, () => {
+    cleanupStaleTmp();
     let disk = { day: dayNow, buckets: {} };
     try {
       const j = JSON.parse(fs.readFileSync(FILE, 'utf8'));
