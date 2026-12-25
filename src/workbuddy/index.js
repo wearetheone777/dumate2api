@@ -423,6 +423,27 @@ function accountsForRegion(usable, region) {
   return usable.filter((a) => c.normalizeRegion(a.region) === want);
 }
 
+/**
+ * 候选非空但池一个都选不出时的错误（与千问 / Qoder 同口径）：
+ * 软冷却（限流/模型级）→ 429 + Retry-After（客户端自动退避），
+ * 其余（禁用/熔断/在途满）→ 503 等人工处置。
+ * 不能复用 noRegionAccountError——那是「真的没账号」，文案会误导人去导入。
+ */
+function poolNoAccountError(usable, model) {
+  let av = null;
+  try { av = channelPool.availability(CHANNEL, usable, { model }); } catch (e) { av = null; }
+  if (av && av.softOnly && av.nextInMs > 0) {
+    const e = new Error(`WorkBuddy 全部账号在冷却（限流或模型级冷却），${Math.ceil(av.nextInMs / 1000)} 秒后可重试`);
+    e.statusCode = 429;
+    e.throttled = true;
+    e.retryAfterMs = av.nextInMs;
+    return e;
+  }
+  const e = new Error('WorkBuddy 没有可用账号（全部处于冷却/禁用/在途满，可到管理端账号池复活）');
+  e.statusCode = 503;
+  return e;
+}
+
 function noRegionAccountError(region) {
   if (!region) return new Error('WorkBuddy 没有可用账号，请先到账号管理导入');
   const e = new Error(`WorkBuddy 没有可用的${region === 'intl' ? '国际' : '国内'}账号（该 API Key 或区域视图限定：${region === 'intl' ? '国际' : '国内'}）`);
@@ -724,7 +745,13 @@ async function send(payload, onChunk, opts = {}) {
       }
     }
     if (!sel) sel = channelPool.pickCandidate(CHANNEL, pool, { sessionKey, model, expiring: fefo, paid: !freeModel });
-    if (!sel) break;
+    if (!sel) {
+      // 候选非空却一个都选不出来 = 冷却/闸门问题，不是「没账号」。
+      // 旧代码这里直接 break，最后抛 noRegionAccountError（文案说没账号、
+      // 默认 502），把「等一会儿再来」说成了「去导入账号」（P17 实测）。
+      lastErr = poolNoAccountError(usable, model);
+      break;
+    }
     tried.add(sel.account.id);
     const { uid } = sel;
     let auth;

@@ -1247,7 +1247,7 @@ async function send(payload, onChunk, opts = {}) {
       await sleep(av.nextInMs);
       sel = channelPool.pickCandidate(CHANNEL, usable, { exclude: tried, sessionKey, model, expiring, key: opts.key });
     }
-    if (!sel) throw noAccountError(usable, model);
+    if (!sel) throw noAccountError(usable, model, opts);
   }
 
   for (let i = 0; i < maxAttempts; i++) {
@@ -1406,7 +1406,7 @@ async function send(payload, onChunk, opts = {}) {
  * 前者是上游让我们等几十秒（429 + 可重试），后者要人介入（503）。
  * 混成一句话时用户只看到「Qoder 没有可用账号」，而账号本身完全健康。
  */
-function noAccountError(usable, model) {
+function noAccountError(usable, model, opts = {}) {
   const av = channelPool.availability(CHANNEL, usable, { model, key: opts.key });
   if (!av.usable && av.softOnly && av.nextInMs > 0) {
     // 入口被冷却挡住时**直接报 429，不在入口 sleep**。

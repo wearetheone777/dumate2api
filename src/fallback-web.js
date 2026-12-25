@@ -46,6 +46,11 @@ const { EventEmitter } = require('events');
 const pool = require('./web-pool');
 const accounts = require('./accounts');
 const { parseRetryAfterMs, retryAfterHeader } = require('./retry-after');
+// P17-2：自拼的失败体必须带与 9084 同一份稳定 code（upstreamFailureCode），
+// 否则同一类失败在「上游给了 body」与「上游没给 body」两种情况下 code 有无不一致。
+const { upstreamFailureCode } = require('./protocol-error');
+// P17-3：2xx 但缺内容载体（空对象）不是空回答，是上游没给——不许当成功转发。
+const upstreamShape = require('./upstream-shape');
 
 // 回落开关。默认开启——它存在的理由（桌面凭证过期）是常态而非例外。
 // 设 0 可关掉，便于排查「是不是回落导致的怪现象」。
@@ -278,15 +283,53 @@ function callWebPool(body, opts = {}) {
           // 里面的 message（如「Prompt 超长」）才是真实原因；包一层
           // 'web fallback failed' 会把原因抹掉。
           const upstreamErr = r.json && r.json.error;
+          // P17-2：**没有上游错误体**时是网关注自拼的体（不是透传），必须带上稳定
+          // code，否则 9080 回 upstream_error 的空缺、9084 有——同一类失败两样。
+          // 有上游错误体时仍然逐字节透传（P13-2 口径，code 空缺本身是对的）。
+          const synthCode = upstreamFailureCode(emitter.statusCode);
           push(upstreamErr
             ? (r.raw || JSON.stringify(r.json))
-            : JSON.stringify({ error: { message: r.error || 'web fallback failed', type: 'api_error' } }));
+            : JSON.stringify({
+              error: {
+                message: r.error || 'web fallback failed',
+                type: synthCode === 'rate_limit_exceeded' ? 'rate_limit_error' : 'api_error',
+                code: synthCode,
+              },
+            }));
         }
         end();
         return finish({ ok: false, status: emitter.statusCode, error: r.error, json: r.json });
       }
 
       if (!cloudBody.stream) {
+        // P17-2：**HTTP 200 但不是 JSON**（HTML 拦截页 / 空体 / 截断 JSON）不得当成功。
+        // 池的 ok 只判 2xx（json 解析失败时 json=null、raw=原文），旧代码把 raw 直接推给
+        // 下游，OpenAI 直通路径不再解析 → 客户端收到「200 + HTML」，而 9084 同场景回
+        // 502 upstream_error（P15-3 已修）。两端口必须一致。
+        if (!r.json) {
+          settle(502);
+          emitter.headers = errorHeaders();
+          push(JSON.stringify({
+            error: { message: 'Upstream returned invalid JSON', type: 'api_error', code: 'upstream_error' },
+          }));
+          end();
+          return finish({ ok: false, status: 502, error: 'Upstream returned invalid JSON' });
+        }
+        // P17-3：2xx + 合法 JSON 但**没有内容载体**（空对象 / 只有 id+usage / 上游换字段名）
+        // ——「上游一个字都没给」不许当成功空回答转发。
+        if (!upstreamShape.usable(r.json)) {
+          settle(502);
+          emitter.headers = errorHeaders();
+          push(JSON.stringify({
+            error: {
+              message: upstreamShape.MISSING_FIELDS_MESSAGE,
+              type: 'api_error',
+              code: 'upstream_error',
+            },
+          }));
+          end();
+          return finish({ ok: false, status: 502, error: upstreamShape.MISSING_FIELDS_MESSAGE });
+        }
         // 非流式：一次性把完整 JSON 交给下游（它的分支就是累加后解析）
         settle(200);
         push(r.raw || JSON.stringify(r.json || {}));
@@ -304,7 +347,7 @@ function callWebPool(body, opts = {}) {
       emitter.headers = errorHeaders();
       // 已推过字节（半截流）再补错误体就是非法拼接，同 !r.ok 分支
       if (!pushedAny) {
-        push(JSON.stringify({ error: { message: e.message, type: 'api_error' } }));
+        push(JSON.stringify({ error: { message: e.message, type: 'api_error', code: 'upstream_error' } }));
       }
       end();
       finish({ ok: false, status: 502, error: e.message });

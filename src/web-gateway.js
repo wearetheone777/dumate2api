@@ -24,6 +24,8 @@ const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error')
 const { isAnthropicModelsRequest, toAnthropicModel, anthropicModelErrorBody, sliceAnthropicModels } = require('./anthropic-models');
 const { estimateAnthropicTokens } = require('./anthropic-count');
 const { googleErrorBody, isGooglePath, gatewayErrorBody, upstreamErrorBody, retryAfterHeaders } = require('./protocol-error');
+// P17-3：2xx 的 JSON 还得**带回答内容载体**才算成功（空对象不是空回答，是上游没给）。
+const upstreamShape = require('./upstream-shape');
 const traeRuntime = require('./trae-runtime');
 const { estimateGoogleTokens, toGoogleModel } = require('./google');
 const { resolveMaxTokens } = require('./budget');
@@ -100,9 +102,15 @@ function sendGoogleError(res, status, message, extraHeaders) {
 function hasUsableUpstreamJson(r) {
   return !!(r && r.json && typeof r.json === 'object' && !Array.isArray(r.json));
 }
-function sendUpstreamInvalidJson(req, res, url, r) {
-  const out = upstreamErrorBody(req, url, 502, 'Upstream returned invalid JSON');
+function sendUpstreamInvalidJson(req, res, url, r, message) {
+  const out = upstreamErrorBody(req, url, 502, message || 'Upstream returned invalid JSON');
   return sendJSON(res, out.status, out.body, retryAfterHeaders(r && r.retryAfterMs));
+}
+
+// P17-3：形状不足（2xx 但没有 choices/content/candidates…）单独一条判据——
+// 文案要区分「不是 JSON」与「是 JSON 但没有回答」，排障时这两件事完全不同。
+function sendUpstreamMissingFields(req, res, url, r) {
+  return sendUpstreamInvalidJson(req, res, url, r, upstreamShape.MISSING_FIELDS_MESSAGE);
 }
 
 function decodeModelPath(raw) {
@@ -291,6 +299,10 @@ async function handleOpenAIChat(req, res) {
     logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_invalid_json' });
     return sendUpstreamInvalidJson(req, res, req.url || '/v1/chat/completions', r);
   }
+  if (!upstreamShape.usable(r.json)) {
+    logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_missing_fields' });
+    return sendUpstreamMissingFields(req, res, req.url || '/v1/chat/completions', r);
+  }
 
   if (reqBody.stream) {
     // 云端返回的是 SSE 文本；这里重新解析再转发，以便统计 usage。
@@ -384,6 +396,10 @@ async function handleAnthropicMessages(req, res) {
   if (!hasUsableUpstreamJson(r)) {
     logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_invalid_json' });
     return sendUpstreamInvalidJson(req, res, req.url || '/v1/messages', r);
+  }
+  if (!upstreamShape.usable(r.json)) {
+    logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_missing_fields' });
+    return sendUpstreamMissingFields(req, res, req.url || '/v1/messages', r);
   }
 
   if (anthropicReq.stream) {
@@ -604,14 +620,23 @@ async function handleGoogleGenerate(req, res, pathModel, isStream) {
   });
 
   if (!r.ok) {
-    logRequest(req, res, startedAt, info, r.status, null, { error: r.error });
+    // P17-2：池的 status 理论上恒为 4xx/5xx（网络层失败已映射成 502），但
+    // 「上游层给了 0」这种输入不许变成 writeHead(0) —— 那会抛
+    // ERR_HTTP_INVALID_STATUS_CODE，响应永远发不出去，客户端拿到空连接
+    // （P17 探针实测 8s 超时、0 字节）。0/非法一律按 502 处理。
+    const upStatus = Number(r.status) >= 400 && Number(r.status) <= 599 ? Number(r.status) : 502;
+    logRequest(req, res, startedAt, info, upStatus, null, { error: r.error });
     // P13-2：Google 形状不变（error.code 是 HTTP 数值），补 429 的 Retry-After。
-    return sendJSON(res, r.status, googleErrorBody(r.status, r.error), retryAfterHeaders(r.retryAfterMs));
+    return sendJSON(res, upStatus, googleErrorBody(upStatus, r.error), retryAfterHeaders(r.retryAfterMs));
   }
 
   if (!hasUsableUpstreamJson(r)) {
     logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_invalid_json' });
     return sendUpstreamInvalidJson(req, res, req.url || '/v1beta/models/m:generateContent', r);
+  }
+  if (!upstreamShape.usable(r.json)) {
+    logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_missing_fields' });
+    return sendUpstreamMissingFields(req, res, req.url || '/v1beta/models/m:generateContent', r);
   }
 
   const j = r.json || {};

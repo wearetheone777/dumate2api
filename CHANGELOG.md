@@ -10,6 +10,11 @@
 
 ### Fixed
 
+- **P17 批：直连真实失败路径 + 两端口五类失败对照 + 一处稳健性（2026-12-25）**：
+  - P17-1（P16 未闭环项）：不用失败注入钩子，用真实 HTTP 覆盖两类离线可构造的直连失败分支——「没有账号」走路由层就绪判定（四通道 × 三协议 503、封套按协议、不编 `Retry-After`）、「账号齐全但全部软冷却」真正进 provider 选号失败；据此抓到并修掉两个真缺陷：`src/qoder/index.js` 的 `noAccountError()` 读不在作用域的 `opts`（`ReferenceError` 被外层 catch 当 502，软冷却 429+RA 分支永远走不到）、`src/workbuddy/index.js` 全冷却时落到「没有可用账号」文案 + 默认 502；wasm 缺失 / COSY 签名 / OAuth 过期 / 真排队超时四项离线构造不出，落地记录里逐条写明原因与人工验证步骤；
+  - P17-2：9080 × 9084 × 三协议 × 五类上游失败 30 格对照（超时/重置/5xx/非 JSON/缺字段），修三处不一致——9080 OpenAI 非 JSON 从 `200 + HTML` 改为 502 `upstream_error`、9080 自拼失败体补稳定 `code`（429 `rate_limit_exceeded` / 其余 `upstream_error`）、9084 Google 对非法 `status`（0 / <400 / >599）一律 502（旧代码 `writeHead(0)` 抛 `ERR_HTTP_INVALID_STATUS_CODE`，客户端拿到空连接）；**9080 chat 上游错误体原样透传口径未动**并加守卫；
+  - P17-3：上游 2xx + 合法 JSON 但缺关键字段时两端口都回 200 空回答（一致地误判成功）→ 新增 `src/upstream-shape.js`（只判内容载体字段在不在，不判是否非空），9084 三个 handler 与 9080 非流式网页链路接入，命中 502 `upstream_error`。
+  新增离线测试 3 个文件 / 9 项。详见 `docs/LANDING-2026-12-25-P17.md`。
 - **P16 批：直连通道错误封套 + 两端口封套一致性 + 一处稳健性（2026-12-25）**：
   - P16-1（P15 未闭环项）：`respondDirectError` 对 Anthropic / Google 路径固定回 OpenAI 形状、且无稳定 `code` → 新增 `src/direct-error.js`，封套委托 `protocol-error.upstreamErrorBody`（与其它上游失败出口同一份）、`Retry-After` 走 `retryAfterHeaders`；新增**仅测试可用**的失败注入 `src/direct-fail-inject.js`（env `DUMATE_DIRECT_FAIL_INJECT`，注入点 `handleDirectChannel` 的 try 内、走既有捕获接缝，未设时零行为变化）；先红：真实直连失败时 Anthropic 路径回 `{"error":{"message":"qianfan 没有可用账号","type":"api_error"}}`；
   - P16-2：9080 三处「上游 200 非 JSON」手写体（OpenAI / Anthropic 无 `code`、Google `status:'INTERNAL'`）统一改调 `upstreamErrorBody`，与 9084 的 `sendUpstreamInvalidJson` 同文案同形状（Google 502 → `UNAVAILABLE`），Anthropic 分支补上 `parse_error` 埋点；9080 Google 上游 4xx/5xx 手写体同样收口；**chat 的 4xx/5xx 原样透传分支未动**；
