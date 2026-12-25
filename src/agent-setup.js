@@ -110,6 +110,50 @@ function writeIndex(root, idx) {
 }
 
 /**
+ * 原子落盘备份（P14-1）：先写同目录 `<file>.<pid>.tmp` 再 rename——与同文件
+ * `writeIndex` 同一口径。
+ *
+ * 为什么非改不可：`fs.writeFileSync` 对大文件是多次 write(2)，进程在中间被杀会
+ * 留下**名字合法、内容半截**的备份。而 `restore()` 的回退源正是这些文件
+ * （`latestBackup` 读索引第一条 → `readFileSync` 原样写回用户配置）——半截备份
+ * 被索引指到，回退就把残缺配置写回用户机器，比「没有备份」更坏：它看起来可用。
+ * tmp+rename 下崩溃最多留一个 `.tmp`（见 cleanupStaleBackupTmp），绝不会留下
+ * 能当备份用的半截文件。
+ */
+function writeBackupFile(file, content) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, content, 'utf8');
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (e2) { /* 已经不在了 */ }
+    throw e; // 语义不变：调用方（apply）照常如实报错
+  }
+}
+
+/**
+ * 清掉**别的进程**崩溃留下的 `.tmp`（口径同 expiring.js 的 cleanupStaleExpiringTmp）：
+ * 只认 `<备份名>.<pid>.tmp`，且「进程已死 或 超过 10s」才删。自己进程的 tmp
+ * 一律不碰——它可能正在写。
+ */
+function cleanupStaleBackupTmp(dir) {
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch (e) { return; }
+  for (const n of names) {
+    const m = /^(.*)\.(\d+)\.tmp$/.exec(n);
+    if (!m) continue;
+    const pid = Number(m[2]);
+    if (pid === process.pid) continue;
+    let alive = false;
+    try { process.kill(pid, 0); alive = true; } catch (err) { alive = err.code === 'EPERM'; }
+    let old = false;
+    try { old = (Date.now() - fs.statSync(path.join(dir, n)).mtimeMs) > 10000; } catch (err) { old = true; }
+    if (!alive || old) { try { fs.unlinkSync(path.join(dir, n)); } catch (err) { /* 已被清 */ } }
+  }
+}
+
+
+/**
  * 备份一个配置文件到 data/agent-setup/<client>/。
  * 文件不存在时不备份（restore 没有可回退的对象，apply 从零创建也无需回退
  * ——删除配置文件等于还原「未配置」态，由 restore 的 no_backup 语义覆盖）。
@@ -123,6 +167,7 @@ function backupConfig(clientId, configPath, root = backupRoot(), io = {}) {
   if (!existsF(configPath)) return null;
   const dir = path.join(root, clientId);
   fs.mkdirSync(dir, { recursive: true });
+  cleanupStaleBackupTmp(dir); // 崩溃残留的 .tmp 先清掉，别让它无界增长
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   // 同一毫秒内的多次备份会撞名并互相覆盖（实测连续 apply 12 次只剩 8 份）。
   // 撞名时追加序号，保证每次备份都有独立文件、索引与目录始终一致。
@@ -131,7 +176,8 @@ function backupConfig(clientId, configPath, root = backupRoot(), io = {}) {
   for (let i = 2; fs.existsSync(file); i += 1) {
     file = path.join(dir, `${stamp}-${i}-${base}`);
   }
-  fs.writeFileSync(file, readF(configPath), 'utf8');
+  // P14-1：tmp + 原子 rename（不是直接写最终名——写一半崩溃会留半截"可用"备份）
+  writeBackupFile(file, readF(configPath));
   const entry = { file, at: Date.now(), size: fs.statSync(file).size };
   const idx = readIndex(root);
   const cell = idx[clientId] || (idx[clientId] = { configPath, backups: [] });
@@ -144,6 +190,9 @@ function backupConfig(clientId, configPath, root = backupRoot(), io = {}) {
   // 删除超出 10 份的旧备份文件（指针已裁掉，按目录扫描兜底）
   const keep = new Set(cell.backups.map((b) => b.file));
   for (const f of fs.readdirSync(dir)) {
+    // P14-1：`.tmp` 归 cleanupStaleBackupTmp 管——这里删会把**别的进程正在写**的
+    // tmp 干掉，让它的 rename 变 ENOENT（备份失败但看不出原因）
+    if (/\.\d+\.tmp$/.test(f)) continue;
     const full = path.join(dir, f);
     if (!keep.has(full)) { try { fs.unlinkSync(full); } catch (e) { /* 竞态跳过 */ } }
   }

@@ -31,6 +31,13 @@
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
+- **P14 批：备份原子化 + 413 被 RST 吞掉 + 临期快照缓存键（2026-12-25，分支 `feat/p14-20251225` / `.worktrees/feat-p14-20251225`）**：
+  - P14-1（P12-C 线索）：`agent-setup.backupConfig` 改 tmp + 原子 rename（与同文件 `writeIndex` 同口径），补陈旧 tmp 清理，`entry.size` 取最终文件；「超出 10 份」兜底删除跳过 `.tmp`（不再删掉别的进程正在写的 tmp）；
+  - P14-2（P13 并发抖动）：413 前的等待从固定 100ms 改成按 Content-Length 剩余量给预算（剩余 ≤8MB 等到请求体走完，上限 `min(DUMATE_BODY_DRAIN_MS, 2500ms)`）；**所有 413 + `Connection: close` 出口统一接上**（9080 请求体 + 三个音频上限、9084 请求体 + countTokens）；4 路并发复现 6/12 失败 → 修复后 0~1/16；
+  - P14-3：`expiring.loadSnap` 缓存键改 `ino:mtimeMs:ctimeMs:size:birthtimeMs` + 单 fd fstat/read（键与内容同 inode，不撕裂），`update` 落盘后用真实读取结果刷新缓存。
+  附带：既有单测 `web-gateway-key-constraints` 的 12s 就绪抖动改为换端口重试一次。
+  详见 `docs/LANDING-2026-12-25-P14.md`。
+
 - **P13 批：网关契约一致 + 错误/限流语义统一 + 临期快照账本一致性（2026-12-25，分支 `feat/p13-20251225` / `.worktrees/feat-p13-20251225`）**：
   - P13-1：9084 补 `GET /v1/usage`（抽出共享 `src/key-usage.js`，9080/9084 同一份聚合与额度视图；鉴权段加 `quotaExempt`，超限 key 仍可查且查询不烧配额）；
   - P13-2：错误与限流语义统一——9080 `/v1/responses` 路由组 503 补 `routeGroupErrorBody`（P9-A 补齐）；9084 三协议与 9080 Anthropic/Responses 上游失败统一走 `upstreamErrorBody`（稳定 `code`：429 `rate_limit_exceeded` / 其余 `upstream_error`；429 从 `retryAfterMs` 转 `Retry-After`；OpenAI 429 映射 `rate_limit_error`）；

@@ -65,26 +65,73 @@ function filePath() {
 // 形态：{ channels: { [channel]: { at, accounts: { [accountId(字符串)]: nearestMs } } } }
 // accountId 一律字符串（JSON 对象键只能是字符串）；nearest 是该账号最早
 // 到期时刻（毫秒）。只记「窗口内会被秒」的账号——没临期的根本不进门。
-let cache = { mtimeMs: -1, size: -1, data: null };
+// P14-3：缓存键 = **inode + mtime + size + birthtime**。
+// 只认 (mtime, size) 会撞键：写方是 tmp+rename，「同大小 + mtime 对齐」的新快照
+// （备份还原、cp -p、镜像层、同一秒内重写同长度内容）会被判成旧快照而一直返回旧值。
+// 旧快照的 at 还在 TTL 内 ⇒ FEFO 把流量导向早已不临期的账号，且没有任何报错。
+let cache = { key: null, data: null };
 
-// 直接从磁盘读快照（不碰进程缓存）。update 在锁内用它起步：既不会被自己
-// 进程里的旧缓存污染，也不会把缓存对象引用交给调用方原地修改。
-function readSnapFromDisk() {
+function snapKey(st) {
+  // ctime 也要进键：原地重写（writeFileSync，inode 不变）只动 ctime；mtime 可以被
+  // utimes/cp -p 对齐回去，ctime 不行。少它就会漏掉「同 inode + 同 mtime + 同大小」
+  // 这一类覆盖写（还原备份、容器内重写同长度内容）。
+  return `${st.ino}:${st.mtimeMs}:${st.ctimeMs}:${st.size}:${st.birthtimeMs}`;
+}
+
+function parseSnap(raw) {
   let data;
-  try { data = JSON.parse(fs.readFileSync(filePath(), 'utf8')); } catch (e) { return null; }
+  try { data = JSON.parse(raw); } catch (e) { return null; }
   if (!data || typeof data !== 'object') return null;
   if (!data.channels || typeof data.channels !== 'object') return null;
   return data;
 }
 
+/**
+ * 直接从磁盘读快照（不碰进程缓存）。update 在锁内用它起步：既不会被自己
+ * 进程里的旧缓存污染，也不会把缓存对象引用交给调用方原地修改。
+ *
+ * **打开 fd 后先 fstat 再读**：键与内容来自同一个 inode，stat 与 read 之间
+ * 被 rename 换掉也不会出现「旧 stat 配新内容」的撕裂缓存。
+ * @returns {{data:object, key:string}|null}
+ */
+function readSnapWithStat() {
+  let fd;
+  try { fd = fs.openSync(filePath(), 'r'); } catch (e) { return null; }
+  try {
+    const st = fs.fstatSync(fd);
+    const data = parseSnap(fs.readFileSync(fd, 'utf8'));
+    return data ? { data, key: snapKey(st) } : null;
+  } catch (e) {
+    return null;
+  } finally {
+    try { fs.closeSync(fd); } catch (e) { /* 已关闭 */ }
+  }
+}
+
+function readSnapFromDisk() {
+  const r = readSnapWithStat();
+  return r ? r.data : null;
+}
+
 function loadSnap() {
-  let st;
-  try { st = fs.statSync(filePath()); } catch (e) { return null; }
-  if (cache.data && st.mtimeMs === cache.mtimeMs && st.size === cache.size) return cache.data;
-  const data = readSnapFromDisk();
-  if (!data) return null;
-  cache = { mtimeMs: st.mtimeMs, size: st.size, data };
-  return data;
+  let fd;
+  try { fd = fs.openSync(filePath(), 'r'); } catch (e) {
+    // 文件没了就把缓存清掉：inode 会被文件系统复用，留着旧键迟早撞上
+    cache = { key: null, data: null };
+    return null;
+  }
+  try {
+    const key = snapKey(fs.fstatSync(fd));
+    if (cache.data && cache.key === key) return cache.data;
+    const data = parseSnap(fs.readFileSync(fd, 'utf8'));
+    if (!data) return null;
+    cache = { key, data };
+    return data;
+  } catch (e) {
+    return null;
+  } finally {
+    try { fs.closeSync(fd); } catch (e) { /* 已关闭 */ }
+  }
 }
 
 // P13-3：写前清理非本进程的陈旧 tmp（口径同 P12-A 速率缓存），避免崩溃残留。
@@ -157,12 +204,10 @@ function update(channel, entries, opts = {}) {
       const tmp = target + '.' + process.pid + '.tmp';
       fs.writeFileSync(tmp, json, 'utf8');
       filelock.renameAtomic(tmp, target);
-      // 落盘成功：按真实 stat 刷新缓存（不拿 Date.now() 自造 mtime），下次 loadSnap 命中
-      let st = null;
-      try { st = fs.statSync(target); } catch (err) { st = null; }
-      cache = st
-        ? { mtimeMs: st.mtimeMs, size: st.size, data: snap }
-        : { mtimeMs: -1, size: -1, data: null };
+      // 落盘成功：用**磁盘上真实的那份**刷新缓存（键与内容同一次读取），
+      // 别的进程在我们 rename 之后抢先写，也不会把「它的内容 + 我们的键」配在一起
+      const fresh = readSnapWithStat();
+      cache = fresh ? { key: fresh.key, data: fresh.data } : { key: null, data: null };
       return true;
     });
   } catch (e) {

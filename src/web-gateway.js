@@ -68,7 +68,8 @@ function readBody(req) {
 }
 
 async function sendBodyTooLarge(res, req, url) {
-  await bodyLimit.waitForBodyEnd(req, 100);
+  // P14-2：与 9080 同一份预算策略（按 Content-Length 剩余量等请求体走完）
+  await bodyLimit.waitForTooLargeDrain(req);
   if (req && url && wantsAnthropicErrorShape(req, url)) {
     return sendJSON(res, 413, {
       type: 'error',
@@ -504,7 +505,12 @@ async function handleGoogleRetrieveModel(req, res, rawName) {
 
 async function handleGoogleCountTokens(req, res) {
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendGoogleError(res, 413, 'Request body too large', { Connection: 'close' });
+  if (bodyStr == null) {
+    // P14-2：413 + Connection: close 一律先等请求体走完（有预算），否则关连接时
+    // 入站缓冲还有未读字节 → 内核 RST → 客户端只看到 ECONNRESET
+    await bodyLimit.waitForTooLargeDrain(req);
+    return sendGoogleError(res, 413, 'Request body too large', { Connection: 'close' });
+  }
   const pg = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pg.err) return sendGoogleError(res, 400, invalidJsonMessage(pg));
   const gctShapeErr = validateGoogleBody(pg.value);

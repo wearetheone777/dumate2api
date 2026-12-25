@@ -10,6 +10,12 @@
 
 ### Fixed
 
+- **P14 批：备份原子化 + 413 被 RST 吞掉 + 临期快照缓存键（2026-12-25）**：
+  - P14-1：`agent-setup.backupConfig` 备份改 tmp + 原子 rename（与同文件 `writeIndex` 同口径），崩溃不再留下「名字合法、内容半截」的备份（`restore` 的回退源）；补陈旧 tmp 清理，「超出 10 份」兜底删除跳过 `.tmp`；
+  - P14-2：413 前的等待从固定 100ms 改为按 Content-Length 剩余量给预算（剩余 ≤8MB 等到请求体走完，上限 `min(DUMATE_BODY_DRAIN_MS, 2500ms)`；剩余大 / chunked 保持最小窗口）；9080 请求体与三个音频上限、9084 请求体与 `countTokens` 的 413 + `Connection: close` 出口全部接上，消除「关连接时入站缓冲未读 → RST 吞掉 413」的 ECONNRESET 抖动（4 路并发 6/12 → 0~1/16）；
+  - P14-3：`expiring.loadSnap` 缓存键改 `ino:mtimeMs:ctimeMs:size:birthtimeMs` 且改成单 fd `fstat`+读（键与内容同 inode，不再撕裂）；`update` 落盘后用真实读取结果刷新缓存，外部改写与删除重建都能看见。
+  新增离线单测：`agent-setup-backup-atomic`（4）、`body-limit-413-wait`（5）、`body-limit-413`（2）、`expiring-snapshot-cache`（4）。详见 `docs/LANDING-2026-12-25-P14.md`。
+
 - **P13 批：网关契约一致 + 错误/限流语义统一 + 临期快照账本一致性（2026-12-25）**：
   - P13-1：9084 补 `GET /v1/usage`（共享 `src/key-usage.js`，与 9080 同一份聚合/额度视图；鉴权段加 `quotaExempt`，超限 key 仍可查且查询不烧配额）；
   - P13-2：`/v1/responses` 路由组全不可用 503 改用服务端封套 `routeGroupErrorBody`（P9-A 补齐）；9084 OpenAI/Anthropic/Google 与 9080 Anthropic/Responses 上游失败统一封套：稳定 `code`（429 `rate_limit_exceeded` / 其余 `upstream_error`）、429 从 `retryAfterMs` 转 `Retry-After`、OpenAI 429 映射 `rate_limit_error`、Responses 提取上游 `error.message`；

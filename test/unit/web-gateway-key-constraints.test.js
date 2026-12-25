@@ -84,19 +84,31 @@ test('9084 HTTP：channel / model_allowlist / region 约束在鉴权与清单/�
       mkKey(63, TOKENS.intl, { region: 'intl' }),
     ],
   }, null, 2));
-  const port = await freePort();
-  const child = spawn(process.execPath, [path.resolve(__dirname, '../../src/web-gateway.js')], {
-    env: Object.assign({}, process.env, {
-      DUMATE_WEB_GATEWAY_PORT: String(port),
-      DUMATE_WEB_GATEWAY_HOST: '127.0.0.1',
-      DUMATE2API_KEY: TOKENS.env,
-      DUMATE_ADMIN_DATA: data,
-      DUMATE_POOL_STATE: path.join(data, 'pool-state.json'),
-    }),
-    stdio: 'ignore',
-  });
+  // P14：run-all 的 unit 步骤会同时起 270 个测试进程，8 核机器上「起网关 + 加载模块」
+  // 偶尔超过 12s；另一种成因是 freePort() 的经典竞态——close 到 bind 之间端口被别的
+  // 测试进程抢走，网关直接 EADDRINUSE 退出、永远不会就绪。两种都表现为同一句
+  // 「12s 内未就绪」，所以这里**换端口重试一次**，而不是把超时调大（被占端口的那次
+  // 无论等多久都不会就绪）。
+  let child = null;
+  let port = 0;
+  let up = false;
+  for (let attempt = 0; attempt < 2 && !up; attempt += 1) {
+    port = await freePort();
+    child = spawn(process.execPath, [path.resolve(__dirname, '../../src/web-gateway.js')], {
+      env: Object.assign({}, process.env, {
+        DUMATE_WEB_GATEWAY_PORT: String(port),
+        DUMATE_WEB_GATEWAY_HOST: '127.0.0.1',
+        DUMATE2API_KEY: TOKENS.env,
+        DUMATE_ADMIN_DATA: data,
+        DUMATE_POOL_STATE: path.join(data, 'pool-state.json'),
+      }),
+      stdio: 'ignore',
+    });
+    up = await waitUp(port);
+    if (!up) { try { child.kill(); } catch (e) { /* 已退出 */ } }
+  }
   try {
-    assert.ok(await waitUp(port), '9084 临时网关应在 12s 内就绪');
+    assert.ok(up, '9084 临时网关应在 12s 内就绪（已换端口重试一次）');
     const authOf = (t) => ({ Authorization: `Bearer ${t}` });
     const chatBody = (model) => ({ model, messages: [{ role: 'user', content: 'hi' }] });
     const msgBody = (model) => ({ model, messages: [{ role: 'user', content: 'hi' }] });
@@ -200,6 +212,6 @@ test('9084 HTTP：channel / model_allowlist / region 约束在鉴权与清单/�
     assert.ok(eChat.status > 0 && eChat.status !== 403 && eChat.status !== 400,
       `无约束 key 应放行到 handler: ${eChat.status} ${eChat.text.slice(0, 200)}`);
   } finally {
-    child.kill();
+    try { if (child) child.kill(); } catch (e) { /* 已退出 */ }
   }
 });

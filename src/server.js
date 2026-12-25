@@ -916,6 +916,7 @@ function readBodyBuffer(req, maxBytes) {
       size += c.length;
       if (size > maxBytes) {
         req._bodyTooLarge = true;
+        req._bodyBytesRead = size; // P14-2：413 前的等待预算要用（见 body-limit.tooLargeWaitMs）
         chunks.length = 0;
         finish(null);
         try { req.resume(); } catch (e) { /* 已结束 */ }
@@ -940,7 +941,9 @@ function readBodyBuffer(req, maxBytes) {
 // **多带 `Connection: close`**：超限时我们并不保证把上传读完（只排空很短一段），
 // 长连接继续复用会让下一请求落在半截的流上；显式关闭最省事也最诚实。
 async function sendBodyTooLarge(res, req, path) {
-  await bodyLimit.waitForBodyEnd(req, 100);
+  // P14-2：不再用固定 100ms —— 按 Content-Length 剩余量给预算（剩得少就等它推完，
+  // 否则关连接时入站缓冲还有未读字节，内核 RST 会把 413 吞掉变 ECONNRESET）
+  await bodyLimit.waitForTooLargeDrain(req);
   const message = 'Request body too large';
   if (req && path && wantsAnthropicErrorShape(req, path)) {
     return sendJSON(res, 413, {
@@ -1873,6 +1876,7 @@ async function handleTranscriptionsDispatch(req, res) {
       require('./dumate-audio').MAX_WAV_BYTES + 64 * 1024,
     ));
     if (raw == null) {
+      await bodyLimit.waitForTooLargeDrain(req); // P14-2：先等请求体走完再关（同 sendBodyTooLarge）
       return sendJSON(res, 413, {
         error: { message: '音频超过上限', type: 'invalid_request_error', code: 'audio_too_large' },
       }, { Connection: 'close' });
@@ -1905,6 +1909,7 @@ async function handleWorkbuddyTranscriptions(req, res, startedAtIn, parsedPart) 
     // utf8 字符串路径会打碎音频字节
     const raw = await readBodyBuffer(req, wbAudio.MAX_AUDIO_BYTES + wbAudio.ASR_BODY_SLACK);
     if (raw == null) {
+      await bodyLimit.waitForTooLargeDrain(req); // P14-2：同 sendBodyTooLarge
       return sendJSON(res, 413, {
         error: { message: '音频超过 3MB 上游上限（请求体含 multipart 分帧余量 64KiB）', type: 'invalid_request_error', code: 'audio_too_large' },
       }, { Connection: 'close' });
@@ -1965,6 +1970,7 @@ async function handleDumateTranscriptions(req, res, startedAt, parsedPart) {
   if (!part) {
     const raw = await readBodyBuffer(req, dumateAudio.MAX_WAV_BYTES + 64 * 1024);
     if (raw == null) {
+      await bodyLimit.waitForTooLargeDrain(req); // P14-2：同 sendBodyTooLarge
       return sendJSON(res, 413, {
         error: { message: '音频超过 60 秒上限（16k 单声道 PCM16 约 1.92MB）', type: 'invalid_request_error', code: 'audio_too_large' },
       }, { Connection: 'close' });
