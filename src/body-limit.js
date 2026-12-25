@@ -33,10 +33,9 @@ function maxUpstreamBytes() {
 
 /** 排空时限（ms）：0 = 不排空，立即 destroy */
 function drainMs() {
-  const raw = process.env.DUMATE_BODY_DRAIN_MS;
-  if (raw == null || String(raw).trim() === '') return DEFAULT_DRAIN_MS;
-  const n = parseInt(raw, 10);
-  return Number.isFinite(n) && n >= 0 ? n : DEFAULT_DRAIN_MS;
+  // P9-D：与 maxBodyBytes/maxUpstreamBytes 同口径，用 intEnv 严格解析——
+  // parseInt('12abc')=12、parseInt('1.5')=1 会静默取错值，这里非法值一律回落默认。
+  return intEnv('DUMATE_BODY_DRAIN_MS', DEFAULT_DRAIN_MS, { min: 0 });
 }
 
 /**
