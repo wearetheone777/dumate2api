@@ -68,9 +68,18 @@ async function buildKeyUsage(req) {
   ];
   const aggregate = (since) => {
     const hit = rows.filter((r) => Number(r.ts) >= since);
+    // P22-3：499 = 客户端主动中断（口径见 docs/LANDING-2026-12-25-P21.md），
+    // **不算失败**。同一份 requests.jsonl 在管理端早已按「cancel 单列」统计
+    // （admin/routes/reqlogs.js 的 cancelled 计数器与 type=cancel 筛选），自查
+    // 端点却仍用 status>=400 一把算进 failed——同一条请求在「请求日志」页显示
+    // 取消、在 /v1/usage 显示失败，用户按一次 Esc 失败率就往上跳一格。
+    // 这里改成同口径：failed 排除 499，499 单列 cancelled（字段是**新增**的，
+    // 其余字段的语义与数值不变）。
+    const failedRows = hit.filter((r) => Number(r.status) >= 400 && Number(r.status) !== 499);
     const out = {
       requests: hit.length,
-      failed: hit.filter((r) => Number(r.status) >= 400).length,
+      failed: failedRows.length,
+      cancelled: hit.filter((r) => Number(r.status) === 499).length,
       input_tokens: hit.reduce((s, r) => s + (Number(r.input_tokens) || 0), 0),
       output_tokens: hit.reduce((s, r) => s + (Number(r.output_tokens) || 0), 0),
       total_tokens: hit.reduce((s, r) => s + (Number(r.total_tokens) || 0), 0),

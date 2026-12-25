@@ -85,12 +85,18 @@ function safeInfo(res, statusCode = 102) {
 function startInfoKeepalive(res, opts = {}) {
   const raw = opts.ms != null ? opts.ms : process.env.DUMATE_INFO_KEEPALIVE_MS;
   const ms = Math.max(10, Number(raw) > 0 ? Number(raw) : 5000);
+  // P22-1：延迟启动窗口（毫秒）。0（缺省）= 立刻起，P20/P21 的流式口径逐字不变；
+  // 非流式由 startDeferredInfoKeepalive 给窗口（默认 3s），见该函数注释。
+  const graceRaw = opts.graceMs != null ? opts.graceMs : 0;
+  const graceMs = Math.max(0, Number(graceRaw) > 0 ? Number(graceRaw) : 0);
   const statusCode = opts.statusCode || 102;
   let timer = null;
+  let graceTimer = null;
   let stopped = false;
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
     if (timer) { clearInterval(timer); timer = null; }
   };
   const tick = () => {
@@ -98,10 +104,51 @@ function startInfoKeepalive(res, opts = {}) {
     if (!canWrite(res) || res.headersSent) return stop();
     if (!safeInfo(res, statusCode)) return stop();
   };
-  timer = setInterval(tick, ms);
-  if (timer.unref) timer.unref();
+  const startTicking = () => {
+    timer = setInterval(tick, ms);
+    if (timer.unref) timer.unref();
+  };
+  if (graceMs > 0) {
+    graceTimer = setTimeout(() => {
+      graceTimer = null;
+      if (stopped) return;
+      tick();
+      // tick 里可能已经自停（headersSent / 连接已收 / HTTP/1.0），那就不要再起间隔
+      if (!stopped) startTicking();
+    }, graceMs);
+    if (graceTimer.unref) graceTimer.unref();
+  } else {
+    startTicking();
+  }
   if (typeof res.once === 'function') res.once('close', stop);
-  return { stop, ms };
+  return { stop, ms, graceMs };
 }
 
-module.exports = { safeWriteHead, safeWrite, safeEnd, safeInfo, startInfoKeepalive };
+/** 非流式保活的延迟窗口：默认 3000ms，显式 0 = 不延迟（退回流式口径） */
+function infoKeepaliveGraceMs() {
+  const n = Number(process.env.DUMATE_INFO_KEEPALIVE_GRACE_MS);
+  return Number.isFinite(n) && n >= 0 ? n : 3000;
+}
+
+/**
+ * P22-1：**非流式**长等待的 1xx 保活。判据、自停条件与流式那份完全一致（同一个
+ * startInfoKeepalive），只多一个「延迟启动」窗口：
+ *
+ *   - 非流式请求要等上游整包返回才发头，静默时长 = 整个上游耗时；
+ *   - 但 1xx 在非流式客户端上的兼容性不如 SSE 客户端那样被充分验证过（P21 因此
+ *     刻意只给流式补）。折中办法是不赌兼容性：**快请求根本收不到 1xx**。
+ *     历史账本实测非流式 p50 1.4s / p90 3.7s，3s 窗口内绝大多数请求已经返回；
+ *     只有真慢的（实测有过 50.6s 的零字节静默）才吃到保活。
+ *
+ * 窗口内请求正常结束 → stop() 清掉刚起的定时器，一个字节都不多发。
+ */
+function startDeferredInfoKeepalive(res, opts = {}) {
+  return startInfoKeepalive(res, Object.assign({}, opts, {
+    graceMs: opts.graceMs != null ? opts.graceMs : infoKeepaliveGraceMs(),
+  }));
+}
+
+module.exports = {
+  safeWriteHead, safeWrite, safeEnd, safeInfo,
+  startInfoKeepalive, infoKeepaliveGraceMs, startDeferredInfoKeepalive,
+};

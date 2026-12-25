@@ -11,7 +11,7 @@ const { googleToOpenAI, openAIToGoogle, translateStreamToGoogle, estimateGoogleT
   normalizeEmbedModel, parseGoogleEmbedRequest, openAIEmbedToGoogle, toGoogleModel } = require('./google');
 const { responsesToOpenAI, openAIToResponse, translateStreamToResponses } = require('./responses');
 // P21-1：首帧前的 1xx 保活（与 P20 在 google.js 的实现同一判据，共享 safeInfo）
-const { startInfoKeepalive } = require('./sse-write');
+const { startInfoKeepalive, startDeferredInfoKeepalive } = require('./sse-write');
 const images = require('./images');
 const dumateCaps = require('./dumate-caps');
 // 搭子思考档位归一化（2026-11-15 融合 P0-2）：把 2026-10-30 起被剥掉的
@@ -748,6 +748,10 @@ function noteGroupSkip(req, name, member, reason) {
 // Node 会同时触发 error 与后续事件，重复调用会让响应被写两次、
 // 客户端永久挂在半开的流上（表现为「输出突然停止」）。
 const UPSTREAM_TIMEOUT_MS = intEnv('DUMATE_UPSTREAM_TIMEOUT_MS', 600000, { min: 1 });
+// P22-2：客户端中途断开后「继续把上游读干净」的上限。读干净是为了拿到真实
+// usage（上游已经按它扣过费，额度桶不能漏这一发）；但半开的上游不该被挂到
+// 600s 的上游超时上，到点 destroy 会走既有的 aborted/error 收尾。
+const CLIENT_GONE_DRAIN_MS = intEnv('DUMATE_CLIENT_GONE_DRAIN_MS', 60000, { min: 1000 });
 
 function forwardToUpstream(portOrTarget, path, method, headers, body, callback) {
   let settled = false;
@@ -828,13 +832,19 @@ function forwardWithFallback(portOrTarget, path, method, headers, body, clientRe
   // 连不上（探测窗口）→ 回落网页凭证池 → 池里长思考/多账号轮换 → 上游首字节，
   // 期间一个字节都不写（回调要等 ready 才被调用）。客户端与中间代理按空闲超时
   // 断连时，网关连头都还没发，客户端只看到「空连接」。
-  // 只在请求体声明 stream 时起：非流式客户端对 1xx 的兼容性不值得赌（设计稿 §2.3）。
+  // P21 只在请求体声明 stream 时起，理由是「非流式客户端对 1xx 的兼容性不值得赌」。
+  // P22-1 用实测把这条取舍改了一半：非流式同样整包等待，历史账本里有真实样本
+  // ms=50641 / first_token_ms=50640（50.6 秒零字节），远超常见的 30–60s 头超时。
+  // 于是非流式也补，但走 startDeferredInfoKeepalive 的**延迟窗口**（默认 3s）：
+  // 快请求（实测 p50 1.4s / p90 3.7s）在窗口内就返回、一个 1xx 都不发，兼容性面
+  // 收窄到「本来就要被超时掐断的那一小截」。
   // 自停由 startInfoKeepalive 内部判（headersSent / 连接已收 / HTTP/1.0），
   // 所以这里不必在每一条 callback 分支里收尾。
   if (clientReq && clientReq._res) {
     let wantsStream = false;
     try { wantsStream = !!(JSON.parse(body) || {}).stream; } catch (e) { wantsStream = false; }
     if (wantsStream) startInfoKeepalive(clientReq._res);
+    else startDeferredInfoKeepalive(clientReq._res);
   }
   const isDumate = !t || t.id === 'dumate';
 
@@ -2514,7 +2524,32 @@ async function handleOpenAIChat(req, res) {
         seen += seenDec.write(c);
         if (seen.length > TAIL) seen = seen.slice(-TAIL);
       });
+      // P22-2：客户端中途断开后的**计费对账**。
+      //
+      // 症状（本项实测）：真流式走 upstreamRes.pipe(res)，客户端断开时 Node 的
+      // pipe 只做 unpipe + pause——上游既不结束也不报错。于是 'end' 永远不到，
+      // 这一发**不会落埋点**：请求日志里查无此行，key-quota 的 token 桶也漏掉它，
+      // 而上游按真实 usage 已经把 token 消耗掉了（P21 定的「计费按上游真实 usage」
+      // 在额度桶这一面因此不成立）。连接还会停在暂停态直到上游超时。
+      //
+      // 修法：客户端走了以后继续把上游读干净（只丢写入、不丢解析）——usage 帧
+      // 照常进 seen，收尾照常 logRequest（req._clientGone 会把它归一成 499 +
+      // client_cancelled，token 照实入桶）。读的上限由 CLIENT_GONE_DRAIN_MS 给。
+      let drainTimer = null;
+      const onClientGone = () => {
+        if (res.writableEnded) return; // 正常收尾后的 close，不用管
+        try { upstreamRes.unpipe(res); } catch (e) { /* 伪响应没有 pipe */ }
+        try { upstreamRes.resume(); } catch (e) { /* 已结束 */ }
+        if (drainTimer) return;
+        drainTimer = setTimeout(() => {
+          drainTimer = null;
+          try { upstreamRes.destroy(); } catch (e) { /* 已销毁 */ }
+        }, CLIENT_GONE_DRAIN_MS);
+        if (drainTimer.unref) drainTimer.unref();
+      };
+      res.once('close', onClientGone);
       const finishStream = () => {
+        if (drainTimer) { clearTimeout(drainTimer); drainTimer = null; }
         logRequest(req, res, startedAt, info, upstreamRes.statusCode, reqlog.usageFromSSE(seen));
         // 已结束还写会抛 ERR_STREAM_WRITE_AFTER_END——同样是未捕获异常，
         // 一样能打挂进程。守卫与 send() 同款。
@@ -2554,6 +2589,7 @@ async function handleOpenAIChat(req, res) {
         });
       }
       upstreamRes.on('end', () => {
+        if (drainTimer) { clearTimeout(drainTimer); drainTimer = null; }
         logRequest(req, res, startedAt, info, upstreamRes.statusCode, reqlog.usageFromSSE(seen));
         // pipe 会自动 end res；伪响应没有 pipe，不自己收尾的话客户端会
         // 永久挂在半开的流上（表现为「内容都到了但请求一直不返回」）。

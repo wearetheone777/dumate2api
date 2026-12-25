@@ -34,7 +34,7 @@ const { parseJsonBody, invalidJsonMessage } = require('./inbound-json');
 const { validateAnthropicBody, validateOpenAIBody, validateGoogleBody } = require('./inbound-shape');
 const bodyLimit = require('./body-limit');
 const { buildKeyUsage } = require('./key-usage');
-const { safeWriteHead, safeWrite, safeEnd, startInfoKeepalive } = require('./sse-write');
+const { safeWriteHead, safeWrite, safeEnd, startInfoKeepalive, startDeferredInfoKeepalive } = require('./sse-write');
 
 const PORT = parseInt(process.env.DUMATE_WEB_GATEWAY_PORT || '9084', 10);
 const HOST = process.env.DUMATE_WEB_GATEWAY_HOST || '127.0.0.1';
@@ -283,7 +283,10 @@ async function handleOpenAIChat(req, res) {
   req._logPath = '/v1/chat/completions';
   // P21-1：callWithFailover 是**整包缓冲**式上游（timeout 600s），响应头要等上游
   // 返回才发——等待期本可零字节。首帧前用 102 填住（不提交状态码，失败仍回封套）。
+  // P22-1：非流式同样整包等待（timeout 300s），静默时长一样长，所以也补 1xx——
+  // 走**延迟启动**（默认 3s），快请求一个 1xx 都不发，只有真慢的才吃到保活。
   if (reqBody.stream) startInfoKeepalive(res);
+  else startDeferredInfoKeepalive(res);
 
   // 云端名空间归一（toCloudModel，2026-11-06）：云端只认 cloud_upstream 六个
   // 路由名——glm-5 等本地名在这里会 404，必须先归一。
@@ -382,7 +385,9 @@ async function handleAnthropicMessages(req, res) {
   const info = reqlog.describeRequest(anthropicReq);
   req._logPath = '/v1/messages';
   // P21-1：同上（整包缓冲式上游，首帧前静默 = 整个上游时长）
+  // P22-1：同 OpenAI 入口——非流式（timeout 300s）也补，延迟窗口起保活。
   if (anthropicReq.stream) startInfoKeepalive(res);
+  else startDeferredInfoKeepalive(res);
 
   // nativeTools: true 必填——缺省 false 会把 tools 丢掉、tool_use/tool_result
   // 降级成 [Tool Use: …] 文本（2026-11-04 只补了响应侧翻译器，请求侧漏了这个参数，
@@ -632,7 +637,9 @@ async function handleGoogleGenerate(req, res, pathModel, isStream) {
   const info = reqlog.describeRequest(googleReq, pathModel);
   req._logPath = '/v1beta:generateContent';
   // P21-1：同上（Google 流式在 9084 也是「上游整包回来后改写成 SSE」）
+  // P22-1：非流式同样整包等待（timeout 300s），延迟窗口起保活。
   if (isStream) startInfoKeepalive(res);
+  else startDeferredInfoKeepalive(res);
 
   const r = await pool.callWithFailover('/chat/completions', 'POST', googleToOpenAI(googleReq), {
     timeout: 300000,
