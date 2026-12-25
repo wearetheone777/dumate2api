@@ -671,6 +671,17 @@ async function dispatchDirect(req, res, payload, route, ctx) {
         noteGroupSkip(req, g.name, members[i], r.error);
         continue;
       }
+      // P8-A：运行时换成员同样要过 Key 约束；非直连成员不能交给
+      // handleDirectChannel（那边按 channel 选 provider，dumate 会兜底成
+      // qwenwork——错通道 + 错模型名）。
+      if (!r.target || r.target.direct !== true) {
+        noteGroupSkip(req, g.name, members[i], '非直连成员，运行时换成员不支持');
+        continue;
+      }
+      if (req._apiKey && !keysvc.keyAllowsTarget(req._apiKey, { model: members[i], channel: r.channel || '' })) {
+        noteGroupSkip(req, g.name, members[i], `key_${keysvc.keyTargetReason(req._apiKey, { model: members[i], channel: r.channel || '' })}`);
+        continue;
+      }
       // **必须把 payload 的模型名也换掉**：入口在分发前已经把 payload.model
       // 写成第一个成员的模型名，provider 读的是 payload.model——只换 route
       // 会让第二次尝试仍然带着旧模型名打上游（实测：换成员后错误还是
@@ -1515,14 +1526,27 @@ async function buildModelRows(opts = {}) {
   // 就用哪条，**`route_group` 字段如实列出成员顺序**，让客户端知道这是「择优」。
   try {
     const routeGroups = require('./route-groups');
+    const groupKey = opts.apiKey || null;
     for (const g of routeGroups.Load().groups) {
+      let members = [...g.members];
+      // P8-A：清单与鉴权同口径——按 Key 约束收窄组内成员；没有允许成员就不列。
+      if (groupKey) {
+        members = members.filter((member) => {
+          try {
+            const r = require('./upstream-router').resolve(member);
+            if (r.error) return false;
+            return keysvc.keyAllowsTarget(groupKey, { model: member, channel: r.channel || '' });
+          } catch (e) { return false; }
+        });
+        if (!members.length) continue;
+      }
       data.push({
         id: g.name,
         object: 'model',
         created,
         owned_by: 'dumate-proxy',
-        name: `路由组（按可用性择优：${g.members.join(' → ')}）`,
-        route_group: { members: [...g.members] },
+        name: `路由组（按可用性择优：${members.join(' → ')}）`,
+        route_group: { members },
       });
     }
   } catch (e) { /* 组配置坏掉不能让列表失败 */ }
@@ -1707,6 +1731,9 @@ async function buildModelRows(opts = {}) {
   if (bound || allowlist.length || keyRegion) {
     const channels = require('./channels');
     data = data.filter((m) => {
+      // 路由组行：构建时已按同一 Key 约束收窄成员（组名 resolve 会落 dumate，
+      // 再按组名判一次会把 qoder key 可走的组误滤掉）。
+      if (m.route_group) return true;
       let ch = null;
       try { ch = require('./upstream-router').resolve(m.id).channel || ''; }
       catch (e) { ch = null; }
@@ -2387,7 +2414,7 @@ async function handleOpenAIChat(req, res) {
   // 名字带通道前缀，不再是 claude-* 形状）；key 没绑通道时原样放行。
   const _cl = modelmap.normalizeIncomingModel(reqBody.model, req._apiKey && req._apiKey.channel);
   if (_cl) reqBody.model = _cl;
-  const route = router.resolveWithGroup(reqBody.model);
+  const route = router.resolveWithGroup(reqBody.model, { key: req._apiKey || null });
   // 组的择优事实**先记**：全不可用时同样要留下「命中哪个组、跳过了谁」，
   // 否则那条 503 在日志里只剩一句被截断的文本（attempts 上限 90 字符）。
   noteRouteGroup(req, res, route);
@@ -2764,7 +2791,7 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
   // 按 key 通道重写，同 chat 路径。
   const _cl = modelmap.normalizeIncomingModel(openaiReq.model, req._apiKey && req._apiKey.channel);
   if (_cl) openaiReq.model = _cl;
-  const route = router.resolveWithGroup(openaiReq.model);
+  const route = router.resolveWithGroup(openaiReq.model, { key: req._apiKey || null });
   // 组的择优事实**先记**：全不可用时同样要留下「命中哪个组、跳过了谁」，
   // 否则那条 503 在日志里只剩一句被截断的文本（attempts 上限 90 字符）。
   noteRouteGroup(req, res, route);
@@ -2903,7 +2930,7 @@ async function handleOpenAIResponses(req, res) {
   //（Claude Desktop 3p 直连）按 key 通道重写，同 chat 路径。
   const _cl = modelmap.normalizeIncomingModel(openaiReq.model, req._apiKey && req._apiKey.channel);
   if (_cl) openaiReq.model = _cl;
-  const route = router.resolveWithGroup(openaiReq.model);
+  const route = router.resolveWithGroup(openaiReq.model, { key: req._apiKey || null });
   // 组的择优事实**先记**：全不可用时同样要留下「命中哪个组、跳过了谁」，
   // 否则那条 503 在日志里只剩一句被截断的文本（attempts 上限 90 字符）。
   noteRouteGroup(req, res, route);
@@ -3020,7 +3047,7 @@ async function handleAnthropicMessages(req, res) {
   // 重写——这是 Desktop 直连的主路径，同 chat 路径的幂等重写。
   const _cl = modelmap.normalizeIncomingModel(anthropicReq.model, req._apiKey && req._apiKey.channel);
   if (_cl) anthropicReq.model = _cl;
-  const route = router.resolveWithGroup(anthropicReq.model);
+  const route = router.resolveWithGroup(anthropicReq.model, { key: req._apiKey || null });
   // 组的择优事实**先记**：全不可用时同样要留下「命中哪个组、跳过了谁」，
   // 否则那条 503 在日志里只剩一句被截断的文本（attempts 上限 90 字符）。
   noteRouteGroup(req, res, route);
@@ -3645,6 +3672,8 @@ const server = http.createServer(async (req, res) => {
       // 解析不出来（如 GET /v1/models）就不传通道，validate 会跳过这条规则
       // ——不该因为「无法判定通道」把只读请求拒掉。
       let reqChannel = '';
+      // 路由组（P8-A）：组名的通道/模型/区域约束按成员目标联合判定（见 keys.validate targets）
+      let authTargets = null;
       if (req.method === 'POST' && /^\/v1beta\/models\/[^:?]+:(?:embedContent|batchEmbedContents)$/.test(url)) {
         // Google embeddings（P5 批 B 项）：模型名在 URL 路径里且是嵌入注册表名
         // （bge-m3），按它 resolve 会落 dumate 兜底把通道绑定 key 误杀 403。
@@ -3658,8 +3687,15 @@ const server = http.createServer(async (req, res) => {
         reqChannel = 'workbuddy';
       } else if (model) {
         try {
-          const r = require('./upstream-router').resolve(model);
-          reqChannel = r.channel || '';
+          const up = require('./upstream-router');
+          const gTargets = up.groupTargets ? up.groupTargets(model) : null;
+          if (gTargets && gTargets.length) {
+            authTargets = gTargets;
+            reqChannel = gTargets[0].channel || '';
+          } else {
+            const r = up.resolve(model);
+            reqChannel = r.channel || '';
+          }
         } catch (e) { reqChannel = ''; }
       } else if (req.method === 'POST' && isAudioTranscribePath) {
         // ASR 双通道（P1-4）：默认 WorkBuddy（保持旧行为）。model 字段在
@@ -3700,7 +3736,10 @@ const server = http.createServer(async (req, res) => {
       // 的唯一自助入口——不豁免就被自己拦在门外（超限的 key 查不到原因），
       // 而且每查一次还占一发配额。只豁免这一条只读路径，数据面照旧计数。
       const quotaExempt = url === '/v1/usage' && req.method === 'GET';
-      const verdict = keysvc.validate(key, reqlog.clientIP(req), model, reqChannel, { quotaExempt });
+      const verdict = keysvc.validate(key, reqlog.clientIP(req), model, reqChannel, {
+        quotaExempt,
+        ...(authTargets ? { targets: authTargets } : {}),
+      });
       if (!verdict.ok) {
         // 配额超限是 429（客户端自动退避，本地零点重置），不是 403——
         // 403 会让客户端当硬失败直接放弃。

@@ -189,6 +189,50 @@ function modelMatches(patterns, model) {
  *        豁免只跳过配额这一条规则（判定与计数都不做），其余规则照旧。
  *        **只对只读端点开放**，数据面必须继续计数。
  */
+/**
+ * 单目标的 Key 约束判据（P8-A，路由组 / 发现 / 重试共用）。
+ * 只管 channel / model_allowlist / region 三条「能不能走这个目标」，
+ * 不查启用/过期/IP/配额——那些是 validate 的职责。返回原因串，'' = 放行。
+ */
+function keyTargetReason(key, target) {
+  if (!key) return '';
+  const t = target || {};
+  const models = normalizeList(key.model_allowlist);
+  if (models.length && t.model && !modelMatches(models, t.model)) return 'model_not_allowed';
+  if (key.channel && t.channel && key.channel !== t.channel) return 'channel_not_allowed';
+  if (key.region && t.channel) {
+    if (key.region === 'intl' && CN_ONLY_CHANNELS.has(t.channel)) return 'region_not_available';
+  }
+  return '';
+}
+
+function keyAllowsTarget(key, target) {
+  return keyTargetReason(key, target) === '';
+}
+
+/**
+ * 多目标（路由组成员）聚合判据：任一目标三规则全过 → 放行；
+ * 全被挡时给出最可解释的原因（同通道成员失败时优先报它的 model/region 原因，
+ * 否则报 channel_not_allowed）。
+ */
+function keyTargetsReason(key, targets) {
+  if (!key) return '';
+  const list = (Array.isArray(targets) ? targets : []).filter(Boolean);
+  if (!list.length) return '';
+  for (const t of list) if (keyTargetReason(key, t) === '') return '';
+  if (key.channel) {
+    const same = list.filter((t) => t.channel === key.channel);
+    if (!same.length) return 'channel_not_allowed';
+    const m = same.find((t) => keyTargetReason(key, t) === 'model_not_allowed');
+    if (m) return 'model_not_allowed';
+    return keyTargetReason(key, same[0]) || 'channel_not_allowed';
+  }
+  const m = list.find((t) => keyTargetReason(key, t) === 'model_not_allowed');
+  if (m) return 'model_not_allowed';
+  const reg = list.find((t) => keyTargetReason(key, t) === 'region_not_available');
+  return reg ? 'region_not_available' : '';
+}
+
 function validate(key, ip, model, channel, opts = {}) {
   if (!key) return { ok: false, reason: 'unknown_key' };
   if (key.enabled === false) return { ok: false, reason: 'disabled' };
@@ -202,15 +246,24 @@ function validate(key, ip, model, channel, opts = {}) {
     return { ok: false, reason: 'ip_not_allowed' };
   }
 
-  const models = normalizeList(key.model_allowlist);
-  if (models.length && model && !modelMatches(models, model)) {
-    return { ok: false, reason: 'model_not_allowed' };
-  }
+  // 路由组（P8-A）：组名本身不是上游模型名，模型/通道/区域三条要对
+  // 「组成员目标集合」联合判定（任一成员全过即放行），否则 dumate key
+  // 走含 qwen 成员的组会绕过通道绑定，qoder key 走 qoder 成员的组会被误杀。
+  const targets = Array.isArray(opts.targets) && opts.targets.length ? opts.targets : null;
+  if (targets) {
+    const reason = keyTargetsReason(key, targets);
+    if (reason) return { ok: false, reason };
+  } else {
+    const models = normalizeList(key.model_allowlist);
+    if (models.length && model && !modelMatches(models, model)) {
+      return { ok: false, reason: 'model_not_allowed' };
+    }
 
-  // 通道绑定：设了就只允许走这条通道。不传 channel 时跳过（调用方没做
-  // 通道判定的老路径不该因此被拒）。
-  if (key.channel && channel && key.channel !== channel) {
-    return { ok: false, reason: 'channel_not_allowed' };
+    // 通道绑定：设了就只允许走这条通道。不传 channel 时跳过（调用方没做
+    // 通道判定的老路径不该因此被拒）。
+    if (key.channel && channel && key.channel !== channel) {
+      return { ok: false, reason: 'channel_not_allowed' };
+    }
   }
 
   // 账号白名单（2026-11-08，调研 P1-4）：account_allowlist 存**账号 id**
@@ -225,7 +278,7 @@ function validate(key, ip, model, channel, opts = {}) {
   // 国内通道天然通过；qoder/traework 的账号级过滤在 send 里做——
   // 请求的模型名不编码区域（qoder/xxx 两个区的账号都能接），区域约束
   // 只能落在账号池选择上。channel 未知时跳过（与通道绑定同一口径）。
-  if (key.region && channel) {
+  if (!targets && key.region && channel) {
     if (key.region === 'intl' && CN_ONLY_CHANNELS.has(channel)) {
       return { ok: false, reason: 'region_not_available' };
     }
@@ -541,6 +594,9 @@ module.exports = {
   globToRegExp,
   normalizeAccountList,
   accountAllowed,
+  keyTargetReason,
+  keyAllowsTarget,
+  keyTargetsReason,
   tokenFromHeaders,
   tokenFromQuery,
   tokenMatches,
