@@ -31,6 +31,12 @@
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
+- **P13 批：网关契约一致 + 错误/限流语义统一 + 临期快照账本一致性（2026-12-25，分支 `feat/p13-20251225` / `.worktrees/feat-p13-20251225`）**：
+  - P13-1：9084 补 `GET /v1/usage`（抽出共享 `src/key-usage.js`，9080/9084 同一份聚合与额度视图；鉴权段加 `quotaExempt`，超限 key 仍可查且查询不烧配额）；
+  - P13-2：错误与限流语义统一——9080 `/v1/responses` 路由组 503 补 `routeGroupErrorBody`（P9-A 补齐）；9084 三协议与 9080 Anthropic/Responses 上游失败统一走 `upstreamErrorBody`（稳定 `code`：429 `rate_limit_exceeded` / 其余 `upstream_error`；429 从 `retryAfterMs` 转 `Retry-After`；OpenAI 429 映射 `rate_limit_error`）；
+  - P13-3：`expiring.update` 写盘失败不再污染进程内缓存（锁内读磁盘 + 成功后才用真实 stat 刷新缓存），整段 RMW 加 `filelock` + pid 唯一 tmp + 陈旧 tmp 清理 + `renameAtomic`。
+  详见 `docs/LANDING-2026-12-25-P13.md`。
+
 - **P12 批：P10 契约矩阵不一致修复 + 2 个鲁棒性条目（2026-12-25，分支 `feat/p12-20251225` / `.worktrees/feat-p12-20251225`）**：
   - P10-1：9080 仅 region Key 误返 503 → 预读门控加 `hasRegionRule`，区域规则鉴权段命中返 403 `region_not_available`（与 9084 同口径）；
   - P10-2：9084 补重复 `/v1` 前缀 404 的 `code`/`hint`，与 9080 同判据同文案；

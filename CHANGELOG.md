@@ -10,6 +10,12 @@
 
 ### Fixed
 
+- **P13 批：网关契约一致 + 错误/限流语义统一 + 临期快照账本一致性（2026-12-25）**：
+  - P13-1：9084 补 `GET /v1/usage`（共享 `src/key-usage.js`，与 9080 同一份聚合/额度视图；鉴权段加 `quotaExempt`，超限 key 仍可查且查询不烧配额）；
+  - P13-2：`/v1/responses` 路由组全不可用 503 改用服务端封套 `routeGroupErrorBody`（P9-A 补齐）；9084 OpenAI/Anthropic/Google 与 9080 Anthropic/Responses 上游失败统一封套：稳定 `code`（429 `rate_limit_exceeded` / 其余 `upstream_error`）、429 从 `retryAfterMs` 转 `Retry-After`、OpenAI 429 映射 `rate_limit_error`、Responses 提取上游 `error.message`；
+  - P13-3：`expiring.update` 写盘失败不再污染进程内缓存（锁内读盘、成功后才按真实 stat 刷新缓存），RMW 加 `filelock` + pid 唯一 tmp + 陈旧 tmp 清理 + `renameAtomic`。
+  新增离线单测：`web-gateway-usage`（2）、`upstream-failure-envelope`（3）、`expiring-update-isolation`（3）。详见 `docs/LANDING-2026-12-25-P13.md`。
+
 - **P12 批：P10 契约矩阵不一致修复 + 鲁棒性条目（2026-12-25）**：
   - P10-1：9080 对仅配 region 的 key 误返 503 → 预读门控加 `hasRegionRule`，区域规则在鉴权段命中，与 9084 同口径返 403 `region_not_available`；
   - P10-2：9084 补重复 `/v1` 前缀 404 的 `code`/`hint`，与 9080 同判据同文案；

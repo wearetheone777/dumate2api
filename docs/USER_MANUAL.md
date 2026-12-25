@@ -215,6 +215,7 @@ Anthropic 协议接入 `http://127.0.0.1:9080`（裸路径 `/messages` 已支持
 | `POST /v1/messages/count_tokens` | Token 计数（估算） |
 | `GET /v1beta/models`、`POST .../generateContent` | Google Generative Language |
 | `GET /v1/models` | 模型列表（五通道） |
+| `GET /v1/usage` | Key 自查用量（聚合窗口 + 每日额度视图；9080/9084 同口径） |
 | `GET /health` | 健康检查（含各通道就绪状态） |
 
 ---
