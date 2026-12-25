@@ -262,6 +262,7 @@ async function handleOpenAIChat(req, res) {
 
   const r = await pool.callWithFailover('/chat/completions', 'POST', reqBody, {
     timeout: reqBody.stream ? 600000 : 300000,
+    key: req._apiKey || null,
   });
 
   if (!r.ok) {
@@ -352,6 +353,7 @@ async function handleAnthropicMessages(req, res) {
 
   const r = await pool.callWithFailover('/chat/completions', 'POST', openaiReq, {
     timeout: anthropicReq.stream ? 600000 : 300000,
+    key: req._apiKey || null,
   });
 
   if (!r.ok) {
@@ -573,6 +575,7 @@ async function handleGoogleGenerate(req, res, pathModel, isStream) {
 
   const r = await pool.callWithFailover('/chat/completions', 'POST', googleToOpenAI(googleReq), {
     timeout: 300000,
+    key: req._apiKey || null,
   });
 
   if (!r.ok) {

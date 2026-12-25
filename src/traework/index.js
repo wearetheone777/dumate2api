@@ -484,8 +484,16 @@ async function runSendOnce(payload, onChunk, opts = {}) {
       };
     }
   }
-  const usable = policy.orderCandidates(guarded.rows, runtime.pickStrategy);
+  const usableAll = policy.orderCandidates(guarded.rows, runtime.pickStrategy);
+  const usable = channelPool.filterCandidatesByKey(CHANNEL, usableAll, opts.key);
   if (!usable.length) {
+    if (channelPool.hasAccountAllowlist(opts.key)) {
+      const e = channelPool.accountAllowlistError(CHANNEL, opts.key);
+      if (opts.attempts) {
+        try { opts.attempts.add({ outcome: 'skip', reason: 'account_allowlist_blocked' }); } catch (err) { /* 埋点失败不影响请求 */ }
+      }
+      throw e;
+    }
     const dailyMsg = guarded.blockedDaily && guarded.blockedDaily.length
       ? guard.blockedReason(guarded.blockedDaily) : '';
     const e = poolRegion === 'intl' && !allUsable.length
@@ -734,6 +742,7 @@ async function runSendOnce(payload, onChunk, opts = {}) {
       // 已失败（换票被拒 / 401 刷新被拒）的号不再参与本轮选号
       // （否则 pickCandidate 会把它再选回来）
       exclude: triedIds.size ? [...triedIds] : undefined,
+      key: opts.key,
     });
     if (!sel) break;
     triedIds.add(sel.account.id);

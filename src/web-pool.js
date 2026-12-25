@@ -339,9 +339,30 @@ function fefoIdSet() {
  *
  * 发射时刻不需要本函数另记：pool.pick 命中时 markPick 已写 last_pick_at。
  */
+/** Key 是否配了 account_allowlist（空数组 = 不限） */
+function hasAccountAllowlist(key) {
+  return !!(key && Array.isArray(key.account_allowlist)
+    && key.account_allowlist.some((x) => String(x == null ? '' : x).trim()));
+}
+
+/** 该账号是否在 Key 的账号白名单里（搭子通道 id = 'dumate'） */
+function keyAllowsAccount(key, account) {
+  if (!hasAccountAllowlist(key)) return true;
+  const keysvc = require('./keys');
+  return keysvc.accountAllowed(key, 'dumate', account && account.id);
+}
+
+/** 白名单把所有启用账号挡空 → true（调用方回 403 而不是去撞上游/报没有账号） */
+function keyAllowlistBlocked(key) {
+  if (!hasAccountAllowlist(key)) return false;
+  try {
+    return !accounts.load().accounts.some((a) => a && a.enabled && keyAllowsAccount(key, a));
+  } catch (e) { return false; }
+}
+
 function pick(exclude = new Set(), opts = {}) {
   const ids = accounts.load().accounts
-    .filter((a) => a.enabled)
+    .filter((a) => a && a.enabled && keyAllowsAccount(opts.key, a))
     .map((a) => a.id);
   const inFlightMax = inflightMaxOf();
   const minMs = minIntervalMsOf();
@@ -716,9 +737,16 @@ async function callWithFailover(path, method, body, opts = {}) {
   let lastJson = null;
   // 模型名/收费标记随选号下传：模型级负缓存与积分保底都要按 (账号,模型) 判
   const model = body && body.model ? String(body.model) : (opts.model || '');
+  // P8-C：Key 账号白名单把所有启用账号挡空 → 403（不调用上游、不伪装 503）
+  if (keyAllowlistBlocked(opts.key)) {
+    return {
+      ok: false, status: 403, attempts: 0, account_allowlist_blocked: true,
+      error: '该 API Key 的账号白名单（account_allowlist）里没有可用的账号——名单里配的账号不存在、被停用或不在本区域',
+    };
+  }
 
   for (let i = 0; i < maxAttempts; i++) {
-    const item = pick(tried, { model, paid: opts.paid });
+    const item = pick(tried, { model, paid: opts.paid, key: opts.key });
     if (!item) break;
     tried.add(item.account.id);
 
@@ -794,13 +822,19 @@ async function callStreamWithFailover(path, method, body, onChunk, opts = {}) {
   const errors = [];
   const maxAttempts = Math.max(1, opts.maxAttempts || 3);
   const model = body && body.model ? String(body.model) : (opts.model || '');
+  if (keyAllowlistBlocked(opts.key)) {
+    return {
+      ok: false, status: 403, attempts: 0, account_allowlist_blocked: true,
+      error: '该 API Key 的账号白名单（account_allowlist）里没有可用的账号——名单里配的账号不存在、被停用或不在本区域',
+    };
+  }
   let committed = false;
   let lastRaw = '';
   let lastJson = null;
   const guardedChunk = (c) => { committed = true; onChunk(c); };
 
   for (let i = 0; i < maxAttempts; i++) {
-    const item = pick(tried, { model, paid: opts.paid });
+    const item = pick(tried, { model, paid: opts.paid, key: opts.key });
     if (!item) break;
     tried.add(item.account.id);
 
@@ -972,6 +1006,7 @@ function forget(id) {
 module.exports = {
   getToken, callWithFailover, callStreamWithFailover, callModel, callModelStream,
   pick, snapshot, probe, forget,
+  hasAccountAllowlist, keyAllowsAccount, keyAllowlistBlocked,
   // 状态机喂入（task-runner 等绕过故障转移层的直连调用方也要喂,漏喂=状态机失明）
   markSuccess, markFailure,
   GATEWAY_HOST, GATEWAY_PREFIX, stateOf,

@@ -198,6 +198,8 @@ function callWebPool(body, opts = {}) {
     const sessionOpts = {
       ...(opts.sessionKey ? { sessionKey: opts.sessionKey } : {}),
       ...(opts.clientSessionId ? { clientSessionId: opts.clientSessionId } : {}),
+      // P8-C：Key 的账号白名单下传到池（web-pool 在选号与入口两处判）
+      ...(opts.key ? { key: opts.key } : {}),
     };
     const run = cloudBody.stream
       ? pool.callStreamWithFailover('/chat/completions', 'POST', body, onChunkSniff, {

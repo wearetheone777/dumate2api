@@ -1208,8 +1208,12 @@ async function send(payload, onChunk, opts = {}) {
   // 某区单独开关活动，改 catalog.js 的 region 字段就生效。key 显式绑定的
   // 区域始终优先。
   const regionWant = opts.region || require('./catalog').supplementRegionOf(model);
-  const usable = accountsForRegion(authStore.findUsable(), regionWant);
-  if (!usable.length) throw noRegionAccountError(regionWant);
+  const usable = channelPool.filterCandidatesByKey(CHANNEL,
+    accountsForRegion(authStore.findUsable(), regionWant), opts.key);
+  if (!usable.length) {
+    if (channelPool.hasAccountAllowlist(opts.key)) throw channelPool.accountAllowlistError(CHANNEL, opts.key);
+    throw noRegionAccountError(regionWant);
+  }
   // 排队等待预算 + 共享 request_set_id（官方轮询协议，2026-10-30）。
   // 预算是**整次请求**的（所有账号共享）——runOnce 内的排队等待受它约束，
   // 耗尽后 throttle 错误按旧路交回（换号/429）。request_set_id 在多次尝试间
@@ -1225,7 +1229,7 @@ async function send(payload, onChunk, opts = {}) {
   const patienceMs = queuePatienceMs();
   const retryStepMs = queueRetryStepMs();
   const maxAttempts = maxAttemptsQueue();
-  let sel = channelPool.pickCandidate(CHANNEL, usable, { exclude: tried, sessionKey, model, expiring });
+  let sel = channelPool.pickCandidate(CHANNEL, usable, { exclude: tried, sessionKey, model, expiring, key: opts.key });
   if (!sel) {
     // 入口被**排队软冷却**挡住时，等掉它再试——**不能秒失败**。
     //
@@ -1238,10 +1242,10 @@ async function send(payload, onChunk, opts = {}) {
     // 排队是**请求级随机**的，冷却只有 5 秒（QUEUE_THROTTLE_COOLDOWN_MS），
     // 等掉它再发一次很可能就过了。所以这里等（封顶到重试预算），而不是
     // 直接拒。只有「禁用/熔断/在途满」这类要人介入的才立刻报 503。
-    const av = channelPool.availability(CHANNEL, usable, { model });
+    const av = channelPool.availability(CHANNEL, usable, { model, key: opts.key });
     if (av.softOnly && av.nextInMs > 0 && av.nextInMs <= patienceMs) {
       await sleep(av.nextInMs);
-      sel = channelPool.pickCandidate(CHANNEL, usable, { exclude: tried, sessionKey, model, expiring });
+      sel = channelPool.pickCandidate(CHANNEL, usable, { exclude: tried, sessionKey, model, expiring, key: opts.key });
     }
     if (!sel) throw noAccountError(usable, model);
   }
@@ -1329,7 +1333,7 @@ async function send(payload, onChunk, opts = {}) {
       errors.push({ account: account.nickname || account.uid || account.id, status: code || '网络错误', error: e.message, throttled, quotaKind: e.quotaKind || '', upstreamCode: e.upstreamCode || '', upstreamRequestId: e.upstreamRequestId || '' });
       if (e.sent) throw e; // 流式已吐帧，不能再换号
       if (!retryable(code, e.message, e.quotaKind)) throw e;
-      sel = channelPool.pickCandidate(CHANNEL, usable, { exclude: tried, sessionKey, model, expiring });
+      sel = channelPool.pickCandidate(CHANNEL, usable, { exclude: tried, sessionKey, model, expiring, key: opts.key });
       if (!sel) {
         // 账号都轮过一遍了。
         //
@@ -1355,7 +1359,7 @@ async function send(payload, onChunk, opts = {}) {
           sel = cand ? { account: cand, uid: channelPool.uidOf(CHANNEL, cand.id), sessionKey } : null;
         }
         if (!sel) {
-          const av2 = channelPool.availability(CHANNEL, usable, { model });
+          const av2 = channelPool.availability(CHANNEL, usable, { model, key: opts.key });
           if (av2.softOnly && av2.nextInMs > 0 && errors.every((x) => x.throttled)) {
             throw throttleError(av2.nextInMs);
           }
@@ -1401,7 +1405,7 @@ async function send(payload, onChunk, opts = {}) {
  * 混成一句话时用户只看到「Qoder 没有可用账号」，而账号本身完全健康。
  */
 function noAccountError(usable, model) {
-  const av = channelPool.availability(CHANNEL, usable, { model });
+  const av = channelPool.availability(CHANNEL, usable, { model, key: opts.key });
   if (!av.usable && av.softOnly && av.nextInMs > 0) {
     // 入口被冷却挡住时**直接报 429，不在入口 sleep**。
     //

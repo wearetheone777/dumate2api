@@ -808,6 +808,8 @@ function forwardWithFallback(portOrTarget, path, method, headers, body, clientRe
 
   const useWebFallback = (parsedBody) => {
     const { emitter, done, ready, flush } = webFallback.callWebPool(parsedBody, {
+      // P8-C：账号白名单随请求下传到池
+      ...(clientReq && clientReq._apiKey ? { key: clientReq._apiKey } : {}),
       // 账号在池子选中时就回填（早于流结束），供埋点记录「实际用了哪个」。
       // 多账号轮询下只有池子知道，在埋点处猜必然是错的。
       onAccount: (name) => { if (name && clientReq) clientReq._upstreamAccount = String(name); },
