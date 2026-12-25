@@ -21,7 +21,7 @@
 | `/v1/voice/polish` 真机 401 | 协议已就绪，上游按账号/灰度开放；开放即用 | `src/qwenwork/voice.js` |
 | 需要官方机器身份的端点 | 订阅周期 `/algo/api/v3/user/status`、隐藏推理模型 —— device flow 账号不带 machine_id/machine_token，需真实指纹 | `CLAUDE.md`「调研缓办清单」 |
 | 平台能力边界 | TRAE `remote.js` / `solo.js` 两条子链路图像仍是占位降级；千问办公图像为文本槽占位（Qoder 已走 `imageUrls`） | `README.md` 图像输入说明 |
-| 可选后续（P8 探针记录，未立项） | `/health` 恒 200 且 `status:'ok'`，未暴露 `gatewayPaused` 字段（P7 有意语义，加字段需同步监控口径）；`body-limit.drainMs()` 仍用 `parseInt`（`DUMATE_BODY_DRAIN_MS=12abc` 取 12），与 `env-num.intEnv` 严格口径不一致（仅影响排空等待时长） | `src/server.js` `/health`、`src/body-limit.js` |
+| 可选后续（P8 探针记录，未立项） | `/health` 恒 200 且 `status:'ok'`，未暴露 `gatewayPaused` 字段（P7 有意语义，加字段需同步监控口径） | `src/server.js` `/health` |
 
 ## 本地领先远端（未推送，全部只在本地）
 
@@ -31,6 +31,12 @@
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
+- **P9 批网关鲁棒性残余缺陷修复（2026-12-25，分支 `feat/p9-robustness-20261225` / `.worktrees/feat-p9-robustness-20261225`）**：
+  - 路由组全不可用 503 用服务端错误封套（`routeGroupErrorBody`，OpenAI `api_error` / Google `UNAVAILABLE` / Anthropic `api_error`，不再误用客户端 `invalid_request_error`/`INVALID_ARGUMENT`）；
+  - key-quota 落盘前清理崩溃/磁盘满残留的陈旧 tmp（`cleanupStaleTmp`，pid 不存活或 mtime 过老）；
+  - SSE 收尾处理残留行（google/responses/server.js Anthropic 三处抽 `handleLine`，`end` 对残留 buffer 再解析，末帧无尾换行不丢事件）；
+  - `body-limit.drainMs` 改 `intEnv` 严格解析（`12abc`/`1.5` 回落默认，不再静默取错）。
+  详见 `docs/LANDING-2026-12-25-P11.md`。
 
 - **P8 批网关语义一致性（2026-12-25，分支 `feat/p8-gateway-semantics-20261225` / `.worktrees/feat-p8-gateway-semantics-20261225`）**：
   - 路由组 × Key 约束同口径：`keys.keyAllowsTarget/keyTargetsReason`、`router.resolveWithGroup({key})` 按 channel/model_allowlist/region 过滤成员、组名鉴权走成员联合判定、清单按 key 收窄组与成员、`dispatchDirect` 换成员重过约束并跳过非直连成员（修掉 dumate→qwenwork 误路由）；

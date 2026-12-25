@@ -8,6 +8,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **P9 批网关鲁棒性残余缺陷修复（2026-12-25）**：
+  - 路由组全部不可用（503 暂时性故障）的错误封套改用服务端错误类型（`src/protocol-error.js` 新增 `routeGroupErrorBody`）：OpenAI `api_error`、Google `UNAVAILABLE`、Anthropic `api_error`，不再误标为客户端 `invalid_request_error` / `INVALID_ARGUMENT`；未知通道等 400 类错误形状不变。
+  - `src/key-quota.js` 落盘前新增 `cleanupStaleTmp()`，清理崩溃/磁盘满残留的非本进程陈旧 tmp（pid 不存活或 mtime 过老），主账本原子替换口径不变。
+  - `src/google.js` / `src/responses.js` / `src/server.js`（Anthropic 流式）的 SSE 翻译器把行处理抽成 `handleLine`，`end` 回调对残留 buffer 再解析一次，上游末帧无尾换行时最后一个 `data:` 事件（content / usage）不再被静默丢弃。
+  - `src/body-limit.js` 的 `drainMs()` 改走 `env-num.intEnv` 严格解析，`DUMATE_BODY_DRAIN_MS=12abc`/`1.5` 等非法值回落默认，不再静默取错值。
+  新增离线单测：`route-group-unavailable-envelope`（3）、`key-quota-tmp-cleanup`（3）、`sse-tail-line`（5）、`body-limit-drain-strict`（4）。
+
 ### Added
 
 - **路由组 × Key 约束同口径 + 换成员安全（P8 批 A 项）**：新增 `keys.keyAllowsTarget` / `keys.keyTargetsReason`（channel / model_allowlist / region 单一判据）；`router.resolveWithGroup(model,{key})` 在可用性判定前过滤不允许成员并记录 `key_*` 跳过原因，组名鉴权按成员联合判定（dumate key 不再被组带去 qwenwork、qoder key 走 qoder 成员的组不再误 403）；`buildModelRows` 路由组按 Key 收窄成员/空组不列；`dispatchDirect` 运行时换成员重过 Key 约束并跳过非直连成员（修掉 dumate 成员误交 `handleDirectChannel` 兜底成 qwenwork 的错通道路由）。
