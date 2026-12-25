@@ -85,7 +85,7 @@ async function sendBodyTooLarge(res, req, url) {
 function sendProtocolError(req, res, url, status, opts = {}) {
   // 封套判据单一来源：src/protocol-error.js 的 gatewayErrorBody（P7-D，与 9080 共用）。
   const out = gatewayErrorBody(req, url, status, opts);
-  return sendJSON(res, out.status, out.body);
+  return sendJSON(res, out.status, out.body, opts.headers);
 }
 
 function sendGoogleError(res, status, message, extraHeaders) {
@@ -699,6 +699,7 @@ const server = http.createServer(async (req, res) => {
             message: `Daily quota exceeded: ${verdict.detail}`,
             code: 'quota_exceeded',
             extra: { reset_at: verdict.reset_at },
+            headers: { 'Retry-After': String(Math.max(1, Math.ceil((Number(verdict.reset_at) - Date.now()) / 1000))) },
           });
         }
         const authStatus = key ? 403 : 401;

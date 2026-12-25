@@ -3435,7 +3435,7 @@ function translateStreamToAnthropic(upstreamRes, res, originalModel, onDone) {
 function sendGatewayError(req, res, url, status, opts = {}) {
   // 封套判据单一来源：src/protocol-error.js 的 gatewayErrorBody（P7-D，9084 共用）。
   const out = gatewayErrorBody(req, url, status, opts);
-  return sendJSON(res, out.status, out.body);
+  return sendJSON(res, out.status, out.body, opts.headers);
 }
 
 // ==================== Server ====================
@@ -3751,6 +3751,7 @@ const server = http.createServer(async (req, res) => {
             message: `Daily quota exceeded: ${verdict.detail}`,
             code: 'quota_exceeded',
             extra: { reset_at: verdict.reset_at },
+            headers: { 'Retry-After': String(Math.max(1, Math.ceil((Number(verdict.reset_at) - Date.now()) / 1000))) },
           });
         }
         const status = key ? 403 : 401;

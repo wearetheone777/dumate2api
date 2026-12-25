@@ -128,7 +128,7 @@ const routes = [
       const parentRevoked = (k) => {
         if (!k.parent_id) return false;
         const p = keyById.get(Number(k.parent_id));
-        return !p || p.enabled === false || (p.expires_at && Date.now() > p.expires_at);
+        return !p || p.enabled === false || keysvc.isExpired(p);
       };
       let list = allKeys.map((k) => ({
         ...k,

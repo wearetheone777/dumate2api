@@ -233,11 +233,43 @@ function keyTargetsReason(key, targets) {
   return reg ? 'region_not_available' : '';
 }
 
+/**
+ * 过期时间归一（P8-D）：null/'' → null；有限正数（number 或纯数字串）→ 毫秒；
+ * 可解析日期串（ISO）→ Date.parse 毫秒；其余抛错（管理端入口回 400）。
+ * 旧实现直接比较 Date.now() > "2020-01-01..."（恒 false），过期形同虚设。
+ */
+function normalizeExpiresAt(v) {
+  if (v === null || v === undefined || v === '') return null;
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v) || v <= 0) throw new Error('expires_at 必须是毫秒时间戳或可解析的日期');
+    return Math.floor(v);
+  }
+  const s = String(v).trim();
+  if (!s) return null;
+  if (/^\d+$/.test(s)) {
+    const n = Number(s);
+    if (Number.isFinite(n) && n > 0) return Math.floor(n);
+    throw new Error('expires_at 必须是毫秒时间戳或可解析的日期');
+  }
+  const t = Date.parse(s);
+  if (Number.isFinite(t) && t > 0) return t;
+  throw new Error('expires_at 必须是毫秒时间戳或可解析的日期');
+}
+
+/** 是否已过期（同一解析口径）；存量非法值 fail-closed 视为过期，不静默永不过期 */
+function isExpired(key, now = Date.now()) {
+  if (!key || key.expires_at === null || key.expires_at === undefined || key.expires_at === '') return false;
+  let ms;
+  try { ms = normalizeExpiresAt(key.expires_at); } catch (e) { return true; }
+  if (ms == null) return false;
+  return now > ms;
+}
+
 function validate(key, ip, model, channel, opts = {}) {
   if (!key) return { ok: false, reason: 'unknown_key' };
   if (key.enabled === false) return { ok: false, reason: 'disabled' };
 
-  if (key.expires_at && Date.now() > key.expires_at) {
+  if (isExpired(key)) {
     return { ok: false, reason: 'expired' };
   }
 
@@ -290,8 +322,7 @@ function validate(key, ip, model, channel, opts = {}) {
   let parentKey = null;
   if (key.parent_id) {
     parentKey = load().keys.find((x) => x.id === Number(key.parent_id)) || null;
-    if (!parentKey || parentKey.enabled === false
-      || (parentKey.expires_at && Date.now() > parentKey.expires_at)) {
+    if (!parentKey || parentKey.enabled === false || isExpired(parentKey)) {
       return { ok: false, reason: 'parent_revoked' };
     }
   }
@@ -417,7 +448,7 @@ function create(opts = {}) {
       // 这些 key 如实显示「明文未存」。
       plain: token,
       created_at: now,
-      expires_at: opts.expires_at || null,
+      expires_at: normalizeExpiresAt(opts.expires_at),
       enabled: opts.enabled !== false,
       ip_allowlist: normalizeList(opts.ip_allowlist),
       model_allowlist: normalizeList(opts.model_allowlist),
@@ -533,7 +564,7 @@ function update(id, patch = {}) {
     if (!k) return null;
     if (patch.name !== undefined) k.name = String(patch.name).trim() || k.name;
     if (patch.enabled !== undefined) k.enabled = !!patch.enabled;
-    if (patch.expires_at !== undefined) k.expires_at = patch.expires_at || null;
+    if (patch.expires_at !== undefined) k.expires_at = normalizeExpiresAt(patch.expires_at);
     if (patch.ip_allowlist !== undefined) k.ip_allowlist = normalizeList(patch.ip_allowlist);
     if (patch.model_allowlist !== undefined) k.model_allowlist = normalizeList(patch.model_allowlist);
     if (patch.account_allowlist !== undefined) k.account_allowlist = normalizeAccountList(patch.account_allowlist);
@@ -577,6 +608,8 @@ module.exports = {
   CHANNELS,
   KEY_REGIONS,
   normalizeRegionKey,
+  normalizeExpiresAt,
+  isExpired,
   CN_ONLY_CHANNELS,
   filePath,
   load,
