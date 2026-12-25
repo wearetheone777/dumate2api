@@ -15,6 +15,17 @@ const keysvc = require('./keys');
  * 「用哪份用量数字」——env 兜底 key（id=0）没有 daily_limit 字段，
  * 也就没有额度维度，如实 unlimited。
  */
+/**
+ * 合并用量（P25-2）：读不到就返回 undefined，让 evaluate 自己回落 todayOf。
+ *
+ * 自查端点不能因为额度面故障而少报或 500 —— 与 keyQuotaView 的 fail-open 同口径。
+ */
+function mergedUsedOf(keyQuota, keyId) {
+  try {
+    if (typeof keyQuota.readTodayMerged === 'function') return keyQuota.readTodayMerged(keyId);
+  } catch (e) { /* 读数失败 → 交给 evaluate 回落内存口径 */ }
+  return undefined;
+}
 function keyQuotaView(key) {
   const keyQuota = require('./key-quota');
   const keyId = key && key.id != null ? key.id : null;
@@ -32,6 +43,12 @@ function keyQuotaView(key) {
   return keyQuota.evaluate(keyId, (key && key.daily_limit) || {}, {
     familyId,
     familyLimits: familyLimits || {},
+    // P25-2：用量取跨进程合并读数（磁盘账本 + 本进程未落盘增量）。原实现缺省读
+    // 本进程内存桶，而 9080/9084 是两个进程各一份桶 —— 没跑过流量的那个端口只
+    // 统计自己那一份，界面上的用量因此偏低。读失败传 undefined，evaluate 内部
+    // 回落 todayOf（与「自查不能因额度面故障而 500」同一条 fail-open 口径）。
+    used: mergedUsedOf(keyQuota, keyId),
+    familyUsed: familyId != null ? mergedUsedOf(keyQuota, familyId) : undefined,
   });
 }
 
@@ -40,7 +57,7 @@ function quotaNote(quota) {
   if (!quota) return '额度不可用';
   if (quota.disabled) return '配额面已关闭（DUMATE_KEY_QUOTA=0）——下面的用量停在关闭时刻，不可用于判额';
   if (quota.unlimited) return '未设每日限额（不限），quota 各维度为 null';
-  return '当日额度（本地零点重置）；数字来自网关内存计数器，最多比账本新 5 秒';
+  return '当日额度（本地零点重置）；数字来自 key-quota.json 落盘账本（9080/9084 两进程共用，网关 5 秒防抖）加本进程未落盘增量；另一进程最近 5 秒内的计数可能未计入';
 }
 
 /**

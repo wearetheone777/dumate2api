@@ -358,4 +358,43 @@ function readTodayFromDisk(keyId) {
   }
 }
 
-module.exports = { check, addTokens, todayOf, readTodayFromDisk, enabled, nextMidnight, evaluate, flushNow, FILE };
+/**
+ * 跨进程合并读数（P25-2）：磁盘当日桶 + 本进程尚未落盘的 pending 增量。
+ *
+ * 为什么需要它：内存 state 是每进程一份。9080 与 9084 各跑一份，GET /v1/usage
+ * 原先只读本进程内存（evaluate 缺省 todayOf），于是没跑过流量的那个端口把用量
+ * 报成 0 —— 同一把 key、同一时刻，两个端口给出两个数。
+ *
+ * 为什么「磁盘 + pending」就是全量：key-quota.json 自 P8-B 起是锁内增量合并的
+ * 跨进程账本（磁盘 = 启动快照 + 两进程已落盘增量），pending = 本进程未落盘增量，
+ * 相加即「本进程全部 + 另一进程已落盘」。整段同步执行，没有「写完盘还没清
+ * pending」的窗口，所以单进程稳态下与 todayOf 逐字相等（回归测试锁这一条）。
+ *
+ * 逐维 max 是防倒退的保险：账本被运行期删掉时「磁盘 + pending」会低于内存真值，
+ * 取 max 就退回改动前的数字，而不是把一个更小的用量报出去。
+ *
+ * 残余缺口（如实写进 quota_note）：另一进程最近一个防抖周期（5 秒）内还没落盘的
+ * 增量看不到。要彻底消除得让两进程共享内存/实时 IPC，收益远小于引入的复杂度与
+ * 故障面 —— 登记在 BACKLOG，本批不做。
+ *
+ * @param {number|string} keyId
+ * @returns {{requests:number, tokens:number}}
+ */
+function readTodayMerged(keyId) {
+  const disk = readTodayFromDisk(keyId);
+  const mem = todayOf(keyId);
+  let pend = { requests: 0, tokens: 0 };
+  if (pending.day === today()) {
+    const p = pending.buckets[String(keyId)];
+    if (p) pend = { requests: Number(p.requests) || 0, tokens: Number(p.tokens) || 0 };
+  }
+  const merged = {
+    requests: (Number(disk.requests) || 0) + pend.requests,
+    tokens: (Number(disk.tokens) || 0) + pend.tokens,
+  };
+  return {
+    requests: Math.max(merged.requests, Number(mem.requests) || 0),
+    tokens: Math.max(merged.tokens, Number(mem.tokens) || 0),
+  };
+}
+module.exports = { check, addTokens, todayOf, readTodayFromDisk, readTodayMerged, enabled, nextMidnight, evaluate, flushNow, FILE };
