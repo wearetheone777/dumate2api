@@ -391,15 +391,44 @@ function openAIToGoogle(openaiResp, originalModel) {
 
 // Translate OpenAI SSE stream into Google streamGenerateContent SSE events.
 function translateStreamToGoogle(upstreamRes, res, originalModel, onDone) {
-  safeWriteHead(res, 200, {
-    'Content-Type': 'text/event-stream',
-    'Cache-Control': 'no-cache',
-    'Connection': 'keep-alive',
-    ...(res._cors || {}),
-  });
+  // P18-2：**响应头推迟到第一帧**。
+  // 原来一进来就 safeWriteHead(200)：provider 在首帧前失败（选号失败/全冷却/上游连不上）时
+  // 头已经发出，而 Google SSE 没有 event:error 这种等价物，只能裸关流 —— 客户端拿到
+  // **200 + 0 字节**（看起来像「模型什么都没说」），埋点还记一条成功。同一条失败在
+  // 非流式与 OpenAI 流式上都是 4xx/5xx，只有 Google 流式是空的，就是这个原因。
+  // 推迟后：首帧前失败由调用方回正经的 4xx/5xx 封套；零帧收尾（见 end 处理）回 502，
+  // 绝不会再出现「200 空体」。
+  let headSent = false;
+  const writeHead = () => {
+    if (headSent) return;
+    headSent = true;
+    safeWriteHead(res, 200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      'Connection': 'keep-alive',
+      ...(res._cors || {}),
+    });
+  };
+  // 零帧收尾：上游一个字节的流数据都没给，不许把它当成功空回答。
+  const failEmpty = (message) => {
+    if (!headSent) {
+      headSent = true;
+      safeWriteHead(res, 502, { 'Content-Type': 'application/json', ...(res._cors || {}) });
+      let body;
+      try { body = JSON.stringify(require('./protocol-error').googleErrorBody(502, message)); }
+      catch (e) { body = JSON.stringify({ error: { code: 502, message, status: 'UNAVAILABLE' } }); }
+      safeWrite(res, body);
+    }
+    safeEnd(res);
+    finish(502);
+  };
 
-  const send = (obj) => safeWrite(res, `data: ${JSON.stringify(obj)}\n\n`);
+  const send = (obj) => { writeHead(); safeWrite(res, `data: ${JSON.stringify(obj)}\n\n`); };
   let buffer = '';
+  // 上游是否给过任何字节：判「零帧」用它，而不是用「有没有发出过帧」。
+  // 上游只发 usage / 只有 finish_reason 而没有正文（delta:{}）是合法的真实回答，
+  // 那时一帧正文都没发出去（头也因此还没发），不能当成「上游什么都没给」。
+  let sawBytes = false;
   // StringDecoder：TCP chunk 不按字符边界切，直接 toString('utf8') 会让
   // 跨 chunk 的汉字变成 U+FFFD（流式输出里随机出现「�」）
   const { StringDecoder } = require('string_decoder');
@@ -420,6 +449,7 @@ function translateStreamToGoogle(upstreamRes, res, originalModel, onDone) {
   };
 
   upstreamRes.on('data', (chunk) => {
+    sawBytes = true;
     // 首个上游字节到达即记首字（口径同 Responses / Anthropic 两个翻译器）。
     markFirstToken(res);
     buffer += decoder.write(chunk);
@@ -482,6 +512,7 @@ function translateStreamToGoogle(upstreamRes, res, originalModel, onDone) {
   upstreamRes.on('end', () => {
     buffer += decoder.end();
     if (buffer.trim()) { handleLine(buffer); buffer = ''; }
+    if (!sawBytes) return failEmpty('Upstream returned no stream data');
     send({ candidates: [{ content: { role: 'model', parts: [] }, finishReason: finishReasonMap(finishReason), index: 0 }] });
     if (inputTokens || outputTokens) {
       send({
@@ -500,6 +531,9 @@ function translateStreamToGoogle(upstreamRes, res, originalModel, onDone) {
   });
 
   upstreamRes.on('error', () => {
+    // 首帧前断流：与「零帧」同一处置（502 封套而不是 200 空体）；
+    // 已经吐过帧则维持原语义（Google 流靠关连接收尾，状态码改不了）。
+    if (!headSent) return failEmpty('Upstream stream errored before first frame');
     safeEnd(res);
     finish(502);
   });

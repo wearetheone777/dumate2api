@@ -853,11 +853,30 @@ async function runSendOnce(payload, onChunk, opts = {}) {
   }
   // 三种收场：没号可换 / 全部失败 / 池本来就空
   if (lastErr) throw lastErr;
-  const err = new Error('traework 没有可用账号（全部处于冷却/禁用/在途满，可到管理端账号池复活）');
-  err.statusCode = 503;
+  // P18-1：**软冷却必须与「禁用/熔断/在途满」分开**。
+  // 软冷却 = 上游在限流，等几十秒就能过 → 429 + Retry-After，客户端自己退避重试；
+  // 其余（禁用/熔断/在途满/暂停）要人介入或等更久 → 503。
+  // 之前一律 503，等于把「等一下就好」报成「通道坏了」：客户端对 503 直接放弃，
+  // 30 秒后本来能过也过不去。口径与 qoder / workbuddy（P17 已拆）保持一致。
+  let av = null;
+  try { av = channelPool.availability(CHANNEL, usable, { model, key: opts.key }); } catch (e) { av = null; }
+  let err;
+  if (av && av.softOnly && av.nextInMs > 0) {
+    err = new Error(`TRAE Work 全部账号在冷却（限流或模型级冷却），${Math.ceil(av.nextInMs / 1000)} 秒后可重试`);
+    err.statusCode = 429;
+    err.throttled = true;
+    err.retryAfterMs = av.nextInMs;
+  } else {
+    err = new Error('traework 没有可用账号（全部处于冷却/禁用/在途满，可到管理端账号池复活）');
+    err.statusCode = 503;
+  }
   if (opts.attempts) {
-    try { opts.attempts.add({ outcome: 'skip', reason: 'pool_pick_failed（冷却/禁用/在途满）' }); }
-    catch (e2) { /* 埋点失败不影响请求 */ }
+    try {
+      opts.attempts.add({
+        outcome: 'skip',
+        reason: `pool_pick_failed（${err.statusCode === 429 ? 'soft_cooling' : '冷却/禁用/在途满'}）`,
+      });
+    } catch (e2) { /* 埋点失败不影响请求 */ }
   }
   throw err;
 }

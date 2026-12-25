@@ -10,6 +10,11 @@
 
 ### Fixed
 
+- **P18 批：traework 软/硬冷却区分 + 直连 Google 流式不再 200 空体 + 一处稳健性（2026-12-25）**：
+  - P18-1（P17 遗留①）：`traework` 的选号失败把「上游限流让我等 30 秒」和「禁用/熔断/在途满」压成同一句 503 → 收场时先问 `channelPool.availability`：软冷却（`softOnly && nextInMs>0`）回 **429 + `Retry-After`**（文案说明 N 秒后可重试），其余仍 503，口径与千问/Qoder/WorkBuddy 一致；`lastErr`（已选中账号后的真失败）与「一个账号都没有」两条出口刻意不动。`test/p17-direct-real-failures` 的 traework 期望同步改为 429。
+  - P18-2（P17 遗留②）：直连 `:streamGenerateContent` 在同一条失败下回 **200 + 0 字节**（非流式与 OpenAI 流式都是 4xx/5xx）→ 根因是 Google 翻译器一进来就 `writeHead(200)`，首帧前失败时头已发出且 Google SSE 没有 `event: error` 等价物，只能裸关流。改为**响应头推迟到第一帧**：上游零字节收尾回 502 Google 封套；首帧前失败改走 `directErrorResponse`（协议封套，429 带 `Retry-After`）而不是固定 OpenAI 形状。「零字节」按上游是否给过字节判（`sawBytes`），避免把「只发 usage / 只发 finish_reason」的合法回答误杀成 502。选择 (a) 而不是 (b)：转发与转流已实现且可用，501/400 会把真实可用路径一起打死。
+  - P18-3：P17 条目③ 只接了 web-pool 那条链；**搭子/桌面链路漏了** —— 上游 200 回 `{}` 时网关自造「200 + 空正文 + finishReason STOP」的伪成功（埋点记成功）。`handleGoogleGenerateContent` 非流式成功分支接入 `src/upstream-shape.js`，命中回 502 `upstream_error`（文案与 9084 同源）。搭子 `/v1/chat/completions` 与 `/v1/messages` 的透传口径按 P13-2 **未动**。
+  新增离线测试 3 个文件 / 7 项（`p18-traework-cooldown` 2、`p18-google-stream` 3、`p18-upstream-empty-body` 2）。详见 `docs/LANDING-2026-12-25-P18.md`。
 - **P17 批：直连真实失败路径 + 两端口五类失败对照 + 一处稳健性（2026-12-25）**：
   - P17-1（P16 未闭环项）：不用失败注入钩子，用真实 HTTP 覆盖两类离线可构造的直连失败分支——「没有账号」走路由层就绪判定（四通道 × 三协议 503、封套按协议、不编 `Retry-After`）、「账号齐全但全部软冷却」真正进 provider 选号失败；据此抓到并修掉两个真缺陷：`src/qoder/index.js` 的 `noAccountError()` 读不在作用域的 `opts`（`ReferenceError` 被外层 catch 当 502，软冷却 429+RA 分支永远走不到）、`src/workbuddy/index.js` 全冷却时落到「没有可用账号」文案 + 默认 502；wasm 缺失 / COSY 签名 / OAuth 过期 / 真排队超时四项离线构造不出，落地记录里逐条写明原因与人工验证步骤；
   - P17-2：9080 × 9084 × 三协议 × 五类上游失败 30 格对照（超时/重置/5xx/非 JSON/缺字段），修三处不一致——9080 OpenAI 非 JSON 从 `200 + HTML` 改为 502 `upstream_error`、9080 自拼失败体补稳定 `code`（429 `rate_limit_exceeded` / 其余 `upstream_error`）、9084 Google 对非法 `status`（0 / <400 / >599）一律 502（旧代码 `writeHead(0)` 抛 `ERR_HTTP_INVALID_STATUS_CODE`，客户端拿到空连接）；**9080 chat 上游错误体原样透传口径未动**并加守卫；

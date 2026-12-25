@@ -31,6 +31,8 @@ const { retryHeadersFromResponse } = require('./retry-after');
 // 直连通道失败的协议封套与安全发送（P16）：Anthropic/Google 各回自己的形状，
 // 且已发头时不再 writeHead（旧的 sendJSON 会抛 ERR_HTTP_HEADERS_SENT）。
 const { directErrorResponse, safeSendErrorJSON } = require('./direct-error');
+// P18-3：上游 2xx + 合法 JSON 但没有内容载体字段的判据（P17 建，9084 与 fallback-web 已接）
+const upstreamShape = require('./upstream-shape');
 // 仅测试可用的直连失败注入（env 未设时零行为变化），见 src/direct-fail-inject.js
 const directFailInject = require('./direct-fail-inject');
 const { intEnv } = require('./env-num');
@@ -575,8 +577,13 @@ async function handleDirectChannel(req, res, payload, route, ctx) {
           // 按 res._logged 去重——先 done 再单独调一次带 error 的 logRequest
           // 会被静默丢掉，于是所有直连通道的错误在埋点里都是 err 为空。
           done(null, status, { error: e.message });
+          // P18-2：封套必须跟请求协议走。旧实现固定回 OpenAI 的 {error:{message,type}}，
+          // Google 客户端拿不到数字 code / status（会当成不可重试），Anthropic 也少了
+          // type:'error'。与 respondDirectError 同源（directErrorResponse 是唯一实现），
+          // 顺带把 429 的 Retry-After 一起带上。
           try {
-            sendJSON(res, status, { error: { message: e.message, type: 'api_error' } });
+            const out = directErrorResponse(req, status, e.message, e.retryAfterMs);
+            safeSendErrorJSON(res, out, sendJSON);
           } catch (e2) { /* 已结束 */ }
           return;
         }
@@ -2815,6 +2822,15 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
         }
         try {
           const openaiResp = JSON.parse(data);
+          // P18-3：上游 200 但一个内容载体字段都没有（空信封 / 被中间层清空 / 换字段名）。
+          // 直接翻译会得到「200 + 正文为空 + finishReason STOP」的**伪成功**：客户端以为
+          // 模型什么都没说，埋点却记一条成功。P17 只在 web-pool 那条链上补了这条判据，
+          // 搭子/桌面链路（forwardWithFallback → 真上游）漏了，这里补上；文案与 9084 同源。
+          if (!upstreamShape.usable(openaiResp)) {
+            const out = upstreamErrorBody(req, req.url, 502, 'Upstream response missing required fields');
+            logRequest(req, res, startedAt, info, out.status, null, { error: 'upstream_missing_fields' });
+            return sendJSON(res, out.status, out.body, retryHeadersFromResponse(upstreamRes));
+          }
           logRequest(req, res, startedAt, info, 200, reqlog.pickUsage(openaiResp.usage));
           res.writeHead(200, {
             'Content-Type': 'application/json',

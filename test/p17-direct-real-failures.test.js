@@ -169,7 +169,8 @@ test('P17-1b 账号齐全但全部软冷却：逐通道的真实选号失败状�
   // 期望：软冷却（限流/模型级）→ 429 + Retry-After；硬状态（禁用/在途满/发不出去）→ 503
   const EXPECT = {
     qwenwork: { status: 429, retryAfter: true, message: /冷却/ },
-    traework: { status: 503, retryAfter: false, message: /冷却|禁用|在途满/ },
+    // P18-1：traework 与千问/Qoder/WorkBuddy 同口径——软冷却 429 + Retry-After（本批有意的口径变更）
+    traework: { status: 429, retryAfter: true, message: /冷却|限流|可重试/ },
     qoder: { status: 429, retryAfter: true, message: /冷却|排队|限流/ },
     // workbuddy 与千问/Qoder 同口径：软冷却 429 + Retry-After（P17 修）
     workbuddy: { status: 429, retryAfter: true, message: /冷却|排队|限流/ },
