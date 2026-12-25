@@ -22,12 +22,14 @@
 | 需要官方机器身份的端点 | 订阅周期 `/algo/api/v3/user/status`、隐藏推理模型 —— device flow 账号不带 machine_id/machine_token，需真实指纹 | `CLAUDE.md`「调研缓办清单」 |
 | 平台能力边界 | TRAE `remote.js` / `solo.js` 两条子链路图像仍是占位降级；千问办公图像为文本槽占位（Qoder 已走 `imageUrls`） | `README.md` 图像输入说明 |
 | 9084 `sendJSON` 在 `headersSent` 后静默 return | P21 查证：当前**不可达**（所有上游失败出口都在发头之前判定，已发头后的收尾走 `safeEnd`），但若将来在发头后新增出口，表现会是「连接挂住」而不是抛错（9080 的同名函数在这种情况下会抛 `ERR_HTTP_HEADERS_SENT`，P16-3 已为此加了 `safeSendErrorJSON`）。本批不改，只登记 | `src/web-gateway.js` 的 `sendJSON` |
+| `/v1/usage` 的 `Math.max(...)` 展开风险（P22 查证，**未复现、未修**） | `src/key-usage.js` 算 `last_request_at` 时用 `Math.max(...hit.map(...))`，展开传参在数十万行窗口上理论会 `RangeError: Maximum call stack size exceeded`（端点 500）。本批只修一处（499 口径），此项仅登记；真出现时改 `reduce` 即可 | `src/key-usage.js` 的 `aggregate` |
 | 可选后续（P8 探针记录，未立项） | `/health` 恒 200 且 `status:'ok'`，未暴露 `gatewayPaused` 字段（P7 有意语义，加字段需同步监控口径） | `src/server.js` `/health` |
 
 ## 本地领先远端（未推送，全部只在本地）
 
 - `develop` 已本地快进合入 P2–P8 链（P6 批 + P7 批 `feat/p7-gateway-hardening-20261225` + P8 批 `feat/p8-gateway-semantics-20261225`；当前 @ 本地 `develop` 最新提交，仍未 push）；P6/P7/P8 工作树（`.worktrees/feat-p6-protocol-parity-20261225`、`.worktrees/feat-p7-gateway-hardening-20261225`、`.worktrees/feat-p8-gateway-semantics-20261225`）保留未删。
 - P21 批（`feat/p21-20251225` / `.worktrees/feat-p21-20251225`）合回后 `develop` 领先 `origin/develop` **85** 个提交（83 + 本批 2），仍未 push。
+- P22 批（`feat/p22-20251225` / `.worktrees/feat-p22-20251225`）合回后 `develop` 领先 `origin/develop` **87** 个提交（85 + 本批 2），仍未 push。
 - P9–P20 各批工作树（`.worktrees/feat-p9-*` … `.worktrees/feat-p20-20251225`）仍在本地，分支保留未删；P20 合回后 `develop` 领先 `origin/develop` **82** 个提交，仍未 push。
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
