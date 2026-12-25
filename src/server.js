@@ -10,6 +10,8 @@ const { buildKeyUsage } = require('./key-usage');
 const { googleToOpenAI, openAIToGoogle, translateStreamToGoogle, estimateGoogleTokens,
   normalizeEmbedModel, parseGoogleEmbedRequest, openAIEmbedToGoogle, toGoogleModel } = require('./google');
 const { responsesToOpenAI, openAIToResponse, translateStreamToResponses } = require('./responses');
+// P21-1：首帧前的 1xx 保活（与 P20 在 google.js 的实现同一判据，共享 safeInfo）
+const { startInfoKeepalive } = require('./sse-write');
 const images = require('./images');
 const dumateCaps = require('./dumate-caps');
 // 搭子思考档位归一化（2026-11-15 融合 P0-2）：把 2026-10-30 起被剥掉的
@@ -822,6 +824,18 @@ function forwardToUpstream(portOrTarget, path, method, headers, body, callback) 
 function forwardWithFallback(portOrTarget, path, method, headers, body, clientReq, callback) {
   const t = (typeof portOrTarget === 'object' && portOrTarget !== null)
     ? portOrTarget : null;
+  // P21-1：**整段等待期**的 1xx 保活。这条路上首帧前的静默可能极长——桌面链路
+  // 连不上（探测窗口）→ 回落网页凭证池 → 池里长思考/多账号轮换 → 上游首字节，
+  // 期间一个字节都不写（回调要等 ready 才被调用）。客户端与中间代理按空闲超时
+  // 断连时，网关连头都还没发，客户端只看到「空连接」。
+  // 只在请求体声明 stream 时起：非流式客户端对 1xx 的兼容性不值得赌（设计稿 §2.3）。
+  // 自停由 startInfoKeepalive 内部判（headersSent / 连接已收 / HTTP/1.0），
+  // 所以这里不必在每一条 callback 分支里收尾。
+  if (clientReq && clientReq._res) {
+    let wantsStream = false;
+    try { wantsStream = !!(JSON.parse(body) || {}).stream; } catch (e) { wantsStream = false; }
+    if (wantsStream) startInfoKeepalive(clientReq._res);
+  }
   const isDumate = !t || t.id === 'dumate';
 
   const useWebFallback = (parsedBody) => {
@@ -1063,6 +1077,14 @@ function noteSessionKey(req, payload) {
 function logRequest(req, res, startedAt, info, status, usage, extra) {
   if (res._logged) return;
   res._logged = true;
+  // P21-2：客户端主动中断的生命周期是「上游还在跑、下游已经走了」，流式翻译器
+  // 收尾时会带着 200 来记一行。口径定为**单列**（499 + client_cancelled）：
+  // 不进成功、也不进失败（客户端取消不是网关失败），计费仍按上游真实 usage。
+  // 只改写「原本会被记成成功」的；已经是 4xx/5xx 的保持原样（失败原因更具体）。
+  if (req._clientGone && !(Number(status) >= 400)) {
+    status = 499;
+    extra = { ...(extra || {}), error: 'client_cancelled' };
+  }
   const u = usage || { input: 0, output: 0, total: 0 };
   const h = req.headers || {};
   const ts = Date.now();
@@ -3488,6 +3510,12 @@ const server = http.createServer(async (req, res) => {
   // CORS 白名单判定（fail-closed，见 cors.js）：入口算一次挂到 res 上，
   // sendJSON / SSE writeHead 统一取用。默认不发任何 CORS 头。
   res._cors = cors.headersFor(req);
+  // P21：把 res 挂到 req 上——forwardWithFallback 的签名里只有 req（Node 的
+  // IncomingMessage 没有反向引用），首帧前保活需要 res 才能发 1xx。
+  req._res = res;
+  // P21-2：客户端主动断开的判据。只置标志，不在这里写埋点——写行统一由
+  // logRequest 归一（那里才有 info/usage，且 res._logged 保证一次请求一行）。
+  res.once('close', () => { if (!res.writableEnded) req._clientGone = true; });
   // CORS preflight：仅白名单命中的 Origin 才回 ACAO，其余 204 但不带
   // 放行头——浏览器会拒绝后续实际请求，服务端不执行任何业务逻辑。
   if (req.method === 'OPTIONS') {

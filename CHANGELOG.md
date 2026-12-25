@@ -10,6 +10,11 @@
 
 ### Fixed
 
+- **P21 批：1xx 保活推广 + 客户端中断口径 + 一处埋点归一（2026-12-25）**：
+  - P21-1（P20 判据推广）：把「首帧前零字节 + 客户端会因此超时 + 头未发仍能回 4xx/5xx」三条判据逐通路核过（8 条，见落地记录的对照表）：**补** 9080 `forwardWithFallback` 的**整段等待期**（桌面探测 → 网页回落 → 上游首字节，回调要等 ready 才被调用，期间零字节）与 9084 三个入口（`callWithFailover` 是整包缓冲式上游，首帧前静默 = 整个上游时长，timeout 300s/600s）；**不动** P20 已补的直连 Google、9080 直连 openai（5s 到期即发头 + `: ping`）、anthropic/responses 翻译器（头在 t≈0 就发，1xx 不再合法）、`traework` provider（不拥有 res）、`web-pool`（纯上游适配层）。新增共享 `startInfoKeepalive()`（`src/sse-write.js`，`DUMATE_INFO_KEEPALIVE_MS` 默认 5s；headersSent / 结束 / 销毁 / HTTP1.0 自停），**只对流式请求发 1xx**（非流式客户端对 1xx 的兼容性不赌），零字节收尾仍回 502 封套；
+  - P21-2：客户端主动中断此前**静默记成 200**（中断时没有任何路径写埋点，流式翻译器收尾带着 200 落行）。盘点口径后定为**单列**：入口置 `req._clientGone`，两个 `logRequest` 把「原本会记成功」的归一为 **499 + `client_cancelled`**（已是 4xx/5xx 的保留具体原因）；`admin/routes/reqlogs.js` 的 `type=err` 排除 499、新增 `type=cancel` 与会话 `cancelled` 计数；**计费不变**（照上游真实 usage 记全）；
+  - P21-3：9084 的 OpenAI / Anthropic 失败分支把池返回的 **status 0**（账号在途已满 / 出站代理配置错误）原样写进埋点，而 0 在本仓管理端的语义是「客户端中断」→ 同一类失败出现三种记法（响应 502 / Google 埋点 502 / 另两处 0）。改为统一算 `upStatus`（非法或 0 → 502），**响应与埋点同一判据**。
+  新增离线测试 2 个文件 / 10 项（`p21-info-keepalive` 7、`p21-keepalive-cancel-9080` 3），逐项先红后绿。详见 `docs/LANDING-2026-12-25-P21.md`。
 - **P20 批：并行 flaky 实测 + 直连 Google 首帧前保活（102）+ 一处流式伪成功（2026-12-25）**：
   - P20-1：按**并行**口径（`node --test test/*.test.js`，不是 run-all 的串行）测 26 轮，再扩大面（+ `test/unit`，2557 用例）10 轮、两条套件同时跑 8×2 轮（人为加倍争用），共 **44 轮约 4.1 万用例 0 失败**；逐类审计端口/共享临时目录/全局状态/时钟/定时竞速**均不成立**（裸 `freePort()` 机制探针 3200 次分配 0 重复，6 路并发 60 次 0 失败），故**不产生测试端改动**，只在 TEST-INDEX 纠正「全量并发偶有失败」的旧口径并附本批测量；
   - P20-2（P18 留下的取舍）：`: ping` 是 SSE 注释行、属**响应体**，首帧前发它等于首帧前就发 200，与「零字节收尾仍能回 4xx/5xx」在协议层**互斥**。改用 HTTP/1.1 唯一合法的替代——**1xx 过渡响应**：头发出前每 `DUMATE_GOOGLE_KEEPALIVE_MS`（默认 5s）发 `102 Processing`（不提交最终状态码，`headersSent` 仍为 false，零字节收尾照样能回 502）；**上游第一个字节到达即发头**（P18 注释里写明的判据）；头发出后改发 `: ping` 防帧间长沉默；停表挂在 `finish`/`failEmpty`/`res.once('close')`。`src/sse-write.js` 新增 `safeInfo()`（HTTP/1.0、已发头、已结束一律不发）。**零字节 502 封套不回归**；

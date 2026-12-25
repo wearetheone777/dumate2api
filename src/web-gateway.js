@@ -34,7 +34,7 @@ const { parseJsonBody, invalidJsonMessage } = require('./inbound-json');
 const { validateAnthropicBody, validateOpenAIBody, validateGoogleBody } = require('./inbound-shape');
 const bodyLimit = require('./body-limit');
 const { buildKeyUsage } = require('./key-usage');
-const { safeWriteHead, safeWrite, safeEnd } = require('./sse-write');
+const { safeWriteHead, safeWrite, safeEnd, startInfoKeepalive } = require('./sse-write');
 
 const PORT = parseInt(process.env.DUMATE_WEB_GATEWAY_PORT || '9084', 10);
 const HOST = process.env.DUMATE_WEB_GATEWAY_HOST || '127.0.0.1';
@@ -119,6 +119,12 @@ function decodeModelPath(raw) {
 function logRequest(req, res, startedAt, info, status, usage, extra) {
   if (res._logged) return;
   res._logged = true;
+  // P21-2：客户端主动中断 → 499 + client_cancelled（与 9080 同口径）。
+  // 只改写「原本会被记成成功」的；已是 4xx/5xx 的失败保持原样。
+  if (req._clientGone && !(Number(status) >= 400)) {
+    status = 499;
+    extra = { ...(extra || {}), error: 'client_cancelled' };
+  }
   const u = usage || { input: 0, output: 0, total: 0 };
   const ts = Date.now();
   reqlog.record({
@@ -275,6 +281,9 @@ async function handleOpenAIChat(req, res) {
 
   const info = reqlog.describeRequest(reqBody);
   req._logPath = '/v1/chat/completions';
+  // P21-1：callWithFailover 是**整包缓冲**式上游（timeout 600s），响应头要等上游
+  // 返回才发——等待期本可零字节。首帧前用 102 填住（不提交状态码，失败仍回封套）。
+  if (reqBody.stream) startInfoKeepalive(res);
 
   // 云端名空间归一（toCloudModel，2026-11-06）：云端只认 cloud_upstream 六个
   // 路由名——glm-5 等本地名在这里会 404，必须先归一。
@@ -287,10 +296,15 @@ async function handleOpenAIChat(req, res) {
   });
 
   if (!r.ok) {
-    logRequest(req, res, startedAt, info, r.status, null, { error: r.error });
+    // P21-3：埋点状态与响应体同一判据（与 Google 分支 P17-2 同口径）。
+    // 池层「账号在途已满 / 出站代理配置错误」会回 status 0，而 0 在本仓管理端
+    // 的语义是**客户端中断**（reqlogs 的 err 判据写着 4xx/5xx/0=中断）——照原样
+    // 记会让这类上游失败在请求日志里被读成用户取消，同一类失败三种记法。
+    const upStatus = Number(r.status) >= 400 && Number(r.status) <= 599 ? Number(r.status) : 502;
+    logRequest(req, res, startedAt, info, upStatus, null, { error: r.error });
     // P13-2：上游失败封套与 9080 同口径——稳定 code + 429 映射 rate_limit_error
     // 并转出 Retry-After（callWithFailover 已给出 retryAfterMs）。
-    const out = upstreamErrorBody(req, req.url, r.status, r.error);
+    const out = upstreamErrorBody(req, req.url, upStatus, r.error);
     if (r.errors) out.body.error.details = r.errors;
     return sendJSON(res, out.status, out.body, retryAfterHeaders(r.retryAfterMs));
   }
@@ -367,6 +381,8 @@ async function handleAnthropicMessages(req, res) {
 
   const info = reqlog.describeRequest(anthropicReq);
   req._logPath = '/v1/messages';
+  // P21-1：同上（整包缓冲式上游，首帧前静默 = 整个上游时长）
+  if (anthropicReq.stream) startInfoKeepalive(res);
 
   // nativeTools: true 必填——缺省 false 会把 tools 丢掉、tool_use/tool_result
   // 降级成 [Tool Use: …] 文本（2026-11-04 只补了响应侧翻译器，请求侧漏了这个参数，
@@ -385,11 +401,13 @@ async function handleAnthropicMessages(req, res) {
   });
 
   if (!r.ok) {
-    logRequest(req, res, startedAt, info, r.status, null, { error: r.error });
+    // P21-3：同 OpenAI 入口——status 0 归一到 502 再写埋点（0 的语义是客户端中断）
+    const upStatus = Number(r.status) >= 400 && Number(r.status) <= 599 ? Number(r.status) : 502;
+    logRequest(req, res, startedAt, info, upStatus, null, { error: r.error });
     // 上游失败按状态码映射 error.type（429→rate_limit_error、排队/超时→overloaded_error…），
     // 不再一律 api_error：客户端靠它决定要不要退避重试。P13-2：补稳定 code 与 Retry-After。
     // req.url 在单测直调 handler 时可能缺省，这里按本 handler 的协议兜底。
-    const out = upstreamErrorBody(req, req.url || '/v1/messages', r.status, r.error);
+    const out = upstreamErrorBody(req, req.url || '/v1/messages', upStatus, r.error);
     return sendJSON(res, out.status, out.body, retryAfterHeaders(r.retryAfterMs));
   }
 
@@ -613,6 +631,8 @@ async function handleGoogleGenerate(req, res, pathModel, isStream) {
 
   const info = reqlog.describeRequest(googleReq, pathModel);
   req._logPath = '/v1beta:generateContent';
+  // P21-1：同上（Google 流式在 9084 也是「上游整包回来后改写成 SSE」）
+  if (isStream) startInfoKeepalive(res);
 
   const r = await pool.callWithFailover('/chat/completions', 'POST', googleToOpenAI(googleReq), {
     timeout: 300000,
@@ -662,6 +682,8 @@ async function handleGoogleGenerate(req, res, pathModel, isStream) {
 const server = http.createServer(async (req, res) => {
   // CORS 白名单判定（fail-closed，见 cors.js）：与 9080 同款
   res._cors = cors.headersFor(req);
+  // P21-2：客户端主动断开的判据（口径与 9080 同一份，见 server.js logRequest）
+  res.once('close', () => { if (!res.writableEnded) req._clientGone = true; });
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       ...res._cors,

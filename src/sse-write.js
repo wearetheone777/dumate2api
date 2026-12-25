@@ -65,4 +65,43 @@ function safeInfo(res, statusCode = 102) {
   } catch (e) { return false; }
 }
 
-module.exports = { safeWriteHead, safeWrite, safeEnd, safeInfo };
+/**
+ * 首帧前的 1xx 保活（P21-1）：把「等上游首字节」这段静默用 102 Processing 填住。
+ *
+ * 判据与 P20 的 google.js 一致（见 docs/superpowers/specs/2026-12-25-p21-*.md）：
+ *   - **最终状态码之前**唯一合法的「往连接上喂字节」手段是 1xx；
+ *   - 102 不提交最终状态码（Node 的 writeProcessing 之后 headersSent 仍是 false），
+ *     所以零字节收尾照样能回 4xx/5xx 封套——不会退回 P18 要消灭的「200 空体」。
+ *
+ * 自停条件（任一命中即停，不再空转）：
+ *   - headersSent（最终头已发，再发 1xx 是协议违规）；
+ *   - writableEnded / destroyed（连接已收）；
+ *   - safeInfo 返回 false（HTTP/1.0 不许 1xx、无 writeProcessing、写失败）。
+ *
+ * @param {object} res http.ServerResponse（或带同名字段的测试桩）
+ * @param {{ms?:number,statusCode?:number}} [opts] ms 缺省读 DUMATE_INFO_KEEPALIVE_MS（默认 5000）
+ * @returns {{stop:function, ms:number}}
+ */
+function startInfoKeepalive(res, opts = {}) {
+  const raw = opts.ms != null ? opts.ms : process.env.DUMATE_INFO_KEEPALIVE_MS;
+  const ms = Math.max(10, Number(raw) > 0 ? Number(raw) : 5000);
+  const statusCode = opts.statusCode || 102;
+  let timer = null;
+  let stopped = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (timer) { clearInterval(timer); timer = null; }
+  };
+  const tick = () => {
+    if (stopped) return;
+    if (!canWrite(res) || res.headersSent) return stop();
+    if (!safeInfo(res, statusCode)) return stop();
+  };
+  timer = setInterval(tick, ms);
+  if (timer.unref) timer.unref();
+  if (typeof res.once === 'function') res.once('close', stop);
+  return { stop, ms };
+}
+
+module.exports = { safeWriteHead, safeWrite, safeEnd, safeInfo, startInfoKeepalive };

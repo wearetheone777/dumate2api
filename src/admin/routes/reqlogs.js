@@ -144,8 +144,12 @@ const routes = [
         if (!belongs(r, ch)) return false;
         if (sessionRaw && String(r.session_key || '') !== sessionRaw) return false;
         if (!rowInRegion(ch, region, r, regionByName)) return false;
+        // P21-2：499 = 客户端主动中断（client_cancelled），**不进 ok、也不进 err**。
+        // 口径见 docs/LANDING-2026-12-25-P21.md：客户端取消不是网关失败，
+        // 也不该把成功率算成成功；它自己一类，单独的 type=cancel 能筛出来。
         if (type === 'ok') return r.status >= 200 && r.status < 400;
-        if (type === 'err') return r.status >= 400 || r.status === 0;
+        if (type === 'err') return (r.status >= 400 || r.status === 0) && r.status !== 499;
+        if (type === 'cancel') return r.status === 499;
         return true;
       };
 
@@ -238,7 +242,7 @@ const routes = [
         let s = map.get(key);
         if (!s) {
           s = {
-            session_key: key, turns: 0, failed: 0, tokens: 0, accounts: new Set(),
+            session_key: key, turns: 0, failed: 0, cancelled: 0, tokens: 0, accounts: new Set(),
             accountEvents: [], missingAccountRows: 0,
             models: new Set(), channels: new Set(), first_ts: r.ts, last_ts: r.ts,
             ms_sum: 0, ms_samples: 0,
@@ -246,7 +250,9 @@ const routes = [
           map.set(key, s);
         }
         s.turns++;
-        if (r.status >= 400 || r.status === 0) s.failed++;
+        // P21-2：客户端取消单列（不算失败），否则「用户按了 Esc」会把失败率拉高
+        if (r.status === 499) s.cancelled++;
+        else if (r.status >= 400 || r.status === 0) s.failed++;
         s.tokens += r.total_tokens || 0;
         s.ms_sum += r.ms || 0;
         if (r.ms) s.ms_samples++;

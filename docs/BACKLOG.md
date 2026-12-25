@@ -21,6 +21,7 @@
 | `/v1/voice/polish` 真机 401 | 协议已就绪，上游按账号/灰度开放；开放即用 | `src/qwenwork/voice.js` |
 | 需要官方机器身份的端点 | 订阅周期 `/algo/api/v3/user/status`、隐藏推理模型 —— device flow 账号不带 machine_id/machine_token，需真实指纹 | `CLAUDE.md`「调研缓办清单」 |
 | 平台能力边界 | TRAE `remote.js` / `solo.js` 两条子链路图像仍是占位降级；千问办公图像为文本槽占位（Qoder 已走 `imageUrls`） | `README.md` 图像输入说明 |
+| 9084 `sendJSON` 在 `headersSent` 后静默 return | P21 查证：当前**不可达**（所有上游失败出口都在发头之前判定，已发头后的收尾走 `safeEnd`），但若将来在发头后新增出口，表现会是「连接挂住」而不是抛错（9080 的同名函数在这种情况下会抛 `ERR_HTTP_HEADERS_SENT`，P16-3 已为此加了 `safeSendErrorJSON`）。本批不改，只登记 | `src/web-gateway.js` 的 `sendJSON` |
 | 可选后续（P8 探针记录，未立项） | `/health` 恒 200 且 `status:'ok'`，未暴露 `gatewayPaused` 字段（P7 有意语义，加字段需同步监控口径） | `src/server.js` `/health` |
 
 ## 本地领先远端（未推送，全部只在本地）
@@ -32,6 +33,11 @@
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
+- **P21 批：1xx 保活推广 + 客户端中断口径 + 一处埋点归一（2026-12-25，分支 `feat/p21-20251225` / `.worktrees/feat-p21-20251225`）**：
+  - 条目① 把 P20 的三条判据（首帧前零字节 / 客户端会因此超时 / 头未发仍能回 4xx/5xx）逐通路核过 8 条：**补** 9080 `forwardWithFallback` 的整段等待期（桌面探测 → 网页回落 → 上游首字节）与 9084 三个入口（整包缓冲式上游，首帧前静默 = 整个上游时长）；**不动** P20 已补的直连 Google、9080 直连 openai（5s 发头 + `: ping`）、anthropic/responses 翻译器（头在 t≈0 就发）、`traework` provider（不拥有 res）、`web-pool`（纯上游适配层）。共享 `startInfoKeepalive()`（`DUMATE_INFO_KEEPALIVE_MS` 默认 5s），**只对流式请求**发 1xx，零字节收尾仍回 502；
+  - 条目② 中断埋点口径定为**单列**：**499 + `client_cancelled`**（不进 ok、不进 err；会话聚合计 `cancelled`；`type=cancel` 可筛；计费照上游真实 usage 记全）。改前「客户端中断后仍以 200 记成功」；
+  - 条目③ 9084 OpenAI / Anthropic 失败分支把池返回的 `status 0`（账号在途已满 / 出站代理配置错误）原样写进埋点，而 0 在管理端的语义是「客户端中断」→ 统一归一 502，与响应体及 Google 分支（P17-2）同一判据。
+  详见 `docs/LANDING-2026-12-25-P21.md`。
 - **P20 批：并行 flaky 实测 + 直连 Google 首帧前保活（102）+ 一处流式伪成功（2026-12-25，分支 `feat/p20-20251225` / `.worktrees/feat-p20-20251225`）**：
   - 条目① 并行口径（`node --test test/*.test.js`）26 轮 + 扩大面 10 轮（2557 用例）+ 双套件争用 8×2 轮 = **44 轮约 4.1 万用例 0 失败**；端口/临时目录/全局状态/时钟/定时竞速五类风险逐条审计**均不成立**（含裸 `freePort()` 3200 次 0 重复、60 次并发 0 失败）；**无测试端改动**，只纠正 TEST-INDEX 旧口径。
   - 条目② 结论：首帧前发 `: ping` **做不到**（SSE 注释属响应体，必须先发 200；发了 200 就回到 P18 要消灭的「200 空体」）。改用 102 Processing 过渡响应：头前发 1xx、首字节即发头、头后发 `: ping`、零字节仍 502。
