@@ -12,6 +12,7 @@
 | **P2-6 交互窗口节流** | 账号级 90s 窗口 + 同 `session_key` 豁免 + 排队上限。文档要求**先打一次真机探针确认窗口语义（需授权）**；跨进程（网关/管理端）复杂度高，且 P1-1 的闸门只能摊平不能排队 | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-6（本地底稿） |
 | **P2-5 剩余真机项** | 四协议入口 + 单模型 + Google countTokens 的未鉴权 401 已补进 `verify-live-smoke.js`（零计费）；真调模型的 `verify-ccswitch.js` 仍只在有网关且 `--live` 时跑，9084 真机冒烟按「在跑才验」跳过 | `docs/TEST-INDEX.md` 的 verify-live-smoke 条 |
 | **能力扩展池**（逐条单独立项，不在当前批次） | 生图参考图 BOS 上传（`bos/upload`，搭子 ASR 侧已有参考实现）、视频分镜 / 首尾帧（`video_elements/async`）、MCP connector 写入侧、IM 桥、记忆库、云端 Agent SSE、企业版（无企业账号无法验证）、新号福利/兑换码（ToS 风险，需单独决策） | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-7 |
+| **非流式 1xx 保活默认值**（P23-1 新） | 实测 python 栈（标准库 http.client → urllib3 → requests）把 102 当最终响应直接结束（200ms 级、正文空，违反 RFC 9110 §15.2），curl / wget / Node http / undici 全部安全。当前缺省**开**（P22 口径），已提供 DUMATE_INFO_KEEPALIVE_NONSTREAM=0 整段关闭且实测有效。是否把默认改为关，取决于部署侧是否服务 python 客户端——需拍板 | docs/LANDING-2026-12-25-P23.md |
 
 ## 已知缺口（有代码证据，暂无法离线闭环）
 
@@ -22,7 +23,6 @@
 | 需要官方机器身份的端点 | 订阅周期 `/algo/api/v3/user/status`、隐藏推理模型 —— device flow 账号不带 machine_id/machine_token，需真实指纹 | `CLAUDE.md`「调研缓办清单」 |
 | 平台能力边界 | TRAE `remote.js` / `solo.js` 两条子链路图像仍是占位降级；千问办公图像为文本槽占位（Qoder 已走 `imageUrls`） | `README.md` 图像输入说明 |
 | 9084 `sendJSON` 在 `headersSent` 后静默 return | P21 查证：当前**不可达**（所有上游失败出口都在发头之前判定，已发头后的收尾走 `safeEnd`），但若将来在发头后新增出口，表现会是「连接挂住」而不是抛错（9080 的同名函数在这种情况下会抛 `ERR_HTTP_HEADERS_SENT`，P16-3 已为此加了 `safeSendErrorJSON`）。本批不改，只登记 | `src/web-gateway.js` 的 `sendJSON` |
-| `/v1/usage` 的 `Math.max(...)` 展开风险（P22 查证，**未复现、未修**） | `src/key-usage.js` 算 `last_request_at` 时用 `Math.max(...hit.map(...))`，展开传参在数十万行窗口上理论会 `RangeError: Maximum call stack size exceeded`（端点 500）。本批只修一处（499 口径），此项仅登记；真出现时改 `reduce` 即可 | `src/key-usage.js` 的 `aggregate` |
 | 可选后续（P8 探针记录，未立项） | `/health` 恒 200 且 `status:'ok'`，未暴露 `gatewayPaused` 字段（P7 有意语义，加字段需同步监控口径） | `src/server.js` `/health` |
 
 ## 本地领先远端（未推送，全部只在本地）
@@ -30,12 +30,19 @@
 - `develop` 已本地快进合入 P2–P8 链（P6 批 + P7 批 `feat/p7-gateway-hardening-20261225` + P8 批 `feat/p8-gateway-semantics-20261225`；当前 @ 本地 `develop` 最新提交，仍未 push）；P6/P7/P8 工作树（`.worktrees/feat-p6-protocol-parity-20261225`、`.worktrees/feat-p7-gateway-hardening-20261225`、`.worktrees/feat-p8-gateway-semantics-20261225`）保留未删。
 - P21 批（`feat/p21-20251225` / `.worktrees/feat-p21-20251225`）合回后 `develop` 领先 `origin/develop` **85** 个提交（83 + 本批 2），仍未 push。
 - P22 批（`feat/p22-20251225` / `.worktrees/feat-p22-20251225`）合回后 `develop` 领先 `origin/develop` **87** 个提交（85 + 本批 2），仍未 push。
+- P23 批（feat/p23-20251225 / .worktrees/feat-p23-20251225）合回后 develop 领先 origin/develop **89** 个提交（87 + 本批 2），仍未 push。
 - P9–P20 各批工作树（`.worktrees/feat-p9-*` … `.worktrees/feat-p20-20251225`）仍在本地，分支保留未删；P20 合回后 `develop` 领先 `origin/develop` **82** 个提交，仍未 push。
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
+- **P23 批：1xx 保活的真实客户端验证 + Math.max 展开缺口 + 一处丢计数（2026-12-25，分支 feat/p23-20251225 / .worktrees/feat-p23-20251225）**：
+  - 条目①（P22 明写的「离线无法验真实客户端」）：起延迟 1500ms 的上游桩，让 9080 非流式走延迟 1xx 保活，用**真实第三方客户端**逐个实测——curl 8.5（-v 里 5 行 102 Processing，退出码 0、最终 200、正文完好）、curl --http1.0（网关按规范不发 1xx）、GNU wget 1.21、Node http、undici、裸 socket **全部安全**；**python 栈（http.client 3.12 → urllib3 2.x → requests 2.31）把 102 当最终响应**，176~267ms 就返回 status=102 + 空正文。归因是 CPython 只跳过 100 Continue，上层只是继承。按 RFC 9110 §15.2 这是客户端违规，但网关不能因此把请求做废：新增 DUMATE_INFO_KEEPALIVE_NONSTREAM（0/off/false/no = 关，缺省保持 P22 口径），关掉时 startDeferredInfoKeepalive 返回同形状 no-op 句柄，9080 一处 + 9084 三处调用点零改动；实测关掉后 python 栈恢复 200 + 正文。**「降低频率」不是解法**（发过一个就够它结束）；默认值是否改关已挂待拍板；
+  - 条目②（BACKLOG 里的未复现项）：先给证据——RangeError 精确落在 src/key-usage.js:88 的 Math.max(...hit.map(...))；机制上限随栈预算变化（--stack-size 600/984/1600 → 76318/125470/204318，深栈再降 13%），而账本轮转 32MB、最短一行 348B → 单 key 最密约 9.6 万行，**小栈/深栈部署落进重叠区会真 500**。改 reduce 单次遍历取最大，语义逐字不变（缺失/非法 ts 仍落 0、空窗口仍 null），补 4 项回归（机制/边界/20 万行回归/语义等价）；
+  - 条目③（一处稳健性）：src/admin/routes/reqlogs.js 的 /sessions 自 P21-2 起就在累加 s.cancelled、failed 也排除了 499，但映射响应时**没有这个字段**——取消数在会话页等于没生效，turns 与 failed 之间永远差一截（列表页按 type=cancel、/v1/usage 按 cancelled 都能看出来）。补 cancelled 字段（无 499 时恒 0，只增字段不改口径），补 2 项回归，先红（3 红）后绿；
+  - 查证但不成立：reqlogs.js 列表 note 的 Math.round(32*1024*1024/1024/1024) 恒为 0（展示文案问题，不影响判定/结构/计数，登记不改）、web-pool 773/912 的 4xx 分类、key-quota 的 check/evaluate 判据、undici 对 1xx 的处理。
+  新增离线测试 3 个文件 / 15 项（p23-client-1xx-compat 9、unit/p23-key-usage-maxspread 4、unit/reqlogs-sessions +2）+ 1 个可重复执行的矩阵脚本（verify-client-1xx-compat.js，进 run-all 离线集合）。详见 docs/LANDING-2026-12-25-P23.md。
 - **P21 批：1xx 保活推广 + 客户端中断口径 + 一处埋点归一（2026-12-25，分支 `feat/p21-20251225` / `.worktrees/feat-p21-20251225`）**：
   - 条目① 把 P20 的三条判据（首帧前零字节 / 客户端会因此超时 / 头未发仍能回 4xx/5xx）逐通路核过 8 条：**补** 9080 `forwardWithFallback` 的整段等待期（桌面探测 → 网页回落 → 上游首字节）与 9084 三个入口（整包缓冲式上游，首帧前静默 = 整个上游时长）；**不动** P20 已补的直连 Google、9080 直连 openai（5s 发头 + `: ping`）、anthropic/responses 翻译器（头在 t≈0 就发）、`traework` provider（不拥有 res）、`web-pool`（纯上游适配层）。共享 `startInfoKeepalive()`（`DUMATE_INFO_KEEPALIVE_MS` 默认 5s），**只对流式请求**发 1xx，零字节收尾仍回 502；
   - 条目② 中断埋点口径定为**单列**：**499 + `client_cancelled`**（不进 ok、不进 err；会话聚合计 `cancelled`；`type=cancel` 可筛；计费照上游真实 usage 记全）。改前「客户端中断后仍以 200 记成功」；
