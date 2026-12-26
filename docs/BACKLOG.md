@@ -43,6 +43,23 @@
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
+- **P29 批：告警事件历史流水（#32「事后能翻账」）（2026-12-27，分支 feat/p29-20261227）**：
+  - P1-2 的 `rate_drift` 告警只存 `alerts-state.json` 的活跃快照，恢复后即删，事后翻不到。
+    补 `data/alert-events.jsonl` 只追加流水：`assess()` 把 **fired / silence / resolved**
+    三种结局都落盘，每条带 `rule`/`object`/`level`/`message`/`ts` 与 `trigger`
+    （`auto`=排程、`manual`=界面点评估，事后区分责任来源）。`silence` 这条是关键——
+    没有它，事后分不清「命中但静默窗内没推」与「根本没命中」。
+  - `assess()` 的历史写入**缺省 no-op**，生产上只有路由层（`tick` / 手动评估）显式传入
+    带 trigger 的 recorder——避免直接调用者（含未隔离 `DUMATE_ADMIN_DATA` 的既有测试）
+    往真实 `data/` 落盘（TEST-INDEX 的污染红线）。`GET /api/admin/alerts` 新增只读
+    `history`（倒序、上限 100）；`storage.js` 登记 `alert-events.jsonl` 为 logs（可删）。
+  - 管理端「运维告警」页新增「告警事件流水」面板（`OpsAlertsView.vue` + `AlertEvent` 类型
+    + mock），三种动作红/橙/绿区分，事后逐条翻账。
+  - **关闭状态行为逐字不变**：P1-2 的自动重测 `enabled` 出厂 false、零外呼未动；本批只加
+    只读历史与界面，不新增到计费探针的网络请求、不改现有响应字段（`history` 是新增字段）。
+  - 补离线测试 `test/unit/p29-alert-history.test.js` 8 项；`node test/run-all.js` 68 项全绿、
+    `verify-release-hygiene` 6/6、`verify-web-invariants` 15/15。详见
+    docs/LANDING-2026-12-27-P29.md。
 - **P28 批：429 来源标记——区分「我们主动发的 429」与「上游来的 429」（2026-12-27，分支 feat/p28-20261227）**：
   - issue #35「dumate 只能发一条消息，然后就 429」。离线复现机制：第一次请求撞上游 429 → 账号进本地软冷却 → 第二次请求**没出网**，被 `web-pool.failoverSummary` 的「全池软冷却短路」挡成 429；两条 429 的响应体与日志完全同形，用户分不清是谁限的；
   - 改法：429 加来源标记（`source: 'upstream'|'gateway'`），出现在响应体（三协议 error 对象）、响应头（`X-Dumate-Rate-Limit-Source`）与埋点（`rate_limit_source` 字段）；`web-pool.failoverSummary` 区分两种 429 的来源；`fallback-web` 合成体带 `source`、透传体不动（P13-2 口径，来源靠头）；`server.js`/`web-gateway.js` 各 429 出口与 key 配额按来源标注；直连通道 provider 池选号失败标 `'gateway'`、上游限流翻译标 `'upstream'`；

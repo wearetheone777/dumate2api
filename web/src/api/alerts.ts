@@ -65,6 +65,24 @@ export interface ActiveAlert {
   clear_streak?: number
 }
 
+/**
+ * 告警事件流水（P29 / #32「事后能翻账」）。alerts-state.json 只存活跃快照，
+ * 恢复后即删除；这份只追加的历史让「那次倍率涨价什么时候触发、什么时候
+ * 推送、什么时候恢复」事后可回看。action 语义见后端 src/admin/alerts.js。
+ */
+export interface AlertEvent {
+  ts: number
+  /** fired=命中进活跃（可推送）；silence=命中但在静默窗内本轮不推；resolved=恢复 */
+  action: 'fired' | 'silence' | 'resolved'
+  id: string
+  rule: AlertRule
+  object: string
+  level?: 'crit' | 'warn' | 'info'
+  message?: string
+  /** 触发来源：自动排程为 'auto'，界面「立即评估」为 'manual' */
+  trigger?: 'auto' | 'manual'
+}
+
 export type AlertConfigField = keyof AlertConfig
 
 export const alertsApi = {
@@ -77,6 +95,8 @@ export const alertsApi = {
     actionable: ActiveAlert[]
     /** 仅提示（info），如非工作时段请求；不计入待办、不推送 */
     hints: ActiveAlert[]
+    /** 告警事件历史（倒序，最新在前），恢复后仍可回看 */
+    history: AlertEvent[]
     notify_enabled: boolean
     schedule_minutes: number
     schedule_active: boolean

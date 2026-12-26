@@ -11,8 +11,15 @@
 // 余额/状态未知一律不算告警（不猜 0）。
 const fs = require('fs');
 const path = require('path');
+const store = require('./store');
 
 const FILE = 'alerts-state.json';
+// 告警事件的**持久流水**（P29 / #32）。alerts-state.json 只存「当前还活跃」的
+// 快照——告警一旦恢复就从 active 里删掉，事后想翻「上个月那次倍率涨价到底
+// 什么时候发现、什么时候推送、什么时候恢复」是翻不到的。这份 JSONL 只追加、
+// 不覆盖，跟 admin-audit / activity 同一套 jsonl.append（带大小轮转 + 原子追加），
+// 写失败不拖垮评估（与账本同纪律）。
+const HISTORY_FILE = 'alert-events.jsonl';
 const RULES = ['pool_empty', 'task_failed', 'token_expiring', 'error_rate', 'key_burst', 'off_hours', 'budget', 'qoder_rejected', 'upstream_degraded', 'catalog_changed', 'rate_drift'];
 /** 仅提示、不计入「待处理」与推送的规则（info 级） */
 const HINT_RULES = ['off_hours'];
@@ -76,6 +83,30 @@ function saveState(s) {
   const tmp = `${p}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(s, null, 2), 'utf8');
   fs.renameSync(tmp, p);
+}
+
+/**
+ * 记一条告警事件到历史流水（P29 / #32「事后能翻账」）。
+ * 只追加、不覆盖；写失败只留痕不抛（账本纪律）。三种动作：
+ *   'fired'    命中且过迟滞、真正进入活跃（可推送）
+ *   'resolved' 恢复（连续 N 轮不命中）
+ *   'silence'  命中但落在静默窗内、本轮不推送（有这条，否则「命中未推送」
+ *              在事后无法与「没命中」区分）
+ * 触发来源（trigger）由调用方带：自动排程为 'auto'、界面手动评估为 'manual'，
+ * 事后能看出是谁发现的。
+ */
+function appendEvent(ev, now) {
+  try {
+    store.appendJSONL(HISTORY_FILE, {
+      ts: Number(now) || Date.now(),
+      ...ev,
+    });
+  } catch (e) { /* 历史流水写失败不拖垮评估，与账本同纪律 */ }
+}
+
+/** 读告警历史（倒序，最新在前）。坏行静默跳过，与 readAudit 同口径。 */
+function readHistory(limit = 0, filter = null) {
+  return store.readJSONL(HISTORY_FILE, { limit, filter }).reverse();
 }
 
 /** 纯函数：事实快照 → 候选告警（不含静默/迟滞，便于离线断言） */
@@ -198,11 +229,16 @@ function evaluate(facts, cfg = {}, now = Date.now()) {
   return out;
 }
 
-/** 带静默窗 + 迟滞 + 恢复记录的一次评估（落盘状态；opts.io 可注入测试） */
+/** 带静默窗 + 迟滞 + 恢复记录的一次评估（落盘状态；opts.io / opts.history 可注入测试） */
 function assess(facts, opts = {}) {
   const cfg = { ...defaults(), ...(opts.config || {}) };
   const now = Number(opts.now) || Date.now();
   const io = opts.io || { load: loadState, save: saveState };
+  // 历史流水写入可注入（离线测试用假写入器，断言「该记的都记了」）。
+  // **缺省是 no-op**：记录是 I/O 关注点，生产上只有路由层（tick / 手动评估）
+  // 显式传入 recorder（带 trigger）。这样直接调用 assess 不会往真实 data/ 落盘，
+  // 既有测试（未隔离 DUMATE_ADMIN_DATA 的）也不会被污染。
+  const record = opts.history || (() => {});
   const st = io.load() || { active: {}, lastSent: {}, streaks: {} };
   st.active = st.active || {}; st.lastSent = st.lastSent || {}; st.streaks = st.streaks || {};
   const candidates = new Map(evaluate(facts, cfg, now).map((a) => [a.id, a]));
@@ -225,14 +261,22 @@ function assess(facts, opts = {}) {
         // 推消息与点侧栏红色的门槛必须一致——off_hours 这类每条深夜请求都会
         // 命中的规则若参与推送，就是 notify.js 头注释里说的「狼来了」。
         if (hit.level !== 'info') notify.push(hit);
+        // 历史流水：真正进入活跃（可推送）记一条 fired，事后能翻到
+        record({ action: 'fired', id, rule: hit.rule, object: hit.object, level: hit.level, message: hit.message });
+      } else {
+        // 命中但落在静默窗内：本轮不推送。**也要记**——事后分不清
+        // 「命中了但没推」与「根本没命中」，就分不清规则是不是失灵。
+        record({ action: 'silence', id, rule: hit.rule, object: hit.object, level: hit.level, message: hit.message });
       }
     }
     // 恢复：连续 M 轮没有命中才写 resolved_at（避免瞬时抖动反复报恢复）
     if (!hit && st.active[id]) {
       const gone = (Number(st.active[id].clear_streak) || 0) + 1;
       if (gone >= cfg.hysteresis) {
-        resolved.push({ id, resolved_at: now, rule: st.active[id].rule, object: st.active[id].object });
+        const rec = st.active[id];
+        resolved.push({ id, resolved_at: now, rule: rec.rule, object: rec.object });
         delete st.active[id];
+        record({ action: 'resolved', id, rule: rec.rule, object: rec.object });
       } else st.active[id].clear_streak = gone;
     }
     if (hit && st.active[id]) st.active[id].clear_streak = 0;
@@ -250,4 +294,7 @@ function assess(facts, opts = {}) {
   };
 }
 
-module.exports = { RULES, HINT_RULES, defaults, evaluate, assess, loadState, saveState, FILE, filePath };
+module.exports = {
+  RULES, HINT_RULES, defaults, evaluate, assess, loadState, saveState, FILE, filePath,
+  HISTORY_FILE, appendEvent, readHistory,
+};
