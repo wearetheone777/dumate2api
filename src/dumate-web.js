@@ -199,6 +199,35 @@ function desktopActivityHeaders(cookie, opts = {}) {
   return h;
 }
 
+/**
+ * 签到失败时的**已知业务码 → 可操作提示**（issue #34，2026-12-27）。
+ *
+ * 410105 是实测的「客户端版本闸门」：web 形状头 POST loginBonus → HTTP 200 +
+ * 410105「您当前版本无法参加此活动，请更新成最新版本」；换成整套桌面头 → 成功。
+ * 依据见 `test/probe-dumate-checkin-30.js` 与本地实测快照
+ * `data/probe-dumate-checkin-30.json`（2026-12-21，web/单变量/desktop 三组对照）。
+ *
+ * 上游那句话是对**客户端**说的，而报障用户跑的是本网关；不把「要升级的是网关」
+ * 说清楚，用户会去更新搭子客户端，问题不会消失。只登记实测确认过的码——没测到的
+ * 码原样透出上游 message，不替它编解释。
+ */
+const CHECKIN_ERROR_HINTS = {
+  410105: '上游按客户端版本拒绝了签到请求（v2.4.0 起已改为桌面形状头）：请把本网关升级到 v2.4.0+，或把 DUMATE_DESKTOP_VERSION 调到上游要求的新版本',
+};
+
+/**
+ * 从上游响应里取业务码，仅当**上游真给了 JSON 信封**时返回数字。
+ *
+ * `bizOutcome({})` 对空信封会判 `ok:true / code:0`（它只看业务层）；transport
+ * 错误（超时/断连/非 JSON）没有信封，必须返回 null——否则「没响应」会被记录成
+ * 「业务码 0」。
+ */
+function bizCodeOf(res) {
+  if (!res || !res.data || typeof res.data !== 'object' || Array.isArray(res.data)) return null;
+  const b = bizOutcome(res);
+  return b && b.code != null ? b.code : null;
+}
+
 function requestOnce(cookie, method, urlPath, body, opts, base) {
   return new Promise((resolve) => {
     let url;
@@ -416,7 +445,15 @@ const api = {
     // 签到是活动写动作，必须带桌面形状头（issue #30，见 desktopActivityHeaders）
     const headers = { ...desktopActivityHeaders(cookie, eopts), ...((eopts && eopts.headers) || {}) };
     const res = await request(cookie, 'POST', '/api/dumate/points/loginBonus', undefined, { ...eopts, headers });
-    if (!res.ok) return { ok: false, error: errOf(res), expired: res.expired };
+    if (!res.ok) {
+      // 失败不只留一句上游 message：业务码原样带出（区分版本闸门/额度/其它），
+      // 已知码再给一条可操作提示（issue #34；见 CHECKIN_ERROR_HINTS）。
+      const code = bizCodeOf(res);
+      return {
+        ok: false, error: errOf(res), code, expired: res.expired,
+        hint: (code != null && CHECKIN_ERROR_HINTS[code]) || '',
+      };
+    }
     return { ok: true, result: pick(res) };
   },
 

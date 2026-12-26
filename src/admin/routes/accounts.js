@@ -336,7 +336,17 @@ async function doCheckinOnce(account) {
   // 任一可测为正）才算 claimed；读不到/没翻转一律 ok:false 并保留原因，不写账本。
   let ok = !!res.ok;
   let error = res.error || '';
+  // 业务码单独留存（issue #34）：只把 message 拼进字符串时，「版本闸门 410105」
+  // 与「网络超时」在活动记录里长得一样，事后无法按码筛选/告警。已知码的可操作
+  // 提示在 dumate-web 的 CHECKIN_ERROR_HINTS（只登记实测确认过的码）。
+  let errorCode = res.code == null ? null : res.code;
   let verify = null;
+  if (!ok) {
+    const parts = [error];
+    if (errorCode != null) parts.push(`上游业务码 ${errorCode}`);
+    if (res.hint) parts.push(res.hint);
+    error = parts.filter(Boolean).join('；') || '签到失败';
+  }
   if (ok) {
     verify = await web.api.loginBonusInfo(account.cookie, { agent });
     if (!verify.ok) {
@@ -381,6 +391,7 @@ async function doCheckinOnce(account) {
     points_before: pd.before,
     points_after: pd.after,
     error: error || '',
+    error_code: errorCode,
   });
   if (ok) {
     ledger.append({
@@ -395,6 +406,7 @@ async function doCheckinOnce(account) {
   return {
     id: account.id, name: accounts.displayName(account), ok, error, info: fresh,
     points_delta: pd.delta, points_before: pd.before, points_after: pd.after,
+    error_code: errorCode,
   };
 }
 

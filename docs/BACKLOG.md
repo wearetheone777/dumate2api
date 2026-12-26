@@ -9,7 +9,7 @@
 | 事项 | 现状与阻塞 | 入口 |
 |---|---|---|
 | **P25 新登记：合并读数的 5 秒残余窗口** | P25-2 把 `/v1/usage` 的额度视图改成「`key-quota.json` 落盘账本 + 本进程 pending」，跨进程偏低已消除；但**另一进程最近一个防抖周期（5 秒）内还没落盘的增量**仍看不到（`quota_note` 已如实说明这一点）。彻底消除要让两进程共享内存/实时 IPC，收益远小于引入的复杂度与故障面 | docs/LANDING-2026-12-25-P25.md |
-| **v2.5.1 发版决策** | 17 处角色守卫极性反转已修在本地（v2.5.0 带病发布：admin 写入口点了没反应、viewer 绕过前端守卫）。是否打补丁版 / 何时推送 PR 合并，需用户明确授权；本仓库约定 push/PR/tag 都要用户点头 | `docs/LANDING-2026-12-24-P2.md` |
+| **v2.5.1 发版决策** | 17 处角色守卫极性反转已修在本地（v2.5.0 带病发布：admin 写入口点了没反应、viewer 绕过前端守卫）。是否打补丁版 / 何时推送 PR 合并，需用户明确授权；本仓库约定 push/PR/tag 都要用户点头。**issue #34（2026-12-25）就是这条的线上报障**：2.5 版本「导入账号」弹窗点不动、手动贴 cookie 确认无效（`startBrowserLogin`/`saveManual` 在 v2.5.0 里的极性是反的）；P27 已复核并把「修前 17 处 / 修后 0 处」证据写进落地记录 | `docs/LANDING-2026-12-24-P2.md`、`docs/LANDING-2026-12-27-P27.md` |
 | **P2-6 交互窗口节流** | 账号级 90s 窗口 + 同 `session_key` 豁免 + 排队上限。文档要求**先打一次真机探针确认窗口语义（需授权）**；跨进程（网关/管理端）复杂度高，且 P1-1 的闸门只能摊平不能排队 | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-6（本地底稿） |
 | **P2-5 剩余真机项** | 四协议入口 + 单模型 + Google countTokens 的未鉴权 401 已补进 `verify-live-smoke.js`（零计费）；真调模型的 `verify-ccswitch.js` 仍只在有网关且 `--live` 时跑，9084 真机冒烟按「在跑才验」跳过 | `docs/TEST-INDEX.md` 的 verify-live-smoke 条 |
 | **能力扩展池**（逐条单独立项，不在当前批次） | 生图参考图 BOS 上传（`bos/upload`，搭子 ASR 侧已有参考实现）、视频分镜 / 首尾帧（`video_elements/async`）、MCP connector 写入侧、IM 桥、记忆库、云端 Agent SSE、企业版（无企业账号无法验证）、新号福利/兑换码（ToS 风险，需单独决策） | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-7 |
@@ -20,6 +20,7 @@
 | 缺口 | 说明 | 代码位置 |
 |---|---|---|
 | **P26 新登记：非请求面的 `new Date(x).toISOString()`** | `new Date(坏串).toISOString()` 抛 `RangeError: Invalid time value`，会让端点 500。P26 盘点的范围是「URL/query/body 的用户输入」，这两处输入是账号库/保活状态文件（手改坏才触发），按「只修一处稳健性」纪律未改；将来动这两处时顺手加 `Number.isFinite` 守卫即可（`system.js` 已是这个写法） | `src/admin/routes/qwenwork.js:841,842`、`src/admin/routes/keepalive.js:67,68` |
+| **搭子签到的上游版本闸门（P27 核实，2026-12-27）** | 上游对 `POST /api/dumate/points/loginBonus` 按客户端形状放行：web 头（或只加 version/UA/type/xrw/device/csrf 任一单变量）→ **410105**「您当前版本无法参加此活动」，整套桌面头才过（2026-12-21 真机 A/B，原始行在 `data/probe-dumate-checkin-30.json`）。v2.4.0 起 `claimLoginBonus` 已带桌面形状头；`DUMATE_DESKTOP_VERSION` 默认 `1.0.100` 是**模块加载时**读的常量，上游再提门槛时改 env 后要重启网关。失败已可观测（`error_code` + `CHECKIN_ERROR_HINTS` 的 410105 提示）；旧版（<v2.4.0）只能升级 | `src/dumate-web.js` 的 `desktopActivityHeaders` / `claimLoginBonus` / `CHECKIN_ERROR_HINTS` |
 | `/v1/files/upload` 的 `file_uuid` | 需 ACP 会话下发，端点形状可用但对话中无法引用已上传文件 | `src/server.js` 的 `handleFileUpload` |
 | `/v1/voice/polish` 真机 401 | 协议已就绪，上游按账号/灰度开放；开放即用 | `src/qwenwork/voice.js` |
 | 需要官方机器身份的端点 | 订阅周期 `/algo/api/v3/user/status`、隐藏推理模型 —— device flow 账号不带 machine_id/machine_token，需真实指纹 | `CLAUDE.md`「调研缓办清单」 |
@@ -35,6 +36,7 @@
 - P23 批（feat/p23-20251225 / .worktrees/feat-p23-20251225）合回后 develop 领先 origin/develop **89** 个提交（87 + 本批 2），仍未 push。
 - P25 批（feat/p25-20251225 / .worktrees/feat-p25-20251225）合回后 develop 领先 origin/develop **95** 个提交（93 + 本批 2），仍未 push。
 - P26 批（feat/p26-20251225 / .worktrees/feat-p26-20251225）合回后 develop 领先 origin/develop **97** 个提交（95 + 本批 2），仍未 push。
+- P27 批（issue #34，2026-12-27，分支 `feat/p27-20261227` / 工作树 `p27-issue34`）：**未合并回 develop**——2.5 导入问题的复核（引用 P2 修复）与 1.0 签到的可观测化只在分支上；详见 `docs/LANDING-2026-12-27-P27.md`。
 - P9–P20 各批工作树（`.worktrees/feat-p9-*` … `.worktrees/feat-p20-20251225`）仍在本地，分支保留未删；P20 合回后 `develop` 领先 `origin/develop` **82** 个提交，仍未 push。
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
