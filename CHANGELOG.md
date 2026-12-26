@@ -8,8 +8,17 @@
 
 ## [Unreleased]
 
+## [2.5.1] - 2026-12-27
+
+> 自 2.5.0 起 103 个提交（275 文件、+32709/−1091）：修掉 v2.5.0 带出去的
+> 前端角色守卫极性反转（#34「2.5 账号无法导入」），把 1.0 签到失败定性为上游
+> 客户端版本闸门并做成可观测错误；429 增加来源标记（#35，区分上游限流与网关
+> 闸门）；新增告警事件历史流水（#32 事后能翻账）；另有 P9~P26 一批协议面、
+> 错误面与并发稳健性修复。
+
 ### Fixed
 
+- **P30 批：v2.5.1 发版准备（三批合流 + 构建修复，2026-12-27）**：P27 / P28 / P29 按序合并进 `release/v2.5.1`（基线本地 `develop` @ 98946e1），版本号 2.5.0 → 2.5.1、CHANGELOG / README 对齐；三处文档冲突手工解决（保留全部条目、按 P 编号倒序、`[Unreleased]` 归并一份）。合并后跑**前端构建**（CI 与 release 工作流都跑 `pnpm build`）暴露 P29 的 mock 假数据引用未定义常量 `DAY`（`vue-tsc` TS2304，会让构建与发版流水失败），补 `const DAY = 24 * 60 * MIN` 后构建通过；该修复并入 P29 合并提交，不单独占提交。离线回归：`npm test` 2647/2647、`npm run verify` 68/68、`verify-web-invariants` 15/15、`verify-release-hygiene` 6/6、契约矩阵严格模式 138/138。详见 docs/LANDING-2026-12-27-P30.md。
 - **P28 批：429 来源标记——区分「我们主动发的 429」与「上游来的 429」（2026-12-27，issue #35）**：
   - 背景：issue #35「dumate 只能发一条消息，然后就 429」。离线复现的机制是——第一次请求撞上游 429 → 账号进本地软冷却 → 第二次请求**根本没出网**，被 `web-pool.failoverSummary` 的「全池软冷却短路」挡成 429。两条 429 的响应体形状（`type:'rate_limit_error'`/`code:'rate_limit_exceeded'`）与请求日志（`error:'upstream_error'`）完全一样，用户与排障的人分不清「上游限我」还是「我自己拦的」；
   - 改法：新增 429 来源标记，判据只有两个值——`upstream`（429 条件来自上游响应，我们透传或翻译）与 `gateway`（本网关闸门生成，本次没收到上游 429：全池软冷却短路、Key 每日配额、直连通道池选号失败）。标记出现在三处：**响应体**（429 的 error 对象加 `source` 字段，OpenAI/Anthropic/Google 三形状）、**响应头**（`X-Dumate-Rate-Limit-Source`）、**埋点**（`requests.jsonl` 的 429 行加 `rate_limit_source`）。**只给 429 加**，其它状态码不引入新字段；
@@ -639,7 +648,8 @@
 五通道（搭子 / 千问办公 / TRAE Work / Qoder / WorkBuddy）+ 三协议网关，逐批落地记录见
 [docs/LANDING-ARCHIVE-2026-11.md](docs/LANDING-ARCHIVE-2026-11.md)。
 
-[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.1...HEAD
+[2.5.1]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.1
 [2.5.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.0
 [2.4.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.4.0
 [2.3.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.3.0

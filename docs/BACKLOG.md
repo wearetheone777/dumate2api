@@ -9,7 +9,7 @@
 | 事项 | 现状与阻塞 | 入口 |
 |---|---|---|
 | **P25 新登记：合并读数的 5 秒残余窗口** | P25-2 把 `/v1/usage` 的额度视图改成「`key-quota.json` 落盘账本 + 本进程 pending」，跨进程偏低已消除；但**另一进程最近一个防抖周期（5 秒）内还没落盘的增量**仍看不到（`quota_note` 已如实说明这一点）。彻底消除要让两进程共享内存/实时 IPC，收益远小于引入的复杂度与故障面 | docs/LANDING-2026-12-25-P25.md |
-| **v2.5.1 发版决策** | 17 处角色守卫极性反转已修在本地（v2.5.0 带病发布：admin 写入口点了没反应、viewer 绕过前端守卫）。是否打补丁版 / 何时推送 PR 合并，需用户明确授权；本仓库约定 push/PR/tag 都要用户点头。**issue #34（2026-12-25）就是这条的线上报障**：2.5 版本「导入账号」弹窗点不动、手动贴 cookie 确认无效（`startBrowserLogin`/`saveManual` 在 v2.5.0 里的极性是反的）；P27 已复核并把「修前 17 处 / 修后 0 处」证据写进落地记录 | `docs/LANDING-2026-12-24-P2.md`、`docs/LANDING-2026-12-27-P27.md` |
+| **v2.5.1 发版决策** | 17 处角色守卫极性反转已修在本地（v2.5.0 带病发布：admin 写入口点了没反应、viewer 绕过前端守卫）。是否打补丁版 / 何时推送 PR 合并，需用户明确授权；本仓库约定 push/PR/tag 都要用户点头。**issue #34（2026-12-25）就是这条的线上报障**：2.5 版本「导入账号」弹窗点不动、手动贴 cookie 确认无效（`startBrowserLogin`/`saveManual` 在 v2.5.0 里的极性是反的）；P27 已复核并把「修前 17 处 / 修后 0 处」证据写进落地记录。**2026-12-27：v2.5.1 发版候选已在本地备好**（分支 `release/v2.5.1`，P27 / P28 / P29 三批合流 + 版本号 2.5.1 + 全量离线回归全绿），push / tag / Release 仍待 owner 明确授权 | `docs/LANDING-2026-12-24-P2.md`、`docs/LANDING-2026-12-27-P27.md`、`docs/LANDING-2026-12-27-P30.md` |
 | **P2-6 交互窗口节流** | 账号级 90s 窗口 + 同 `session_key` 豁免 + 排队上限。**代码里目前不存在 90s 窗口**（P2-6 未实现，全仓无 90s 请求窗口，唯一的 90s 常量是流式空闲看门狗与 Qoder 内容超时，与节流无关）。P28 批已把 429 的**来源**区分开（`source: upstream/gateway`），让「网关挡的 429」与「上游限流的 429」可分辨；但真正的限速（排队而非直接拒绝）仍需**先打一次真机探针确认窗口语义（需授权）**——窗口多长、按 session 还是按账号、有无豁免，无证据不猜。跨进程（网关/管理端）复杂度高，且 P1-1 的闸门只能摊平不能排队 | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-6（本地底稿）；`docs/LANDING-2026-12-27-P28.md` |
 | **P2-5 剩余真机项** | 四协议入口 + 单模型 + Google countTokens 的未鉴权 401 已补进 `verify-live-smoke.js`（零计费）；真调模型的 `verify-ccswitch.js` 仍只在有网关且 `--live` 时跑，9084 真机冒烟按「在跑才验」跳过 | `docs/TEST-INDEX.md` 的 verify-live-smoke 条 |
 | **能力扩展池**（逐条单独立项，不在当前批次） | 生图参考图 BOS 上传（`bos/upload`，搭子 ASR 侧已有参考实现）、视频分镜 / 首尾帧（`video_elements/async`）、MCP connector 写入侧、IM 桥、记忆库、云端 Agent SSE、企业版（无企业账号无法验证）、新号福利/兑换码（ToS 风险，需单独决策） | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-7 |
@@ -37,6 +37,7 @@
 - P25 批（feat/p25-20251225 / .worktrees/feat-p25-20251225）合回后 develop 领先 origin/develop **95** 个提交（93 + 本批 2），仍未 push。
 - P26 批（feat/p26-20251225 / .worktrees/feat-p26-20251225）合回后 develop 领先 origin/develop **97** 个提交（95 + 本批 2），仍未 push。
 - P27 批（issue #34，2026-12-27，分支 `feat/p27-20261227` / 工作树 `p27-issue34`）：**未合并回 develop**——2.5 导入问题的复核（引用 P2 修复）与 1.0 签到的可观测化只在分支上；详见 `docs/LANDING-2026-12-27-P27.md`。
+- P30 批（v2.5.1 发版候选，2026-12-27，分支 `release/v2.5.1` / Orca 工作树 `release-v251`）：P27 / P28 / P29 按序合并 + 版本号 2.5.1 + 三处文档冲突手工解决 + 全量离线回归全绿；**未合并回 develop、未 push、未打 tag**，对外动作等 owner 点头。详见 `docs/LANDING-2026-12-27-P30.md`。
 - P9–P20 各批工作树（`.worktrees/feat-p9-*` … `.worktrees/feat-p20-20251225`）仍在本地，分支保留未删；P20 合回后 `develop` 领先 `origin/develop` **82** 个提交，仍未 push。
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
