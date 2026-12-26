@@ -136,6 +136,26 @@
   `pts/1k_out`（双点解斜率）**刻意没接进自动路径**——那要两次不同长度调用 = 双倍计费，
   且算法必须与 `test/probe-dumate-rates.js` 同源。测试 46 项（全部注入假依赖与假时钟，
   锁「未授权时零外呼」）。
+- **告警事件历史流水（P29，#32「事后能翻账」）**：P1-2 的 `rate_drift` 告警只存在
+  `alerts-state.json` 的**活跃快照**里——告警一旦恢复就从 active 里删掉，事后想翻
+  「那次倍率涨价什么时候触发、什么时候推送、什么时候恢复」翻不到。新增
+  `data/alert-events.jsonl`（只追加、带大小轮转的 JSONL，与 admin-audit / activity 同一套
+  `jsonl.append`）：`src/admin/alerts.js` 的 `assess()` 把三种结局都记下来——
+  **fired**（命中并进入活跃、可推送）、**silence**（命中但落在静默窗内、本轮不推，有这条
+  才分得清「命中了但没推」与「没命中」）、**resolved**（恢复），每条带 `rule`/`object`/
+  `level`/`message`/`ts` 与 `trigger`（自动排程为 `auto`、界面「立即评估」为 `manual`，
+  事后能区分责任来源）。`assess()` 的历史写入**缺省是 no-op**——记录是 I/O 关注点，生产上
+  只有路由层（`tick` / 手动评估）显式传入带 trigger 的 recorder，避免直接调用者（含未隔离
+  `DUMATE_ADMIN_DATA` 的既有测试）往真实 `data/` 落盘。`GET /api/admin/alerts` 新增只读
+  `history` 字段（倒序、上限 100，读不到给空数组不报错）；`storage.js` 分类表登记
+  `alert-events.jsonl` 为 logs（可删、有说明）。管理端「运维告警」页新增「告警事件流水」
+  面板（`OpsAlertsView.vue` + `api/alerts.ts` 的 `AlertEvent` 类型 + mock 假数据），
+  三种动作用红/橙/绿标签区分，事后可逐条翻账。**关闭状态行为不变**：P1-2 的自动重测
+  `enabled` 出厂 false、零外呼一字未改，本批只加只读历史与界面，不新增任何到计费探针的
+  网络请求、不改任何现有响应字段（`history` 是新增字段）。补离线测试
+  `test/unit/p29-alert-history.test.js` 8 项（三种结局都落历史、事件字段可翻账、注入假
+  写入器零写盘、显式落盘读回倒序、缺省 no-op 不污染、坏行跳过、未评估给空数组、存储
+  分类表登记）。详见 docs/LANDING-2026-12-27-P29.md。
 - **告警规则表补齐（顺带修一处既有缺口）**：后端 `RULES` 有 10 条，
   `web/src/api/alerts.ts` 的 union 只有 7 条——`qoder_rejected` / `upstream_degraded` /
   `catalog_changed` 早已落地却没进表，界面上这些活动告警只能显示原始规则名、阈值

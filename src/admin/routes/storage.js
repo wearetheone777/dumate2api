@@ -65,6 +65,7 @@ const KNOWN = {
   // 流水与日志（deletable）
   'requests.jsonl': { category: 'logs', deletable: true, note: '网关埋点（32MB 自动轮转；删除后统计从零累积）' },
   'activity.jsonl': { category: 'logs', deletable: true, note: '签到/任务/抽奖操作记录' },
+  'alert-events.jsonl': { category: 'logs', deletable: true, note: '告警事件流水（fired/silence/resolved，事后翻账用；删除后历史不可恢复）' },
   'task-runs.jsonl': { category: 'logs', deletable: true, note: '任务执行历史' },
   'qwenwork-credits.jsonl': { category: 'logs', deletable: true, note: '千问积分归因（删除后归因历史清零）' },
   'qoder-credits.jsonl': { category: 'logs', deletable: true, note: 'Qoder 积分归因（删除后归因历史清零）' },

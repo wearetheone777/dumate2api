@@ -115,6 +115,47 @@
       </a-alert>
     </a-card>
 
+    <!-- 告警事件流水（P29 / #32「事后能翻账」）：alerts-state.json 只存活跃快照，
+         恢复后即删；这份只追加的历史让「那次倍率涨价什么时候触发、什么时候
+         推送、什么时候恢复」事后可回看。倒序，最新在前。 -->
+    <a-card :bordered="false">
+      <template #title>
+        <span class="section-title">告警事件流水</span>
+        <a-tag v-if="history.length" color="default" class="ml-2">{{ history.length }} 条</a-tag>
+        <a-tag v-else color="green" class="ml-2">暂无</a-tag>
+      </template>
+      <a-spin v-if="loading && !loaded" size="small" />
+      <a-empty v-else-if="!history.length" description="还没有评估过，或历史流水被清空" />
+      <a-table
+        v-else
+        :size="tableSize()"
+        :pagination="false"
+        :columns="historyColumns"
+        :data-source="history"
+        row-key="ts"
+        :scroll="{ x: 820 }"
+      >
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'action'">
+            <a-tag :color="historyActionColor(record.action)">{{ historyActionText(record.action) }}</a-tag>
+          </template>
+          <template v-else-if="column.key === 'rule'">{{ ruleLabel(record.rule) }}</template>
+          <template v-else-if="column.key === 'trigger'">
+            <span class="text-xs" :class="record.trigger === 'manual' ? 'text-amber-600' : 'text-slate-500'">
+              {{ record.trigger === 'manual' ? '手动' : record.trigger === 'auto' ? '自动' : '—' }}
+            </span>
+          </template>
+          <template v-else-if="column.key === 'at'">
+            <span class="num">{{ fmtTime(record.ts) }}</span>
+          </template>
+        </template>
+      </a-table>
+      <div class="text-xs text-slate-500 mt-2">
+        fired=命中并进入活跃（可推送）；silence=命中但在静默窗内、本轮不推（有这条才分得清
+        「命中了但没推」与「没命中」）；resolved=恢复。同一规则+对象在静默窗内只推一次。
+      </div>
+    </a-card>
+
     <!-- 规则阈值 -->
     <a-card :bordered="false">
       <template #title>
@@ -213,7 +254,7 @@ import { useRouter } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
 import client from '@/api/client'
 import { alertsApi, ALERT_RULES, ALERT_TUNING, metricsPaths } from '@/api/alerts'
-import type { ActiveAlert, AlertConfig } from '@/api/alerts'
+import type { ActiveAlert, AlertConfig, AlertEvent } from '@/api/alerts'
 import { isAdmin } from '@/stores/auth'
 import { useAutoRefresh } from '@/stores/ui'
 import { fmtTime } from '@/utils/format'
@@ -234,6 +275,8 @@ const active = ref<ActiveAlert[]>([])
 const actionable = computed(() => active.value.filter((a) => a.level !== 'info'))
 const hints = computed(() => active.value.filter((a) => a.level === 'info'))
 const lastRun = ref<Awaited<ReturnType<typeof alertsApi.evaluate>>['data'] | null>(null)
+// 告警事件流水（P29 / #32「事后能翻账」）：来自 GET /alerts 的 history 字段
+const history = ref<AlertEvent[]>([])
 const metricsPreview = ref('')
 const metricsLoading = ref(false)
 
@@ -290,6 +333,22 @@ function ruleLabel(rule: string) {
   return ALERT_RULES.find((r) => r.rule === rule)?.label || rule
 }
 
+const historyColumns = [
+  { title: '动作', key: 'action', width: 90 },
+  { title: '规则', key: 'rule', width: 130 },
+  { title: '对象', key: 'object', width: 170 },
+  { title: '触发', key: 'trigger', width: 70 },
+  { title: '时刻', key: 'at', width: 170 },
+]
+
+/** 动作文案：fired / silence / resolved 是后端三种结局，不是任意字符串 */
+function historyActionText(action: AlertEvent['action']) {
+  return action === 'fired' ? '触发' : action === 'silence' ? '静默未推' : '已恢复'
+}
+function historyActionColor(action: AlertEvent['action']) {
+  return action === 'fired' ? 'red' : action === 'silence' ? 'orange' : 'green'
+}
+
 // 序号判废：自动刷新 tick 与手动「刷新」可能并发，慢的旧响应后到会把
 // 新一次成功的结果/横幅覆盖回旧状态（save/evaluate 之后紧接着刷新也会打架）
 let loadSeq = 0
@@ -306,6 +365,7 @@ async function load() {
     scheduleMinutes.value = data.schedule_minutes
     scheduleActive.value = data.schedule_active
     active.value = data.active || []
+    history.value = data.history || []
     clearQuietError('ops-alerts')
     loadErr.value = ''
     loaded.value = true

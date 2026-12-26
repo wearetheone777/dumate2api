@@ -41,6 +41,23 @@
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
+- **P29 批：告警事件历史流水（#32「事后能翻账」）（2026-12-27，分支 feat/p29-20261227）**：
+  - P1-2 的 `rate_drift` 告警只存 `alerts-state.json` 的活跃快照，恢复后即删，事后翻不到。
+    补 `data/alert-events.jsonl` 只追加流水：`assess()` 把 **fired / silence / resolved**
+    三种结局都落盘，每条带 `rule`/`object`/`level`/`message`/`ts` 与 `trigger`
+    （`auto`=排程、`manual`=界面点评估，事后区分责任来源）。`silence` 这条是关键——
+    没有它，事后分不清「命中但静默窗内没推」与「根本没命中」。
+  - `assess()` 的历史写入**缺省 no-op**，生产上只有路由层（`tick` / 手动评估）显式传入
+    带 trigger 的 recorder——避免直接调用者（含未隔离 `DUMATE_ADMIN_DATA` 的既有测试）
+    往真实 `data/` 落盘（TEST-INDEX 的污染红线）。`GET /api/admin/alerts` 新增只读
+    `history`（倒序、上限 100）；`storage.js` 登记 `alert-events.jsonl` 为 logs（可删）。
+  - 管理端「运维告警」页新增「告警事件流水」面板（`OpsAlertsView.vue` + `AlertEvent` 类型
+    + mock），三种动作红/橙/绿区分，事后逐条翻账。
+  - **关闭状态行为逐字不变**：P1-2 的自动重测 `enabled` 出厂 false、零外呼未动；本批只加
+    只读历史与界面，不新增到计费探针的网络请求、不改现有响应字段（`history` 是新增字段）。
+  - 补离线测试 `test/unit/p29-alert-history.test.js` 8 项；`node test/run-all.js` 68 项全绿、
+    `verify-release-hygiene` 6/6、`verify-web-invariants` 15/15。详见
+    docs/LANDING-2026-12-27-P29.md。
 - **P26 批：管理端输入面的抛错入口 + 请求错/服务错分类 + 用量统计的 499 口径（2026-12-25，分支 feat/p26-20251225 / .worktrees/feat-p26-20251225）**：
   - 条目①（P25 登记的 router 路径参数同类问题）：盘点 admin 侧「用户输入 → 会抛错的内置函数」共 51 处 `decodeURIComponent`（50 处会把坏编码变 500，含 Cookie 解析与路径段）；新增 `src/admin/qs.js`（`safeDecode` / `decodeParam`），40 处 query/Cookie + `router.find` 全部换掉，`reqlogs` 的实现收口进同一模块；另五类内置函数逐类判死（请求体 JSON.parse 已有 400、磁盘/上游解析全有 catch、`path.*` 有白名单/常量表、`new RegExp` 模式全是常量、`parseInt`/`Date.parse` 不抛）；
   - 条目②（异常封装口径）：`RequestError` + `classifyError` + `router.sendError` 唯一出口——请求体超限 413 `body_too_large`、漏网 URIError 400 `invalid_encoding`，未知异常仍 500 `internal_error`，**字段形状不动**；
