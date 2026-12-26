@@ -10,7 +10,7 @@
 |---|---|---|
 | **P25 新登记：合并读数的 5 秒残余窗口** | P25-2 把 `/v1/usage` 的额度视图改成「`key-quota.json` 落盘账本 + 本进程 pending」，跨进程偏低已消除；但**另一进程最近一个防抖周期（5 秒）内还没落盘的增量**仍看不到（`quota_note` 已如实说明这一点）。彻底消除要让两进程共享内存/实时 IPC，收益远小于引入的复杂度与故障面 | docs/LANDING-2026-12-25-P25.md |
 | **v2.5.1 发版决策** | 17 处角色守卫极性反转已修在本地（v2.5.0 带病发布：admin 写入口点了没反应、viewer 绕过前端守卫）。是否打补丁版 / 何时推送 PR 合并，需用户明确授权；本仓库约定 push/PR/tag 都要用户点头。**issue #34（2026-12-25）就是这条的线上报障**：2.5 版本「导入账号」弹窗点不动、手动贴 cookie 确认无效（`startBrowserLogin`/`saveManual` 在 v2.5.0 里的极性是反的）；P27 已复核并把「修前 17 处 / 修后 0 处」证据写进落地记录 | `docs/LANDING-2026-12-24-P2.md`、`docs/LANDING-2026-12-27-P27.md` |
-| **P2-6 交互窗口节流** | 账号级 90s 窗口 + 同 `session_key` 豁免 + 排队上限。文档要求**先打一次真机探针确认窗口语义（需授权）**；跨进程（网关/管理端）复杂度高，且 P1-1 的闸门只能摊平不能排队 | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-6（本地底稿） |
+| **P2-6 交互窗口节流** | 账号级 90s 窗口 + 同 `session_key` 豁免 + 排队上限。**代码里目前不存在 90s 窗口**（P2-6 未实现，全仓无 90s 请求窗口，唯一的 90s 常量是流式空闲看门狗与 Qoder 内容超时，与节流无关）。P28 批已把 429 的**来源**区分开（`source: upstream/gateway`），让「网关挡的 429」与「上游限流的 429」可分辨；但真正的限速（排队而非直接拒绝）仍需**先打一次真机探针确认窗口语义（需授权）**——窗口多长、按 session 还是按账号、有无豁免，无证据不猜。跨进程（网关/管理端）复杂度高，且 P1-1 的闸门只能摊平不能排队 | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-6（本地底稿）；`docs/LANDING-2026-12-27-P28.md` |
 | **P2-5 剩余真机项** | 四协议入口 + 单模型 + Google countTokens 的未鉴权 401 已补进 `verify-live-smoke.js`（零计费）；真调模型的 `verify-ccswitch.js` 仍只在有网关且 `--live` 时跑，9084 真机冒烟按「在跑才验」跳过 | `docs/TEST-INDEX.md` 的 verify-live-smoke 条 |
 | **能力扩展池**（逐条单独立项，不在当前批次） | 生图参考图 BOS 上传（`bos/upload`，搭子 ASR 侧已有参考实现）、视频分镜 / 首尾帧（`video_elements/async`）、MCP connector 写入侧、IM 桥、记忆库、云端 Agent SSE、企业版（无企业账号无法验证）、新号福利/兑换码（ToS 风险，需单独决策） | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-7 |
 | **非流式 1xx 保活默认值**（P23-1 新） | 实测 python 栈（标准库 http.client → urllib3 → requests）把 102 当最终响应直接结束（200ms 级、正文空，违反 RFC 9110 §15.2），curl / wget / Node http / undici 全部安全。当前缺省**开**（P22 口径），已提供 DUMATE_INFO_KEEPALIVE_NONSTREAM=0 整段关闭且实测有效。是否把默认改为关，取决于部署侧是否服务 python 客户端——需拍板 | docs/LANDING-2026-12-25-P23.md |
@@ -43,6 +43,12 @@
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
+- **P28 批：429 来源标记——区分「我们主动发的 429」与「上游来的 429」（2026-12-27，分支 feat/p28-20261227）**：
+  - issue #35「dumate 只能发一条消息，然后就 429」。离线复现机制：第一次请求撞上游 429 → 账号进本地软冷却 → 第二次请求**没出网**，被 `web-pool.failoverSummary` 的「全池软冷却短路」挡成 429；两条 429 的响应体与日志完全同形，用户分不清是谁限的；
+  - 改法：429 加来源标记（`source: 'upstream'|'gateway'`），出现在响应体（三协议 error 对象）、响应头（`X-Dumate-Rate-Limit-Source`）与埋点（`rate_limit_source` 字段）；`web-pool.failoverSummary` 区分两种 429 的来源；`fallback-web` 合成体带 `source`、透传体不动（P13-2 口径，来源靠头）；`server.js`/`web-gateway.js` 各 429 出口与 key 配额按来源标注；直连通道 provider 池选号失败标 `'gateway'`、上游限流翻译标 `'upstream'`；
+  - 核对结论：**90s 窗口在代码里不存在**（P2-6 未实现）→ 无按 session_key 的豁免或排队；**单账号排队上限恒等于 1**（`maxAttempts=3` 但 `tried` 集合挡住后续，设计行为非 bug）；**闸门确实原样透传上游 429**（chat 透传分支，P13-2 口径），但本地闸门 429 与上游 429 同形才是根因；
+  - 补离线测试 `test/unit/p28-rate-limit-source.test.js`（7 项，先红后绿 6 项）；同步 `contract-matrix` 的 `quota-exceeded-429` spec 与 `assertEnvelope`。验收：`npm test` 2628/2628、`npm run verify` 68 项全绿。
+  详见 docs/LANDING-2026-12-27-P28.md。
 - **P26 批：管理端输入面的抛错入口 + 请求错/服务错分类 + 用量统计的 499 口径（2026-12-25，分支 feat/p26-20251225 / .worktrees/feat-p26-20251225）**：
   - 条目①（P25 登记的 router 路径参数同类问题）：盘点 admin 侧「用户输入 → 会抛错的内置函数」共 51 处 `decodeURIComponent`（50 处会把坏编码变 500，含 Cookie 解析与路径段）；新增 `src/admin/qs.js`（`safeDecode` / `decodeParam`），40 处 query/Cookie + `router.find` 全部换掉，`reqlogs` 的实现收口进同一模块；另五类内置函数逐类判死（请求体 JSON.parse 已有 400、磁盘/上游解析全有 catch、`path.*` 有白名单/常量表、`new RegExp` 模式全是常量、`parseInt`/`Date.parse` 不抛）；
   - 条目②（异常封装口径）：`RequestError` + `classifyError` + `router.sendError` 唯一出口——请求体超限 413 `body_too_large`、漏网 URIError 400 `invalid_encoding`，未知异常仍 500 `internal_error`，**字段形状不动**；

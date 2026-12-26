@@ -23,7 +23,7 @@ const { anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = require('./ant
 const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error');
 const { isAnthropicModelsRequest, toAnthropicModel, anthropicModelErrorBody, sliceAnthropicModels } = require('./anthropic-models');
 const { estimateAnthropicTokens } = require('./anthropic-count');
-const { googleErrorBody, isGooglePath, gatewayErrorBody, upstreamErrorBody, retryAfterHeaders } = require('./protocol-error');
+const { googleErrorBody, isGooglePath, gatewayErrorBody, upstreamErrorBody, retryAfterHeaders, rateLimitSourceHeaders } = require('./protocol-error');
 // P17-3：2xx 的 JSON 还得**带回答内容载体**才算成功（空对象不是空回答，是上游没给）。
 const upstreamShape = require('./upstream-shape');
 const traeRuntime = require('./trae-runtime');
@@ -304,12 +304,18 @@ async function handleOpenAIChat(req, res) {
     // 的语义是**客户端中断**（reqlogs 的 err 判据写着 4xx/5xx/0=中断）——照原样
     // 记会让这类上游失败在请求日志里被读成用户取消，同一类失败三种记法。
     const upStatus = Number(r.status) >= 400 && Number(r.status) <= 599 ? Number(r.status) : 502;
-    logRequest(req, res, startedAt, info, upStatus, null, { error: r.error });
+    // 429 的来源（issue #35）：池的 failoverSummary 已区分「全池软冷却短路（网关挡的）」
+    // 与「所有尝试都吃上游 429」。透传给封套与埋点，客户端与日志能区分是谁限的。
+    const rls = (upStatus === 429 && r.rateLimitSource) ? r.rateLimitSource : '';
+    logRequest(req, res, startedAt, info, upStatus, null, {
+      error: r.error,
+      ...(rls ? { rate_limit_source: rls } : {}),
+    });
     // P13-2：上游失败封套与 9080 同口径——稳定 code + 429 映射 rate_limit_error
     // 并转出 Retry-After（callWithFailover 已给出 retryAfterMs）。
-    const out = upstreamErrorBody(req, req.url, upStatus, r.error);
+    const out = upstreamErrorBody(req, req.url, upStatus, r.error, { source: rls });
     if (r.errors) out.body.error.details = r.errors;
-    return sendJSON(res, out.status, out.body, retryAfterHeaders(r.retryAfterMs));
+    return sendJSON(res, out.status, out.body, { ...retryAfterHeaders(r.retryAfterMs), ...rateLimitSourceHeaders(rls) });
   }
 
   if (!hasUsableUpstreamJson(r)) {
@@ -408,12 +414,17 @@ async function handleAnthropicMessages(req, res) {
   if (!r.ok) {
     // P21-3：同 OpenAI 入口——status 0 归一到 502 再写埋点（0 的语义是客户端中断）
     const upStatus = Number(r.status) >= 400 && Number(r.status) <= 599 ? Number(r.status) : 502;
-    logRequest(req, res, startedAt, info, upStatus, null, { error: r.error });
+    // 429 的来源（issue #35）：池的 failoverSummary 已区分来源，透传给封套与埋点。
+    const rls = (upStatus === 429 && r.rateLimitSource) ? r.rateLimitSource : '';
+    logRequest(req, res, startedAt, info, upStatus, null, {
+      error: r.error,
+      ...(rls ? { rate_limit_source: rls } : {}),
+    });
     // 上游失败按状态码映射 error.type（429→rate_limit_error、排队/超时→overloaded_error…），
     // 不再一律 api_error：客户端靠它决定要不要退避重试。P13-2：补稳定 code 与 Retry-After。
     // req.url 在单测直调 handler 时可能缺省，这里按本 handler 的协议兜底。
-    const out = upstreamErrorBody(req, req.url || '/v1/messages', upStatus, r.error);
-    return sendJSON(res, out.status, out.body, retryAfterHeaders(r.retryAfterMs));
+    const out = upstreamErrorBody(req, req.url || '/v1/messages', upStatus, r.error, { source: rls });
+    return sendJSON(res, out.status, out.body, { ...retryAfterHeaders(r.retryAfterMs), ...rateLimitSourceHeaders(rls) });
   }
 
   if (!hasUsableUpstreamJson(r)) {
@@ -652,9 +663,15 @@ async function handleGoogleGenerate(req, res, pathModel, isStream) {
     // ERR_HTTP_INVALID_STATUS_CODE，响应永远发不出去，客户端拿到空连接
     // （P17 探针实测 8s 超时、0 字节）。0/非法一律按 502 处理。
     const upStatus = Number(r.status) >= 400 && Number(r.status) <= 599 ? Number(r.status) : 502;
-    logRequest(req, res, startedAt, info, upStatus, null, { error: r.error });
+    // 429 的来源（issue #35）：池的 failoverSummary 已区分来源，透传给封套与埋点。
+    const rls = (upStatus === 429 && r.rateLimitSource) ? r.rateLimitSource : '';
+    logRequest(req, res, startedAt, info, upStatus, null, {
+      error: r.error,
+      ...(rls ? { rate_limit_source: rls } : {}),
+    });
     // P13-2：Google 形状不变（error.code 是 HTTP 数值），补 429 的 Retry-After。
-    return sendJSON(res, upStatus, googleErrorBody(upStatus, r.error), retryAfterHeaders(r.retryAfterMs));
+    return sendJSON(res, upStatus, googleErrorBody(upStatus, r.error, rls),
+      { ...retryAfterHeaders(r.retryAfterMs), ...rateLimitSourceHeaders(rls) });
   }
 
   if (!hasUsableUpstreamJson(r)) {
@@ -781,13 +798,18 @@ const server = http.createServer(async (req, res) => {
       const verdict = keysvc.validate(key, reqlog.clientIP(req), validateModel, reqChannel, { quotaExempt });
       if (!verdict.ok) {
         // 配额超限 429 化（与 9080 同口径）：客户端对 429 自动退避重试
+        // 来源标记（issue #35）：本网关 Key 配额闸门主动挡的 → 'gateway'。
         if (verdict.reason === 'quota_exceeded') {
           logReject(429, 'quota_exceeded');
           return sendProtocolError(req, res, url, 429, {
             message: `Daily quota exceeded: ${verdict.detail}`,
             code: 'quota_exceeded',
+            source: 'gateway',
             extra: { reset_at: verdict.reset_at },
-            headers: { 'Retry-After': String(Math.max(1, Math.ceil((Number(verdict.reset_at) - Date.now()) / 1000))) },
+            headers: {
+              'Retry-After': String(Math.max(1, Math.ceil((Number(verdict.reset_at) - Date.now()) / 1000))),
+              ...rateLimitSourceHeaders('gateway'),
+            },
           });
         }
         const authStatus = key ? 403 : 401;

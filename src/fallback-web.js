@@ -48,7 +48,7 @@ const accounts = require('./accounts');
 const { parseRetryAfterMs, retryAfterHeader } = require('./retry-after');
 // P17-2：自拼的失败体必须带与 9084 同一份稳定 code（upstreamFailureCode），
 // 否则同一类失败在「上游给了 body」与「上游没给 body」两种情况下 code 有无不一致。
-const { upstreamFailureCode } = require('./protocol-error');
+const { upstreamFailureCode, rateLimitSourceHeaders } = require('./protocol-error');
 // P17-3：2xx 但缺内容载体（空对象）不是空回答，是上游没给——不许当成功转发。
 const upstreamShape = require('./upstream-shape');
 
@@ -154,14 +154,17 @@ function callWebPool(body, opts = {}) {
   let httpStatus = 0;
   let httpRetryAfterMs = 0;
   const SNIFF_CAP = 64 * 1024;
-  const errorHeaders = (ms = httpRetryAfterMs) => ({
+  // errorHeaders：失败响应的头集合。`source` 只在 429 时出现（issue #35），
+  // 让客户端与日志能区分「上游来的 429」与「本网关闸门挡的 429」。
+  const errorHeaders = (ms = httpRetryAfterMs, source = '') => ({
     'content-type': 'application/json',
     ...retryAfterHeader(ms),
     ...(Number(ms) > 0 ? { 'X-Dumate-Cooldown-Ms': String(Math.round(Number(ms))) } : {}),
+    ...rateLimitSourceHeaders(source),
   });
-  const releaseSniff = (code) => {
+  const releaseSniff = (code, source = '') => {
     const finalCode = httpStatus >= 400 ? httpStatus : code;
-    if (finalCode >= 400) emitter.headers = errorHeaders();
+    if (finalCode >= 400) emitter.headers = errorHeaders(httpRetryAfterMs, source);
     settle(finalCode);
     pushedAny = true;
     sniffing = false;
@@ -172,7 +175,9 @@ function callWebPool(body, opts = {}) {
     if (sniff.length > SNIFF_CAP) return releaseSniff(502);
     try {
       JSON.parse(sniff);
-      releaseSniff(statusFromBodyError(sniff, httpStatus));
+      // 嗅探出的 429 来自上游错误体（HTTP 200 + body rate_limit 码）→ 来源是上游。
+      releaseSniff(statusFromBodyError(sniff, httpStatus),
+        statusFromBodyError(sniff, httpStatus) === 429 ? 'upstream' : '');
     } catch (e) { /* JSON 未完，继续攒 */ }
   };
   const onChunkSniff = (chunk) => {
@@ -266,7 +271,10 @@ function callWebPool(body, opts = {}) {
         // Prompt 请求返回 `{"error":...}{"error":...}` 即此因）。
         settle(r.status || 502);
         const retryMs = Number(r.retryAfterMs) > 0 ? Number(r.retryAfterMs) : httpRetryAfterMs;
-        emitter.headers = errorHeaders(retryMs);
+        // 429 的来源（issue #35）：池的 failoverSummary 已区分「全池软冷却短路
+        // （本次没出网，网关挡的）」与「所有尝试都吃上游 429」。透传给头与体。
+        const rls = (emitter.statusCode === 429 && r.rateLimitSource) ? r.rateLimitSource : '';
+        emitter.headers = errorHeaders(retryMs, rls);
         if (cloudBody.stream && pushedAny && r.idleTimeout) {
           // 已开始转发但上游随后空闲超时：交给翻译器/处理器自己的错误收尾，
           // 不能伪造正常 end（Responses/Anthropic 会以为回合正常完成）。
@@ -294,6 +302,9 @@ function callWebPool(body, opts = {}) {
                 message: r.error || 'web fallback failed',
                 type: synthCode === 'rate_limit_exceeded' ? 'rate_limit_error' : 'api_error',
                 code: synthCode,
+                // 429 且来源明确时带 source（issue #35）；透传上游体时不注入，
+                // 来源由响应头表达，体保持逐字节透传。
+                ...(rls ? { source: rls } : {}),
               },
             }));
         }

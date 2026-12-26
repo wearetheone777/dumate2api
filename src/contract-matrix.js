@@ -78,20 +78,26 @@ function assertEnvelope(protocol, res, spec) {
     const expectKeys = ['message', 'type'];
     if (spec.code !== undefined) expectKeys.push('code');
     if (spec.resetAt) expectKeys.push('reset_at');
+    // 429 的来源标记（issue #35）：只在 spec.source 给了时才允许该键出现。
+    if (spec.source) expectKeys.push('source');
     assert.deepStrictEqual(Object.keys(e).sort(), expectKeys.sort(), `${label}: Anthropic error 键集合`);
     assert.strictEqual(e.type, spec.anthType, `${label}: Anthropic error.type`);
     checkMessage(e.message);
     if (spec.code !== undefined) assert.strictEqual(e.code, spec.code, `${label}: Anthropic error.code`);
     if (spec.resetAt) assert.ok(Number.isFinite(e.reset_at) && e.reset_at > Date.now(), `${label}: reset_at 应为未来时间戳`);
+    if (spec.source) assert.strictEqual(e.source, spec.source, `${label}: Anthropic error.source`);
     return body;
   }
   if (shape === 'google') {
     assert.deepStrictEqual(Object.keys(body).sort(), ['error'], `${label}: Google 顶层键`);
     const e = body.error;
-    assert.deepStrictEqual(Object.keys(e).sort(), ['code', 'message', 'status'], `${label}: Google error 键集合`);
+    const expectKeys = ['code', 'message', 'status'];
+    if (spec.source) expectKeys.push('source');
+    assert.deepStrictEqual(Object.keys(e).sort(), expectKeys.sort(), `${label}: Google error 键集合`);
     assert.strictEqual(e.code, spec.status, `${label}: Google error.code`);
     assert.strictEqual(e.status, spec.googleStatus, `${label}: Google error.status`);
     checkMessage(e.message);
+    if (spec.source) assert.strictEqual(e.source, spec.source, `${label}: Google error.source`);
     return body;
   }
   assert.strictEqual(body.type, undefined, `${label}: OpenAI 形状不得带顶层 type`);
@@ -101,11 +107,13 @@ function assertEnvelope(protocol, res, spec) {
   const expectKeys = ['message', 'type'];
   if (spec.code !== undefined) expectKeys.push('code');
   if (spec.resetAt) expectKeys.push('reset_at');
+  if (spec.source) expectKeys.push('source');
   assert.deepStrictEqual(Object.keys(e).sort(), expectKeys.sort(), `${label}: OpenAI error 键集合`);
   assert.strictEqual(e.type, spec.oaiType, `${label}: OpenAI error.type`);
   checkMessage(e.message);
   if (spec.code !== undefined) assert.strictEqual(e.code, spec.code, `${label}: OpenAI error.code`);
   if (spec.resetAt) assert.ok(Number.isFinite(e.reset_at) && e.reset_at > Date.now(), `${label}: reset_at 应为未来时间戳`);
+  if (spec.source) assert.strictEqual(e.source, spec.source, `${label}: OpenAI error.source`);
   return body;
 }
 

@@ -468,6 +468,8 @@ async function send(payload, onChunk, opts = {}) {
   if (errors.length && errors.every((x) => x.throttled)) {
     err.statusCode = 429;
     err.throttled = true;
+    // 429 的来源（issue #35）：上游回了限流（信封 10605），我们是翻译不是拦截 → 'upstream'。
+    err.rateLimitSource = 'upstream';
     // 带上最近一次限流的冷却时刻 → server.js 会翻译成 Retry-After 头，
     // 客户端退避时长才能对齐上游节奏，而不是盲退避。
     try {
@@ -482,6 +484,8 @@ async function send(payload, onChunk, opts = {}) {
     // 而额度/模型条件是「换号/换模型/等重置」能解的，429 才让客户端退避重试。
     err.statusCode = 429;
     err.quotaOrModel = true;
+    // 来源同上：条件来自上游（额度/模型），我们是翻译 → 'upstream'。
+    err.rateLimitSource = 'upstream';
     try {
       const av = channelPool.availability(CHANNEL, usable, { model, key: opts.key });
       if (av && av.nextInMs > 0) err.retryAfterMs = av.nextInMs;

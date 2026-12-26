@@ -1363,7 +1363,8 @@ async function send(payload, onChunk, opts = {}) {
         if (!sel) {
           const av2 = channelPool.availability(CHANNEL, usable, { model, key: opts.key });
           if (av2.softOnly && av2.nextInMs > 0 && errors.every((x) => x.throttled)) {
-            throw throttleError(av2.nextInMs);
+            // 所有账号都吃了上游限流（本次出了网）→ 'upstream'。
+            throw throttleError(av2.nextInMs, 'upstream');
           }
           break;
         }
@@ -1416,7 +1417,8 @@ function noAccountError(usable, model, opts = {}) {
     // 也不保证放行，而**在入口干等只是把这段时间加进用户等待**——实测首条
     // 请求因此耗到 27 秒。冷却本身已经降到 5 秒（QUEUE_THROTTLE_COOLDOWN_MS），
     // 客户端拿到 429 后自己的退避往往就跨过了它；真要等，交还客户端更透明。
-    return throttleError(av.nextInMs);
+    // 池选号失败，本次请求没出网、网关挡的 → 'gateway'（与上游限流区分）。
+    return throttleError(av.nextInMs, 'gateway');
   }
   const err = new Error('Qoder 没有可用账号（全部处于冷却/禁用/在途满，可到管理端账号池复活）');
   err.statusCode = 503;
@@ -1427,12 +1429,18 @@ function noAccountError(usable, model, opts = {}) {
  * 429：上游在排队/限流，让客户端等一会儿重试。
  * Codex 与 Claude Code 对 429 会自动退避重试，对 403/502 只当硬失败，
  * 所以这个状态码本身就是「还可救」的信号。
+ *
+ * @param {number} nextInMs 冷却剩余毫秒
+ * @param {'upstream'|'gateway'} [source] 429 的来源（issue #35）：
+ *   'upstream' = 所有账号都吃了上游限流（本次出了网）；
+ *   'gateway'  = 池选号失败，本次没出网、网关挡的。不标则与上游 429 无法区分。
  */
-function throttleError(nextInMs) {
+function throttleError(nextInMs, source = 'upstream') {
   const err = new Error(`Qoder 上游限流，全部账号排队中（${Math.ceil(nextInMs / 1000)} 秒后可重试）`);
   err.statusCode = 429;
   err.throttled = true;
   err.retryAfterMs = nextInMs;
+  if (source === 'upstream' || source === 'gateway') err.rateLimitSource = source;
   return err;
 }
 

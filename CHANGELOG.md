@@ -10,6 +10,15 @@
 
 ### Fixed
 
+- **P28 批：429 来源标记——区分「我们主动发的 429」与「上游来的 429」（2026-12-27，issue #35）**：
+  - 背景：issue #35「dumate 只能发一条消息，然后就 429」。离线复现的机制是——第一次请求撞上游 429 → 账号进本地软冷却 → 第二次请求**根本没出网**，被 `web-pool.failoverSummary` 的「全池软冷却短路」挡成 429。两条 429 的响应体形状（`type:'rate_limit_error'`/`code:'rate_limit_exceeded'`）与请求日志（`error:'upstream_error'`）完全一样，用户与排障的人分不清「上游限我」还是「我自己拦的」；
+  - 改法：新增 429 来源标记，判据只有两个值——`upstream`（429 条件来自上游响应，我们透传或翻译）与 `gateway`（本网关闸门生成，本次没收到上游 429：全池软冷却短路、Key 每日配额、直连通道池选号失败）。标记出现在三处：**响应体**（429 的 error 对象加 `source` 字段，OpenAI/Anthropic/Google 三形状）、**响应头**（`X-Dumate-Rate-Limit-Source`）、**埋点**（`requests.jsonl` 的 429 行加 `rate_limit_source`）。**只给 429 加**，其它状态码不引入新字段；
+  - 落点：`protocol-error.js`（`upstreamErrorBody`/`gatewayErrorBody`/`googleErrorBody` 支持可选 `source`，新增 `rateLimitSourceField`/`rateLimitSourceHeaders`）；`web-pool.js` 的 `failoverSummary` 区分两种 429 的来源；`fallback-web.js` 合成体带 `source`、透传体不动（P13-2 口径，来源由响应头表达）；`server.js` 的 chat 透传分支加来源头、三协议入口传 `source:'upstream'`、key 配额传 `source:'gateway'`、`respondDirectError` 透传 provider 的 `rateLimitSource`；9084（`web-gateway.js`）三个 handler 与 key 配额同口径；直连通道 provider（千问/TRAE/Qoder/WorkBuddy）池选号失败标 `'gateway'`、上游限流翻译标 `'upstream'`；
+  - 设计取舍：透传上游错误体的分支**体保持逐字节透传**（P13-2 口径不动），来源改由响应头表达；只有自拼的 429 体才注入 `source` 字段，避免第二套形状；非 429 的封套形状一字未动；
+  - 任务点名的四项核对结论：**90s 窗口在代码里不存在**（P2-6 未实现，全仓无 90s 请求窗口，唯一的 90s 常量是流式空闲看门狗与 Qoder 内容超时，与节流无关）→ 无按 session_key 的豁免或排队；**单账号排队上限恒等于 1**（`maxAttempts=3` 但 `tried` 集合挡住后续，实测只尝试 1 次，是设计行为非 bug）；**闸门确实把上游 429 原样透传**（chat 透传分支，P13-2 口径），但本地闸门的 429 与上游 429 同形才是用户分不清的根因；
+  - 补离线测试 `test/unit/p28-rate-limit-source.test.js`（7 项，先红后绿：6 项在未修复代码上红），含核心路径复现、`failoverSummary` 来源判据、fallback-web 透传/合成、单账号排队上限、`upstreamErrorBody` 字段边界；同步更新 `test/contract-matrix.test.js` 的 `quota-exceeded-429` spec（加 `source:'gateway'` 与来源头断言）与 `src/contract-matrix.js` 的 `assertEnvelope`（支持可选 `source` 键）；
+  - 验收：`npm test` 2628/2628 通过；`npm run verify` 68 项全绿（第一次跑有 1 项 `p21-info-keepalive` 时序 flaky，单跑绿、重跑全绿，本批未触及保活代码，非回归）。
+  详见 docs/LANDING-2026-12-27-P28.md。
 - **P27 批：issue #34 —— 2.5 账号导入点不动（角色守卫极性）与 1.0 签到失败（上游版本闸门）（2026-12-27）**：
   - 条目①（2.5「导入账号」弹窗点不动 / 手动贴 cookie 确认无效）：**确认是 P2 的 17 处角色守卫极性反转**（`readonly = computed(() => !isAdmin.value)`，守卫却写成 `if (!readonly.value) return`——admin 被自己的守卫早退，viewer 反而放行），随 **v2.5.0 带病发布**；本地 develop 的 `3164fae` 已修，**未发版**。issue 报的两处正是 v2.5.0 的 `startBrowserLogin`（浏览器登录窗口）与 `saveManual`（手动粘贴确认）。本批**不改前端**（避免同一事实两份）：用 v2.5.0 tag 文件跑规则 E 得 **14+3=17** 处（红），当前 develop **0** 处（绿），回归由既有 `verify-web-invariants.js` 规则 D/E 守着并带注入式自检；
   - 条目②（1.0 签到失败，12-14 后开始）：**定性为上游变更、不是本地 bug**——上游给 `POST /api/dumate/points/loginBonus` 加了客户端版本闸门，web 形状头回 **410105**「您当前版本无法参加此活动」（2026-12-21 真机 A/B：web 头与 6 个单变量全 410105，整套桌面头才 code 0；issue #30 同文案）。修复在 `f31254c`，**v2.4.0 起**才有，1.0 不含，本地无法修复、只能升级。本批做**可观测化**：`claimLoginBonus` 失败带出业务码 `code` 与已知码提示 `hint`（`CHECKIN_ERROR_HINTS` 只登记实测过的 410105，提示「要升级的是本网关 ≥v2.4.0 或调 `DUMATE_DESKTOP_VERSION`」）；签到路径把 `error_code` 写进活动记录与接口返回、错误文案拼上「上游业务码 N；提示」；transport 失败不写 0、未登记码不编解释、成功路径与文案逐字不变。

@@ -12,7 +12,7 @@
 //   2. safeSendErrorJSON：headersSent 后不得再 writeHead。旧代码直接调 sendJSON，
 //      dispatchDirect 的注释却写着「由它内部吞」——实际会抛 ERR_HTTP_HEADERS_SENT。
 'use strict';
-const { upstreamErrorBody, retryAfterHeaders } = require('./protocol-error');
+const { upstreamErrorBody, retryAfterHeaders, rateLimitSourceHeaders } = require('./protocol-error');
 
 /**
  * 直连通道失败的响应描述。
@@ -20,12 +20,21 @@ const { upstreamErrorBody, retryAfterHeaders } = require('./protocol-error');
  * @param {number} status 上游给出的状态码（缺省 502）
  * @param {string} message 上游错误文案
  * @param {number} [retryAfterMs] 上游给的等待时长（仅 429/503 常见）
+ * @param {string} [source] 429 的来源（'upstream' / 'gateway'，issue #35）。
+ *   直连通道的 429 有两种成因：池选号失败（本次没出网，网关挡的 → 'gateway'）
+ *   与上游限流翻译（上游回了限流 → 'upstream'）。不标则与上游 429 无法区分。
  * @returns {{status:number, body:object, headers:object|null}}
  */
-function directErrorResponse(req, status, message, retryAfterMs) {
+function directErrorResponse(req, status, message, retryAfterMs, source) {
   const url = (req && req.url) || '';
-  const out = upstreamErrorBody(req, url, status, message);
-  return { status: out.status, body: out.body, headers: retryAfterHeaders(retryAfterMs) };
+  const out = upstreamErrorBody(req, url, status, message, { source });
+  // 无 Retry-After 且无来源头时保持 null（既有口径：不编造头）。
+  const ra = retryAfterHeaders(retryAfterMs);
+  const rls = rateLimitSourceHeaders(source);
+  const hasRa = ra && Object.keys(ra).length > 0;
+  const hasRls = rls && Object.keys(rls).length > 0;
+  const headers = (hasRa || hasRls) ? { ...(ra || {}), ...(rls || {}) } : null;
+  return { status: out.status, body: out.body, headers };
 }
 
 /**
