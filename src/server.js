@@ -5,7 +5,7 @@ const { mapModel, anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = requ
 const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error');
 const { isAnthropicModelsRequest, toAnthropicModel, anthropicModelErrorBody, sliceAnthropicModels } = require('./anthropic-models');
 const { estimateTokens, estimateAnthropicTokens } = require('./anthropic-count');
-const { googleErrorBody, googleErrorStatus, isGooglePath, gatewayErrorBody, routeGroupErrorBody, upstreamErrorBody } = require('./protocol-error');
+const { googleErrorBody, googleErrorStatus, isGooglePath, gatewayErrorBody, routeGroupErrorBody, upstreamErrorBody, rateLimitSourceHeaders } = require('./protocol-error');
 const { buildKeyUsage } = require('./key-usage');
 const { googleToOpenAI, openAIToGoogle, translateStreamToGoogle, estimateGoogleTokens,
   normalizeEmbedModel, parseGoogleEmbedRequest, openAIEmbedToGoogle, toGoogleModel } = require('./google');
@@ -638,7 +638,14 @@ async function handleDirectChannel(req, res, payload, route, ctx) {
 function respondDirectError(req, res, startedAt, info, e) {
   const status = (e && e.statusCode) || 502;
   const message = (e && e.message) || 'upstream error';
-  logRequest(req, res, startedAt, info, status, null, { error: message });
+  // 429 的来源（issue #35）：直连通道的 429 有两种成因——池选号失败（本次没出网，
+  // 网关挡的 → 'gateway'）与上游限流翻译（上游回了限流 → 'upstream'）。provider
+  // 在构造 429 时已把 `rateLimitSource` 标在错误上，这里透传给封套与埋点。
+  const rls = (status === 429 && e && e.rateLimitSource) ? e.rateLimitSource : '';
+  logRequest(req, res, startedAt, info, status, null, {
+    error: message,
+    ...(rls ? { rate_limit_source: rls } : {}),
+  });
   // 429 必须带 Retry-After：上游限流时**自己说了要等多久**
   // （retryAfterSeconds / waitTime，见 upstream-errors.throttleRetryMs）。
   // 不带给客户端，它就只能盲退避——退不够会再撞一次限流（加深冷却），
@@ -648,7 +655,7 @@ function respondDirectError(req, res, startedAt, info, e) {
   //   - Google 路径（/v1beta）没有数字 `code` 与 `status`，Gemini SDK 无法判可重试。
   // 封套与 Retry-After 都走 protocol-error 的单一实现（与其它上游失败出口同源）。
   // P16-3：headersSent 后 safeSendErrorJSON 只收尾、不再 writeHead（旧代码在这里抛错）。
-  const out = directErrorResponse(req, status, message, e && e.retryAfterMs);
+  const out = directErrorResponse(req, status, message, e && e.retryAfterMs, rls);
   return safeSendErrorJSON(res, out, sendJSON);
 }
 
@@ -2490,11 +2497,18 @@ async function handleOpenAIChat(req, res) {
           logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_too_large' });
           return sendUpstreamTooLarge(res);
         }
-        logRequest(req, res, startedAt, info, status, null, { error: 'upstream_error' });
+        // 429 的来源（issue #35）：这条分支的 429 一定来自上游响应（错误体原样透传），
+        // 体不动（P13-2 口径），来源由响应头与埋点表达，客户端与日志能与「网关自己挡的 429」区分。
+        const rls = status === 429 ? 'upstream' : '';
+        logRequest(req, res, startedAt, info, status, null, {
+          error: 'upstream_error',
+          ...(rls ? { rate_limit_source: rls } : {}),
+        });
         res.writeHead(status, {
           'Content-Type': 'application/json',
           ...(res._cors || {}),
           ...retryHeadersFromResponse(upstreamRes),
+          ...rateLimitSourceHeaders(rls),
           'Content-Length': Buffer.byteLength(data),
         });
         res.end(data);
@@ -2866,12 +2880,18 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
           logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_too_large' });
           return sendUpstreamTooLarge(res, req, '/v1beta:generateContent');
         }
-        logRequest(req, res, startedAt, info, upstreamRes.statusCode, null, { error: 'upstream_error' });
+        const status = upstreamRes.statusCode;
+        // 429 的来源（issue #35）：这条分支的 429 来自上游响应 → 'upstream'。
+        const rls = status === 429 ? 'upstream' : '';
+        logRequest(req, res, startedAt, info, status, null, {
+          error: 'upstream_error',
+          ...(rls ? { rate_limit_source: rls } : {}),
+        });
         // P16-2：与 9084 的 Google 上游失败同源（googleErrorBody + Retry-After）。
         // 手写体曾经把 502 映射成 UNKNOWN/INTERNAL，与 googleErrorStatus 的
         // 「5xx → UNAVAILABLE（可重试）」漂移。
-        const out = upstreamErrorBody(req, req.url, upstreamRes.statusCode, 'Upstream error: ' + data.substring(0, 300));
-        sendJSON(res, out.status, out.body, retryHeadersFromResponse(upstreamRes));
+        const out = upstreamErrorBody(req, req.url, status, 'Upstream error: ' + data.substring(0, 300), { source: rls });
+        sendJSON(res, out.status, out.body, { ...retryHeadersFromResponse(upstreamRes), ...rateLimitSourceHeaders(rls) });
       });
     }
 
@@ -3022,7 +3042,13 @@ async function handleOpenAIResponses(req, res) {
           logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_too_large' });
           return sendUpstreamTooLarge(res);
         }
-        logRequest(req, res, startedAt, info, upstreamRes.statusCode || 502, null, { error: 'upstream_error' });
+        const status = upstreamRes.statusCode || 502;
+        // 429 的来源（issue #35）：这条分支的 429 来自上游响应 → 'upstream'。
+        const rls = status === 429 ? 'upstream' : '';
+        logRequest(req, res, startedAt, info, status, null, {
+          error: 'upstream_error',
+          ...(rls ? { rate_limit_source: rls } : {}),
+        });
         // P13-2：与 Anthropic 入口同一份消息提取与稳定 code（429→rate_limit_error）。
         let msg = 'Upstream error';
         try {
@@ -3033,8 +3059,8 @@ async function handleOpenAIResponses(req, res) {
           else if (j && typeof j.message === 'string') msg = j.message;
         } catch (e) { /* 非 JSON 保留通用文案 + 截断原文 */ }
         if (msg === 'Upstream error' && data.trim()) msg = 'Upstream error: ' + data.trim().slice(0, 300);
-        const out = upstreamErrorBody(req, req.url, upstreamRes.statusCode || 502, msg);
-        sendJSON(res, out.status, out.body, retryHeadersFromResponse(upstreamRes));
+        const out = upstreamErrorBody(req, req.url, status, msg, { source: rls });
+        sendJSON(res, out.status, out.body, { ...retryHeadersFromResponse(upstreamRes), ...rateLimitSourceHeaders(rls) });
       });
     }
 
@@ -3183,10 +3209,15 @@ async function handleAnthropicMessages(req, res) {
           else if (j && typeof j.message === 'string') msg = j.message;
         } catch (e) { /* 非 JSON 保留通用文案 + 截断原文 */ }
         if (msg === 'Upstream error' && data.trim()) msg = 'Upstream error: ' + data.trim().slice(0, 300);
-        logRequest(req, res, startedAt, info, status, null, { error: 'upstream_error' });
+        // 429 的来源（issue #35）：这条分支的 429 来自上游响应 → 'upstream'。
+        const rls = status === 429 ? 'upstream' : '';
+        logRequest(req, res, startedAt, info, status, null, {
+          error: 'upstream_error',
+          ...(rls ? { rate_limit_source: rls } : {}),
+        });
         // P13-2：三入口同一份封套 helper（补稳定 code）。
-        const out = upstreamErrorBody(req, req.url || '/v1/messages', status, msg);
-        sendJSON(res, out.status, out.body, retryHeadersFromResponse(upstreamRes));
+        const out = upstreamErrorBody(req, req.url || '/v1/messages', status, msg, { source: rls });
+        sendJSON(res, out.status, out.body, { ...retryHeadersFromResponse(upstreamRes), ...rateLimitSourceHeaders(rls) });
       });
     }
 
@@ -3857,13 +3888,19 @@ const server = http.createServer(async (req, res) => {
       if (!verdict.ok) {
         // 配额超限是 429（客户端自动退避，本地零点重置），不是 403——
         // 403 会让客户端当硬失败直接放弃。
+        // 来源标记（issue #35）：这是本网关的 Key 每日配额闸门主动挡的，
+        // 本次请求没有出网 → 'gateway'，与「上游来的 429」区分开。
         if (verdict.reason === 'quota_exceeded') {
           logReject(429, 'quota_exceeded');
           return sendGatewayError(req, res, url, 429, {
             message: `Daily quota exceeded: ${verdict.detail}`,
             code: 'quota_exceeded',
+            source: 'gateway',
             extra: { reset_at: verdict.reset_at },
-            headers: { 'Retry-After': String(Math.max(1, Math.ceil((Number(verdict.reset_at) - Date.now()) / 1000))) },
+            headers: {
+              'Retry-After': String(Math.max(1, Math.ceil((Number(verdict.reset_at) - Date.now()) / 1000))),
+              ...rateLimitSourceHeaders('gateway'),
+            },
           });
         }
         const status = key ? 403 : 401;

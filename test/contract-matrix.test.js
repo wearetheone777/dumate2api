@@ -306,8 +306,11 @@ const SCENARIOS = [
       const body = cm.assertEnvelope(protocol, second, {
         status: 429, oaiType: 'rate_limit_error', anthType: 'rate_limit_error',
         message: 'Daily quota exceeded: 今日请求数 1/1 已达上限',
-        code: 'quota_exceeded', resetAt: true,
+        code: 'quota_exceeded', resetAt: true, source: 'gateway',
       });
+      // 429 的来源标记（issue #35）：Key 配额是本网关闸门挡的，必须与上游 429 区分。
+      assert.strictEqual(second.headers['x-dumate-rate-limit-source'], 'gateway',
+        '429 必须带 X-Dumate-Rate-Limit-Source: gateway');
       const retry = Number(second.headers['retry-after']);
       assert.ok(Number.isInteger(retry) && retry >= 1 && retry <= 86400, 'Retry-After 应为 1..86400 秒的整数：' + second.headers['retry-after']);
       const now = new Date();

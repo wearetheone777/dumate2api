@@ -451,6 +451,12 @@ function allCoolingInfo() {
  *   - 全部 429 → 429（不再折叠成 502）+ 最早可重试时长；
  *   - 全部流式空闲超时 → 504（让客户端知道是超时，不是坏网关）；
  *   - 其余保持旧口径 502 / 503。
+ *
+ * **429 的来源标记（issue #35）**：两种 429 的成因不同，必须分开——
+ *   - `errors` 为空 + 全池软冷却短路：**本次请求一个字节都没发给上游**，
+ *     是本网关的闸门挡的 → `rateLimitSource: 'gateway'`；
+ *   - `errors` 全为 429：每个账号都真打了上游、上游回了 429 → `rateLimitSource: 'upstream'`。
+ * 不标记时，用户与日志分不清「上游限我」还是「我自己拦的」（issue #35 的根因）。
  */
 function failoverSummary(errors, triedSize) {
   if (!errors.length) {
@@ -461,6 +467,7 @@ function failoverSummary(errors, triedSize) {
         error: '没有可用账号（全部处于限流冷却中）',
         retryAfterMs: cooling.retryAfterMs,
         errors, attempts: triedSize,
+        rateLimitSource: 'gateway',
       };
     }
     return { ok: false, status: 503, error: '没有可用账号（全部禁用或冷却中）', errors, attempts: triedSize };
@@ -473,6 +480,7 @@ function failoverSummary(errors, triedSize) {
       error: '所有账号均被限流',
       ...(list.length ? { retryAfterMs: Math.min(...list) } : {}),
       errors, attempts: triedSize,
+      rateLimitSource: 'upstream',
     };
   }
   const allTimeout = errors.every((e) => e.idleTimeout || e.status === 504);

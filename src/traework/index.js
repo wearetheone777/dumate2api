@@ -902,6 +902,8 @@ async function runSendOnce(payload, onChunk, opts = {}) {
     err.statusCode = 429;
     err.throttled = true;
     err.retryAfterMs = av.nextInMs;
+    // 429 的来源（issue #35）：池选号失败，本次请求没出网，网关挡的 → 'gateway'。
+    err.rateLimitSource = 'gateway';
   } else {
     err = new Error('traework 没有可用账号（全部处于冷却/禁用/在途满，可到管理端账号池复活）');
     err.statusCode = 503;
