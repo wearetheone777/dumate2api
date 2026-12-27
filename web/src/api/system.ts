@@ -9,6 +9,8 @@ export interface SystemStatus {
   gateway: {
     port: number
     online: boolean
+    /** 全站暂停（/health 的 gatewayPaused）；网关不在线时为 null */
+    paused: boolean | null
     upstream_port: number | null
     upstream_managed: boolean
     source: string

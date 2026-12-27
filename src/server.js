@@ -3657,6 +3657,12 @@ const server = http.createServer(async (req, res) => {
         // 鉴权强制开启（2026-11-01），恒 true。保留字段是为了管理端探测
         // 逻辑不变（它读不到网关进程的环境变量，只能读这里）。
         require_key: true,
+        // 全站暂停状态（P37，与下方暂停闸门同一份热配置）：/health 只**如实
+        // 报状态**，不改 status 也不改状态码——liveness 探针要能确认「进程在」，
+        // 暂停是数据面的事（/v1 回 503 service_paused）。监控要告警暂停就自己
+        // 读这个字段，别让探针把「暂停」当「进程死了」重启。
+        // 每请求现读（trae-runtime 按 mtime 失效重读），不是启动快照。
+        gatewayPaused: traeRuntime.Load().gatewayPaused === true,
         // 通道状态：搭子是主链路，千问是可选。分开报，便于一眼看出
         // 「qwen/ 请求会在哪一步失败」。千问是进程内直连，没有端口，
         // 所以报的是 wasm 版本与登录态而不是 port。

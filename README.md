@@ -80,12 +80,14 @@ pnpm admin                 # 管理端 http://127.0.0.1:9081（另开终端）
 自检：
 
 ```bash
-curl http://127.0.0.1:9080/health     # 看 channels 里各通道的 ready 状态
+curl http://127.0.0.1:9080/health     # 看 channels 各通道 ready 与 gatewayPaused（status 恒 ok）
 
 curl http://127.0.0.1:9080/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model":"model-text","messages":[{"role":"user","content":"hello"}]}'
 ```
+
+`/health` 是 **liveness** 语义：只要进程在就回 200 且 `status:"ok"`。管理端全站暂停期间也一样——暂停的可见性是新增的 `gatewayPaused: true`（以及 `/v1` 数据面的 503 `service_paused`），`status` 刻意不跟着变，避免监控把「暂停」当成「进程死了」去重启。监控要告警暂停请自己读这个字段。
 
 **默认凭证来源是网页池**：网关启动时不探测、也不拉起桌面后端。要跑搭子通道，先在管理端「账号管理」登录一个网页账号（或粘贴 cookie）；想用桌面登录态则设 `DUMATE_DUMATE_SOURCE=auto`。千问 / TRAE / Qoder 走 OAuth；WorkBuddy 在「账号管理」页用「浏览器登录」（浏览器只是授权面，token 由上游签发），多账号每个账号各走一遍。全部无需官方客户端。
 
