@@ -88,7 +88,11 @@ async function runOnce(trigger) {
   state.running = true;
   try {
     const targets = accounts.load().accounts.filter((a) => a.enabled);
-    const results = await Promise.all(targets.map((a) => doCheckin(a)));
+    // 并发上限 + 逐条兜底（审计 2026-12-28，#108）：原先 Promise.all 全量并发，
+    // 单号 reject 会拖垮整批定时签到。
+    const { mapLimit } = require('./bulk');
+    const results = await mapLimit(targets, 4, (a) => doCheckin(a)
+      .catch((e) => ({ id: a.id, ok: false, error: e.message })));
     const ok = results.filter((r) => r.ok).length;
     state.last_run_at = Date.now();
     // 记录「今天跑过了」：补跑判定靠它幂等，重启不会重复补
