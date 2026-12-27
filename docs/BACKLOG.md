@@ -19,7 +19,6 @@
 
 | 缺口 | 说明 | 代码位置 |
 |---|---|---|
-| **P26 新登记：非请求面的 `new Date(x).toISOString()`** | `new Date(坏串).toISOString()` 抛 `RangeError: Invalid time value`，会让端点 500。P26 盘点的范围是「URL/query/body 的用户输入」，这两处输入是账号库/保活状态文件（手改坏才触发），按「只修一处稳健性」纪律未改；将来动这两处时顺手加 `Number.isFinite` 守卫即可（`system.js` 已是这个写法） | `src/admin/routes/qwenwork.js:841,842`、`src/admin/routes/keepalive.js:67,68` |
 | **搭子签到的上游版本闸门（P27 核实，2026-12-27）** | 上游对 `POST /api/dumate/points/loginBonus` 按客户端形状放行：web 头（或只加 version/UA/type/xrw/device/csrf 任一单变量）→ **410105**「您当前版本无法参加此活动」，整套桌面头才过（2026-12-21 真机 A/B，原始行在 `data/probe-dumate-checkin-30.json`）。v2.4.0 起 `claimLoginBonus` 已带桌面形状头；`DUMATE_DESKTOP_VERSION` 默认 `1.0.100` 是**模块加载时**读的常量，上游再提门槛时改 env 后要重启网关。失败已可观测（`error_code` + `CHECKIN_ERROR_HINTS` 的 410105 提示）；旧版（<v2.4.0）只能升级 | `src/dumate-web.js` 的 `desktopActivityHeaders` / `claimLoginBonus` / `CHECKIN_ERROR_HINTS` |
 | `/v1/files/upload` 的 `file_uuid` | 需 ACP 会话下发，端点形状可用但对话中无法引用已上传文件 | `src/server.js` 的 `handleFileUpload` |
 | `/v1/voice/polish` 真机 401 | 协议已就绪，上游按账号/灰度开放；开放即用 | `src/qwenwork/voice.js` |
@@ -47,6 +46,11 @@
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 
 ## 已收口（本文件登记，不再重复做）
+- **P32 批：非请求面的 `new Date(x).toISOString()` 空值守卫（2026-12-28，分支 feat/p32-20261227）**：
+  `qwenwork` 的 `GET /status` 与 `keepalive` 的 `GET /health` 两处时间字段加 `Number.isFinite` 守卫
+  （`system.js` 同口径），坏串不再抛 `RangeError`——前者从「整段账号信息丢失 + 通道报错」恢复为
+  「账号信息照常、时间字段 null」，后者从 500 恢复为 200；保留原 falsy→null 语义（0/空串不变）。
+  补 `test/unit/p32-null-timestamp-guard.test.js` 5 项（先红后绿）。详见 docs/LANDING-2026-12-28-P32.md。
 - **CI（Node 22）把 2 个 pending 用例判成 cancelled（2026-12-27，PR #36）**：
   PR #36 两条 CI 均红但汇总 `fail 0 / cancelled 2`。按 CI 口径在 **Node 22（22.24.0）** 稳定复现，定位 `test/unit/body-limit.test.js` 的 `waitForBodyEnd…` 与 `drain()…`：`waitForBodyEnd()` 的兜底计时器是 `unref()` 的（生产上由 socket 持有事件循环），测试假流不占句柄 → Node 22 运行器把「事件循环已空、Promise 仍 pending」判 cancelled（Node 26 不会）。该函数是 P7-C（`58dc55d`，v2.5.0 之后）才加的，属 develop 从未进 CI 的提交，**不是 P27/P28/P29 引入**。修法只动测试：ref'd 保活句柄 + 每例 10s timeout，断言不变。证据与复验命令见 docs/LANDING-2026-12-27-P30.md §10。
 - **P29 批：告警事件历史流水（#32「事后能翻账」）（2026-12-27，分支 feat/p29-20261227）**：
