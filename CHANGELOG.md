@@ -8,6 +8,15 @@
 
 ## [Unreleased]
 
+## [2.5.2] - 2026-12-28
+
+> 自 2.5.1 起 24 个提交（57 文件、+4289/−181）：P33–P38 六批，加上未随 v2.5.1 发布的
+> P31 / P32。核心三件事——**429 冷却不再把一次瞬时限流放大成账号 5 分钟不可用**
+> （P34：容忍一次 + 指数退避 + 网关侧 429 不冷却）；**非流式 1xx 保活默认翻关**
+> （P38，behavior change，需要时显式开）；**可观测性与真机冒烟补齐**（P33 上游
+> `x-ratelimit-*` 落埋点、P37 `/health` 暴露 `gatewayPaused`、P36 `--live` 冒烟覆盖 9084
+> 与四协议错误封套）。另有 P35 / P32 一批时间戳/数值守卫收口。
+
 ### Added
 
 - **P36 批：真机链路补自动化的 `--live` 冒烟（2026-12-28）**：此前 `--live` 集只有真调模型的 `verify-ccswitch.js` 与 9080 的零计费 `verify-live-smoke.js`，9084 入口只验了 `/health` 一条，四协议错误封套在真机上没有任何断言。本批把 `verify-live-smoke.js` 的未鉴权段强化为**逐协议断言错误封套**（OpenAI 路径含 Google 401——P5 刻意保持 OpenAI 形状——的 `error.type='authentication_error'` + `error.code='unknown_key'`；Anthropic 路径 `/v1/messages`、裸 `/messages`、带 `anthropic-version` 的 `/v1/models` 的 `type:'error'` 信封；两者都断言 **401 不得带 `error.source`**，source 只在 429 出现），并新增 `test/verify-web-gateway-live.js` 覆盖 9084 遗留入口：独立端口闸门（`--port` > `DUMATE_WEB_GATEWAY_PORT` > 9084）、`/health` 身份、鉴权 401 封套、`/v1/models` 与 `/v1beta/models` 同源、Anthropic Models 分页形状，全部零计费；**9084 默认不强制鉴权，所以先用无鉴权 `GET /v1/models` 探闸门，返回 200 时只读清单、一个 POST 都不发**（避免真打上游）。`test/helpers/live-gate.js` 新增 9084 独立目标（`hostEnv` 支持），`run-all --live` 下 9080/9084 互不拖累、未监听各自 skip。补离线自证 `test/unit/web-gateway-live-smoke.test.js`（5 项，含「鉴权未启用时 POST 计数必须为 0」与封套写错必须红）并扩展 `test/unit/live-smoke.test.js`。验收：`npm test` 2675/2675、`npm run verify` 68/68；`--live` 在临时 9080/9084 实例上分别 12 项通过 1 项跳过、11 项全过（9084 未启鉴权时 3 项通过 2 项跳过且零 POST）。详见 docs/LANDING-2026-12-28-P36.md。
@@ -666,7 +675,8 @@
 五通道（搭子 / 千问办公 / TRAE Work / Qoder / WorkBuddy）+ 三协议网关，逐批落地记录见
 [docs/LANDING-ARCHIVE-2026-11.md](docs/LANDING-ARCHIVE-2026-11.md)。
 
-[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.1...HEAD
+[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.2...HEAD
+[2.5.2]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.2
 [2.5.1]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.1
 [2.5.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.0
 [2.4.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.4.0
