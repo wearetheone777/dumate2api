@@ -202,7 +202,7 @@ function systemStatus(req: MockRequest): Record<string, unknown> {
   const region = regionOf(req)
   return {
     admin: { port: 9081, pid: 18342 },
-    gateway: { port: 9080, online: true, upstream_port: 8980, upstream_managed: true, source: 'gateway /health' },
+    gateway: { port: 9080, online: true, paused: false, upstream_port: 8980, upstream_managed: true, source: 'gateway /health' },
     upstream: {
       port: 8980,
       managed: true,

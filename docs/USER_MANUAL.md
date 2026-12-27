@@ -216,7 +216,7 @@ Anthropic 协议接入 `http://127.0.0.1:9080`（裸路径 `/messages` 已支持
 | `GET /v1beta/models`、`POST .../generateContent` | Google Generative Language |
 | `GET /v1/models` | 模型列表（五通道） |
 | `GET /v1/usage` | Key 自查用量（聚合窗口 + 每日额度视图；9080/9084 同口径） |
-| `GET /health` | 健康检查（含各通道就绪状态） |
+| `GET /health` | 健康检查（含各通道就绪状态与 `gatewayPaused` 暂停标记） |
 
 ---
 
@@ -273,6 +273,10 @@ Anthropic 协议接入 `http://127.0.0.1:9080`（裸路径 `/messages` 已支持
 2. 搭子通道 `ready=false` 且 `fallback.available=false` → 网页账号也没了，去「账号管理」检查
 3. 千问报 402 → 额度真耗尽，去签到或换号
 4. 网关进程挂了（端口消失）→ 看「诊断工具」一节
+
+### 所有请求都报 503 `service_paused`
+
+网关被「全站暂停」了：管理端「TRAE 运行策略」页的开关（或 `data/traework-runtime.json` 的 `gatewayPaused`）。此时 `/health` **仍然 200 且 `status:"ok"`**，看 `gatewayPaused: true` 即可确认——这是有意设计，暂停不该让探活把网关判死。解除后立即生效，不需要重启。
 
 ### 千问间歇性 403（`Model is not available for this user`）
 

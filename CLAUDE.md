@@ -248,7 +248,7 @@ Claude Code ── Anthropic ───────┼──→ 网关 :9080 ─�
 
 | 路径 | 处理方式 |
 |---|---|
-| `/health` `/ping` | 内联，返回 `{upstream_port, upstream_managed}` |
+| `/health` `/ping` | 内联，返回 `{status, gatewayPaused, upstream_port, upstream_managed, channels…}`。**`status` 恒 `'ok'`、HTTP 恒 200**——这是 liveness 语义（P7 锁定），全站暂停只体现在 `gatewayPaused: true` 与数据面 503；P37 只新增 `gatewayPaused` 字段（热配置现读），不改既有字段 |
 | `GET /v1/models` / `GET /v1/models/{id}` | 清单/单模型检索（P3/P4）：两者都走同一个 `buildModelRows`（hiddenModels / 可用性判死 / key 约束同口径——通道绑定、`model_allowlist`（复用 `keys.modelMatches` 通配语义）、`region` 三条都与 `keys.validate` 同源，受限的模型在清单里看不到、单取 404）。清单从 `modelmap.load()` 读 `exposed`，`owned_by` 区分上游真实模型（`dumate`）与别名（`dumate-proxy`）；单条返回清单里的同一条，未知 id 404（OpenAI `model_not_found` / Anthropic `not_found_error`），`qwen/pro` 原样或 `%2F` 编码都认。**带 `anthropic-version` 请求头时返回 Anthropic Models API 形状**（`{type:'model',id,display_name,created_at}`；清单 `{data,has_more,first_id,last_id}`，支持 `limit` 默认 20/上限 1000、`after_id`/`before_id`，非法参数 400）；判据只认 `anthropic-version`，不认 `x-api-key`（后者本仓也给 OpenAI 客户端用） |
 | `POST /v1/chat/completions` | **最小干预透传**：只改 `model` 和 `max_tokens`，响应不重打包 |
 | `POST /v1/images/generations` | 搭子生图（`src/media.js`）：标准 OpenAI 形状 → 上游异步提交 + 轮询；凭证走网页池 |

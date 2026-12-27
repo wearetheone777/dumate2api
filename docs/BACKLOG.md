@@ -24,7 +24,6 @@
 | 需要官方机器身份的端点 | 订阅周期 `/algo/api/v3/user/status`、隐藏推理模型 —— device flow 账号不带 machine_id/machine_token，需真实指纹 | `CLAUDE.md`「调研缓办清单」 |
 | 平台能力边界 | TRAE `remote.js` / `solo.js` 两条子链路图像仍是占位降级；千问办公图像为文本槽占位（Qoder 已走 `imageUrls`） | `README.md` 图像输入说明 |
 | 9084 `sendJSON` 在 `headersSent` 后静默 return | P21 查证：当前**不可达**（所有上游失败出口都在发头之前判定，已发头后的收尾走 `safeEnd`），但若将来在发头后新增出口，表现会是「连接挂住」而不是抛错（9080 的同名函数在这种情况下会抛 `ERR_HTTP_HEADERS_SENT`，P16-3 已为此加了 `safeSendErrorJSON`）。本批不改，只登记 | `src/web-gateway.js` 的 `sendJSON` |
-| 可选后续（P8 探针记录，未立项） | `/health` 恒 200 且 `status:'ok'`，未暴露 `gatewayPaused` 字段（P7 有意语义，加字段需同步监控口径） | `src/server.js` `/health` |
 
 ## 本地领先远端（未推送）
 
@@ -45,6 +44,12 @@
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 
 ## 已收口（本文件登记，不再重复做）
+- **P37 批：`/health` 新增 `gatewayPaused`（2026-12-28，分支 feat/p37-20261227）**：
+  `/health`（含 `/ping`）**只新增** `gatewayPaused: boolean`，值来自 `traeRuntime.Load()`
+  每请求热读；`status` 恒 `'ok'`、HTTP 仍 200、既有字段逐字不变（暂停不改 liveness）；
+  9084 同口径；管理端仪表盘「上游状态 → 数据面」显示已暂停/正常。原先登记的
+  「可选后续（P8 探针记录，未立项）」由此收口。补 `test/unit/p37-health-paused.test.js`
+  4 项（先红后绿）。详见 docs/LANDING-2026-12-28-P37.md。
 - **P38 批：非流式 1xx 保活默认值改关（2026-12-28，分支 feat/p38-20261227，owner 2026-12-27 拍板）**：
   `DUMATE_INFO_KEEPALIVE_NONSTREAM` 默认从「开」翻成「关」，语义收口为**白名单开**——
   只有显式 `1/on/true/yes` 才发非流式 102，未设置/空/`0/off/false/no`/任何非法值一律关

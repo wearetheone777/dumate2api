@@ -744,6 +744,9 @@ const server = http.createServer(async (req, res) => {
         status: 'ok',
         service: identity.service,
         role: identity.role,
+        // 全站暂停状态（P37，与下方暂停闸门同源）：只新增字段，status 仍恒 'ok'
+        // ——暂停的可见性靠这个字段，数据面才是 503 service_paused。
+        gatewayPaused: traeRuntime.Load().gatewayPaused === true,
         upstream: 'web-credential',
         accounts_total: poolState.length,
         accounts_enabled: poolState.filter((a) => a.enabled).length,
