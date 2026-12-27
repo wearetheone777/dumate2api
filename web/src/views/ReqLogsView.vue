@@ -443,6 +443,28 @@
             <div class="detail-value font-mono text-xs">{{ detail.real_model }}</div>
           </template>
 
+          <!-- 上游限流余量（P33）：搭子**流式**响应头 x-ratelimit-* 的原值。
+               有则显示、无则整块不出现（老记录与上游没带头的请求都没有这些字段）。
+               它是**上游节点/共享桶**的读数（P31 实测：8s 掉 347 次请求，而我们
+               两发最多 ~32 token），不是单账号配额——只展示，不做任何判断。 -->
+          <template v-if="detail.up_ratelimit_limit_requests != null || detail.up_ratelimit_remaining_requests != null">
+            <div class="detail-label">上游限流 · 请求</div>
+            <div class="detail-value font-mono text-xs" title="上游节点/共享桶读数，不是单账号配额">
+              remaining {{ detail.up_ratelimit_remaining_requests ?? '—' }}
+              <span class="text-slate-500"> / </span>
+              limit {{ detail.up_ratelimit_limit_requests ?? '—' }}
+            </div>
+          </template>
+
+          <template v-if="detail.up_ratelimit_limit_tokens != null || detail.up_ratelimit_remaining_tokens != null">
+            <div class="detail-label">上游限流 · Token</div>
+            <div class="detail-value font-mono text-xs" title="上游节点/共享桶读数，不是单账号配额">
+              remaining {{ detail.up_ratelimit_remaining_tokens ?? '—' }}
+              <span class="text-slate-500"> / </span>
+              limit {{ detail.up_ratelimit_limit_tokens ?? '—' }}
+            </div>
+          </template>
+
           <!-- 上游指纹（P1-3）：Qoder 的响应 model 恒为 auto，只有
                system_fingerprint 能区分真实后端。它是哈希不是名字，如实标「指纹」。 -->
           <template v-if="detail.upstream_fingerprint">
