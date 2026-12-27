@@ -83,7 +83,13 @@
 | `DUMATE_DUMATE_MODELS_BUDGET_MS` | `20000` | 网页凭据刷新云端目录的**总时间预算**（整池账号挨个试的上限）；超预算即返回错误、走本地降级，避免账号多/网络慢时刷新被拖住 |
 | `DUMATE_DUMATE_CAPS_FILE` | 未设 | 搭子按模型 max_tokens 上限学习表的落盘路径覆盖（测试用） |
 | `DUMATE_DUMATE_STREAM_IDLE_MS` | `90000` | 流式正文空闲看门狗（ms）：上游回 200 SSE 后只发 `: keepalive`/空 `data:` 行不算正文，超时按 504 `sse_idle_timeout` 收尾（错误体/错误帧由上层发）；`0` 关闭。单次调用可用 `opts.streamIdleMs` 覆盖（测试用） |
-| `DUMATE_DUMATE_RATE_MAX_MS` | `7200000`（2h） | 显式限流头 `guard-retry-after-ms` → 池软冷却的**封顶**（上游实测可给 1h~14h；默认沿用 `pool.js` 的 2h 封顶，设更大值才放行更久冷却）。`pool.js` 单例创建时读取，**改它需重启网关**；非法/0 回默认 |
+| `DUMATE_SOFT_429_TOLERANCE` | `1` | **上游 429 的容忍次数**（P34，`src/soft-429.js`）：连续前 N 次 429 不冷却，第 N+1 次起才进入指数退避。`0` = 严格模式（首次即冷却）。每次 429 现读；非法值回落默认 |
+| `DUMATE_SOFT_429_BASE_MS` | `30000` | 429 指数退避**基数**（ms）：不带 Retry-After 时 `clamp(base·2^(连续次数-1), base, max)`。**面板「软冷却基数（毫秒）」`softCooldownMs` > 0 时优先于本变量**（同一条优先级：面板 > env > 默认；它同时管直连通道的旧口径基数） |
+| `DUMATE_SOFT_429_RA_MIN_MS` | `10000` | 上游 Retry-After 的**下限**（ms）：上游说 1s 也不立刻回打 |
+| `DUMATE_SOFT_429_MAX_MS` | `300000`（5min） | 429 单次冷却**上限**（ms，指数与 Retry-After 共用）。上游 `guard-retry-after-ms` 实测可给 1h~14h——那是上游队列估算，照单全收会把账号钉死半天，所以仍封顶 |
+| `DUMATE_SOFT_429_JITTER` | `0.1` | 冷却抖动上限（比例，0~1）：`delay × (1 + rand×jitter)`，**只加不减**（防多账号同拍重试） |
+| `DUMATE_SOFT_429_OK_RESET` | `3` | 连续成功多少次才把「连续 429 计数」清零（单次成功不清，避免退避被偶然成功反复重置） |
+| `DUMATE_DUMATE_RATE_MAX_MS` | `7200000`（2h） | 显式限流头 `guard-retry-after-ms` → 池软冷却的**封顶**（上游实测可给 1h~14h；默认沿用 `pool.js` 的 2h 封顶，设更大值才放行更久冷却）。**自 P34 起不再封顶搭子 429 的 RA**——搭子走 `DUMATE_SOFT_429_MAX_MS`（默认 300s）；本变量仍作用于直连四通道的显式时长冷却。`pool.js` 单例创建时读取，**改它需重启网关**；非法/0 回默认 |
 | `DUMATE_IMAGE_INLINE` | 未设（开启） | 设 `0` 关闭远程 http(s) 图片内联（P0-4）：转发前把 `image_url` / `input_image` 外链下载为 data URI，失败保留原 URL 交上游报错。仅 `needsModelMap`（搭子）路径 |
 | `DUMATE_IMAGE_INLINE_MAX_MB` | `10` | 单张远程图片下载上限（MB），超 `Content-Length` 或流式累计超限即放弃内联 |
 | `DUMATE_IMAGE_INLINE_TIMEOUT_MS` | `15000` | 单张远程图片下载超时（ms），重定向每一跳各自计时 |

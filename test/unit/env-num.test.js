@@ -13,7 +13,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
-const { intEnv } = require('../../src/env-num');
+const { intEnv, floatEnv } = require('../../src/env-num');
 
 function withEnv(name, value, fn) {
   const old = process.env[name];
@@ -43,6 +43,18 @@ test('intEnv：合法整数原样返回，边界 min/max 含端点', () => {
   withEnv('DUMATE_P7_TEST_NUM', '0', () => assert.strictEqual(intEnv('DUMATE_P7_TEST_NUM', 42, { min: 0 }), 0));
   withEnv('DUMATE_P7_TEST_NUM', '65535', () => assert.strictEqual(intEnv('DUMATE_P7_TEST_NUM', 42, { min: 1, max: 65535 }), 65535));
   withEnv('DUMATE_P7_TEST_NUM', '1', () => assert.strictEqual(intEnv('DUMATE_P7_TEST_NUM', 42, { min: 1, max: 65535 }), 1));
+});
+
+test('floatEnv：比例类旋钮（如抖动上限）——合法小数原样、其余回落默认', () => {
+  withEnv('DUMATE_P7_TEST_FLOAT', undefined, () => assert.strictEqual(floatEnv('DUMATE_P7_TEST_FLOAT', 0.1), 0.1));
+  withEnv('DUMATE_P7_TEST_FLOAT', '', () => assert.strictEqual(floatEnv('DUMATE_P7_TEST_FLOAT', 0.1), 0.1));
+  withEnv('DUMATE_P7_TEST_FLOAT', 'abc', () => assert.strictEqual(floatEnv('DUMATE_P7_TEST_FLOAT', 0.1), 0.1));
+  withEnv('DUMATE_P7_TEST_FLOAT', '1.5', () => assert.strictEqual(floatEnv('DUMATE_P7_TEST_FLOAT', 0.1), 1.5));
+  withEnv('DUMATE_P7_TEST_FLOAT', '1.5', () => assert.strictEqual(floatEnv('DUMATE_P7_TEST_FLOAT', 0.1, { max: 1 }), 0.1));
+  withEnv('DUMATE_P7_TEST_FLOAT', '0.25', () => assert.strictEqual(floatEnv('DUMATE_P7_TEST_FLOAT', 0.1), 0.25));
+  withEnv('DUMATE_P7_TEST_FLOAT', '.5', () => assert.strictEqual(floatEnv('DUMATE_P7_TEST_FLOAT', 0.1), 0.5));
+  withEnv('DUMATE_P7_TEST_FLOAT', '0', () => assert.strictEqual(floatEnv('DUMATE_P7_TEST_FLOAT', 0.1, { min: 0 }), 0));
+  withEnv('DUMATE_P7_TEST_FLOAT', '2', () => assert.strictEqual(floatEnv('DUMATE_P7_TEST_FLOAT', 0.1, { max: 1 }), 0.1));
 });
 
 test('budget：DUMATE_MIN/MAX_MAX_TOKENS 非法值回落默认 65536/131072，不取消钳制', () => {

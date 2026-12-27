@@ -21,7 +21,9 @@
 //     codebuddy 的前缀归一化（N10 不应对齐）。
 //   - softCooldownMs   429 软冷却基数（<=0 或缺省 = 用调用方内置默认）。
 //     消费者：池状态机生产单例（pool.js 的 hotSoftCooldown 门控热读，
-//     测试池不读——保持单测对机器真实配置不敏感）。
+//     测试池不读——保持单测对机器真实配置不敏感）。P34 起搭子 429 的容忍口径
+//     也把它当基数（src/soft-429.js 的 resolve hot 分支），设得比该口径的
+//     maxMs 大时被夹到上限。
 //   - throttle         通道风控旋钮（P1-9，P1-1 起含搭子）：
 //     `{通道: {inflightMax, minIntervalMs, retryMax}}`。**解析优先级与语义只在
 //     src/throttle.js 里实现一份**，本文件只负责把这几个数存住。null 值 = 该旋钮
