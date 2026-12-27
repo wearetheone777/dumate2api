@@ -9,26 +9,25 @@
 | 事项 | 现状与阻塞 | 入口 |
 |---|---|---|
 | **P25 新登记：合并读数的 5 秒残余窗口** | P25-2 把 `/v1/usage` 的额度视图改成「`key-quota.json` 落盘账本 + 本进程 pending」，跨进程偏低已消除；但**另一进程最近一个防抖周期（5 秒）内还没落盘的增量**仍看不到（`quota_note` 已如实说明这一点）。彻底消除要让两进程共享内存/实时 IPC，收益远小于引入的复杂度与故障面 | docs/LANDING-2026-12-25-P25.md |
-| **v2.5.1 发版决策** | 17 处角色守卫极性反转已修在本地（v2.5.0 带病发布：admin 写入口点了没反应、viewer 绕过前端守卫）。是否打补丁版 / 何时推送 PR 合并，需用户明确授权；本仓库约定 push/PR/tag 都要用户点头。**issue #34（2026-12-25）就是这条的线上报障**：2.5 版本「导入账号」弹窗点不动、手动贴 cookie 确认无效（`startBrowserLogin`/`saveManual` 在 v2.5.0 里的极性是反的）；P27 已复核并把「修前 17 处 / 修后 0 处」证据写进落地记录。**2026-12-27：v2.5.1 发版候选已在本地备好**（分支 `release/v2.5.1`，P27 / P28 / P29 三批合流 + 版本号 2.5.1 + 全量离线回归全绿），push / tag / Release 仍待 owner 明确授权 | `docs/LANDING-2026-12-24-P2.md`、`docs/LANDING-2026-12-27-P27.md`、`docs/LANDING-2026-12-27-P30.md` |
-| **P2-6 交互窗口节流** | 账号级 90s 窗口 + 同 `session_key` 豁免 + 排队上限。**代码里目前不存在 90s 窗口**（P2-6 未实现，全仓无 90s 请求窗口，唯一的 90s 常量是流式空闲看门狗与 Qoder 内容超时，与节流无关）。P28 批已把 429 的**来源**区分开（`source: upstream/gateway`），让「网关挡的 429」与「上游限流的 429」可分辨；但真正的限速（排队而非直接拒绝）仍需**先打一次真机探针确认窗口语义（需授权）**——窗口多长、按 session 还是按账号、有无豁免，无证据不猜。跨进程（网关/管理端）复杂度高，且 P1-1 的闸门只能摊平不能排队 | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-6（本地底稿）；`docs/LANDING-2026-12-27-P28.md` |
-| **P2-5 剩余真机项** | 四协议入口 + 单模型 + Google countTokens 的未鉴权 401 已补进 `verify-live-smoke.js`（零计费）；真调模型的 `verify-ccswitch.js` 仍只在有网关且 `--live` 时跑，9084 真机冒烟按「在跑才验」跳过 | `docs/TEST-INDEX.md` 的 verify-live-smoke 条 |
 | **能力扩展池**（逐条单独立项，不在当前批次） | 生图参考图 BOS 上传（`bos/upload`，搭子 ASR 侧已有参考实现）、视频分镜 / 首尾帧（`video_elements/async`）、MCP connector 写入侧、IM 桥、记忆库、云端 Agent SSE、企业版（无企业账号无法验证）、新号福利/兑换码（ToS 风险，需单独决策） | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-7 |
-| **非流式 1xx 保活默认值**（P23-1 新） | 实测 python 栈（标准库 http.client → urllib3 → requests）把 102 当最终响应直接结束（200ms 级、正文空，违反 RFC 9110 §15.2），curl / wget / Node http / undici 全部安全。当前缺省**开**（P22 口径），已提供 DUMATE_INFO_KEEPALIVE_NONSTREAM=0 整段关闭且实测有效。是否把默认改为关，取决于部署侧是否服务 python 客户端——需拍板 | docs/LANDING-2026-12-25-P23.md |
 
 ## 已知缺口（有代码证据，暂无法离线闭环）
 
 | 缺口 | 说明 | 代码位置 |
 |---|---|---|
-| **P26 新登记：非请求面的 `new Date(x).toISOString()`** | `new Date(坏串).toISOString()` 抛 `RangeError: Invalid time value`，会让端点 500。P26 盘点的范围是「URL/query/body 的用户输入」，这两处输入是账号库/保活状态文件（手改坏才触发），按「只修一处稳健性」纪律未改；将来动这两处时顺手加 `Number.isFinite` 守卫即可（`system.js` 已是这个写法） | `src/admin/routes/qwenwork.js:841,842`、`src/admin/routes/keepalive.js:67,68` |
 | **搭子签到的上游版本闸门（P27 核实，2026-12-27）** | 上游对 `POST /api/dumate/points/loginBonus` 按客户端形状放行：web 头（或只加 version/UA/type/xrw/device/csrf 任一单变量）→ **410105**「您当前版本无法参加此活动」，整套桌面头才过（2026-12-21 真机 A/B，原始行在 `data/probe-dumate-checkin-30.json`）。v2.4.0 起 `claimLoginBonus` 已带桌面形状头；`DUMATE_DESKTOP_VERSION` 默认 `1.0.100` 是**模块加载时**读的常量，上游再提门槛时改 env 后要重启网关。失败已可观测（`error_code` + `CHECKIN_ERROR_HINTS` 的 410105 提示）；旧版（<v2.4.0）只能升级 | `src/dumate-web.js` 的 `desktopActivityHeaders` / `claimLoginBonus` / `CHECKIN_ERROR_HINTS` |
 | `/v1/files/upload` 的 `file_uuid` | 需 ACP 会话下发，端点形状可用但对话中无法引用已上传文件 | `src/server.js` 的 `handleFileUpload` |
 | `/v1/voice/polish` 真机 401 | 协议已就绪，上游按账号/灰度开放；开放即用 | `src/qwenwork/voice.js` |
 | 需要官方机器身份的端点 | 订阅周期 `/algo/api/v3/user/status`、隐藏推理模型 —— device flow 账号不带 machine_id/machine_token，需真实指纹 | `CLAUDE.md`「调研缓办清单」 |
 | 平台能力边界 | TRAE `remote.js` / `solo.js` 两条子链路图像仍是占位降级；千问办公图像为文本槽占位（Qoder 已走 `imageUrls`） | `README.md` 图像输入说明 |
 | 9084 `sendJSON` 在 `headersSent` 后静默 return | P21 查证：当前**不可达**（所有上游失败出口都在发头之前判定，已发头后的收尾走 `safeEnd`），但若将来在发头后新增出口，表现会是「连接挂住」而不是抛错（9080 的同名函数在这种情况下会抛 `ERR_HTTP_HEADERS_SENT`，P16-3 已为此加了 `safeSendErrorJSON`）。本批不改，只登记 | `src/web-gateway.js` 的 `sendJSON` |
-| 可选后续（P8 探针记录，未立项） | `/health` 恒 200 且 `status:'ok'`，未暴露 `gatewayPaused` 字段（P7 有意语义，加字段需同步监控口径） | `src/server.js` `/health` |
 
-## 本地领先远端（未推送，全部只在本地）
+## 本地领先远端（未推送）
+
+- **当前（2026-12-27，v2.5.1 已发布）**：PR #36 已合入 `main`（合并提交 `91f4e9e`），tag `v2.5.1` 已推、Release 已出包（`dumate-v2.5.1.zip` + `.sha256`）。本地 `develop` 已 `--ff-only` 快进到 `91f4e9e`，**与 `origin/main` 双向 0 差异（已并流）**；相对 `origin/develop`（`b094666`）领先 **108** 个提交——`origin/develop` 未随本次发版更新，要不要补推待 owner 明确点头。原先「只在本地」的三批（P27 / P28 / P29）、发版提交与 P30 发版候选都已随 v2.5.1 发布，不再有未发布的本地内容。
+- 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
+
+### 历史：v2.5.1 发布前的领先记录（保留原文，数字是当时的）
 
 - `develop` 已本地快进合入 P2–P8 链（P6 批 + P7 批 `feat/p7-gateway-hardening-20261225` + P8 批 `feat/p8-gateway-semantics-20261225`；当前 @ 本地 `develop` 最新提交，仍未 push）；P6/P7/P8 工作树（`.worktrees/feat-p6-protocol-parity-20261225`、`.worktrees/feat-p7-gateway-hardening-20261225`、`.worktrees/feat-p8-gateway-semantics-20261225`）保留未删。
 - P21 批（`feat/p21-20251225` / `.worktrees/feat-p21-20251225`）合回后 `develop` 领先 `origin/develop` **85** 个提交（83 + 本批 2），仍未 push。
@@ -36,14 +35,53 @@
 - P23 批（feat/p23-20251225 / .worktrees/feat-p23-20251225）合回后 develop 领先 origin/develop **89** 个提交（87 + 本批 2），仍未 push。
 - P25 批（feat/p25-20251225 / .worktrees/feat-p25-20251225）合回后 develop 领先 origin/develop **95** 个提交（93 + 本批 2），仍未 push。
 - P26 批（feat/p26-20251225 / .worktrees/feat-p26-20251225）合回后 develop 领先 origin/develop **97** 个提交（95 + 本批 2），仍未 push。
-- P27 批（issue #34，2026-12-27，分支 `feat/p27-20261227` / 工作树 `p27-issue34`）：**未合并回 develop**——2.5 导入问题的复核（引用 P2 修复）与 1.0 签到的可观测化只在分支上；详见 `docs/LANDING-2026-12-27-P27.md`。
-- P30 批（v2.5.1 发版候选，2026-12-27，分支 `release/v2.5.1` / Orca 工作树 `release-v251`）：P27 / P28 / P29 按序合并 + 版本号 2.5.1 + 三处文档冲突手工解决 + 全量离线回归全绿；**未合并回 develop、未 push、未打 tag**，对外动作等 owner 点头。详见 `docs/LANDING-2026-12-27-P30.md`。
+- P27 批（issue #34，2026-12-27，分支 `feat/p27-20261227` / 工作树 `p27-issue34`）：**未合并回 develop**——2.5 导入问题的复核（引用 P2 修复）与 1.0 签到的可观测化只在分支上；详见 `docs/LANDING-2026-12-27-P27.md`。→ **2026-12-27 已随 v2.5.1 发布。**
+- P30 批（v2.5.1 发版候选，2026-12-27，分支 `release/v2.5.1` / Orca 工作树 `release-v251`）：P27 / P28 / P29 按序合并 + 版本号 2.5.1 + 三处文档冲突手工解决 + 全量离线回归全绿；**未合并回 develop、未 push、未打 tag**，对外动作等 owner 点头。详见 `docs/LANDING-2026-12-27-P30.md`。→ **2026-12-27 已随 v2.5.1 发布**（见上方「当前」）。
 - P9–P20 各批工作树（`.worktrees/feat-p9-*` … `.worktrees/feat-p20-20251225`）仍在本地，分支保留未删；P20 合回后 `develop` 领先 `origin/develop` **82** 个提交，仍未 push。
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
-- 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
-- 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
+- **倍率自动重测的默认值（2026-12-28 拍板）**：保持**出厂关闭**、漂移阈值 15% 不变。理由：探针本身是计费请求，等真实有人被烧到再开；开启路径与日上限已在 P1-2 落地，需要时管理端一键打开。
+- **v2.5.1 已发布（2026-12-27）**：PR #36 合入 `main`（`91f4e9e`）、tag `v2.5.1`、Release 出包（zip + sha256），正文按 CHANGELOG 的 2.5.1 段改写；`develop` 已并流并推送。issue #32 / #34 / #35 均已回复并按已修复关闭。
+- **P2-6 交互窗口节流（2026-12-28 收口，owner 拍板）**：社区传说的「账号级 90s 窗口」经 P31 真机探针证伪（18 次请求零 429、同账号 2/4 并发正常），owner 决定**不实现**——默认值与开关都不加；要摊平消耗继续用 `throttle` 的 `dumate.inflightMax`（默认 4）与 `minIntervalMs`（默认 0），面板热改即可。`x-ratelimit-*` 已进埋点（P33）供后续判定共享桶。详见 docs/LANDING-2026-12-27-P31.md、docs/LANDING-2026-12-28-P33.md。
+- **P2-5 live 真机冒烟收口（2026-12-28，P36，分支 feat/p36-20261227）**：`verify-live-smoke.js`
+  强化为**逐协议断言 401 封套**（OpenAI / Anthropic 两类形状 + `error.code='unknown_key'` +
+  401 不得带 `source`）；新增 `test/verify-web-gateway-live.js` 覆盖 **9084 入口**（独立端口闸门、
+  `/health` 身份、鉴权 401 封套、模型清单同源与 Anthropic 分页，零计费；9084 默认不强制鉴权时
+  只读清单、**一个 POST 都不发**），`test/helpers/live-gate.js` 登记 9084 目标。**仍未自动化**：
+  真调模型的 `verify-ccswitch.js` 保持原状（消费积分），9084 真实工具调用往返需手动发带 tools
+  的请求。详见 `docs/LANDING-2026-12-28-P36.md`。
+- **P37 批：`/health` 新增 `gatewayPaused`（2026-12-28，分支 feat/p37-20261227）**：
+  `/health`（含 `/ping`）**只新增** `gatewayPaused: boolean`，值来自 `traeRuntime.Load()`
+  每请求热读；`status` 恒 `'ok'`、HTTP 仍 200、既有字段逐字不变（暂停不改 liveness）；
+  9084 同口径；管理端仪表盘「上游状态 → 数据面」显示已暂停/正常。原先登记的
+  「可选后续（P8 探针记录，未立项）」由此收口。补 `test/unit/p37-health-paused.test.js`
+  4 项（先红后绿）。详见 docs/LANDING-2026-12-28-P37.md。
+- **P38 批：非流式 1xx 保活默认值改关（2026-12-28，分支 feat/p38-20261227，owner 2026-12-27 拍板）**：
+  `DUMATE_INFO_KEEPALIVE_NONSTREAM` 默认从「开」翻成「关」，语义收口为**白名单开**——
+  只有显式 `1/on/true/yes` 才发非流式 102，未设置/空/`0/off/false/no`/任何非法值一律关
+  （fail-safe）。依据仍是 P23 的实测：python 栈把 102 当最终响应、200ms 级返回空正文；
+  流式保活不动，调用点零改动。补 `test/p38-nonstream-keepalive-default.test.js` 5 项
+  （四组语义 + 真实网关端到端，先红后绿），并同步 p22/p23 测试与 verify 脚本的显式打开。
+  详见 docs/LANDING-2026-12-28-P38.md。
+- **P35 批：三处「时间戳/数值未守卫」缺口（2026-12-28，分支 feat/p35-20261227）**：
+  P32 在 `docs/LANDING-2026-12-28-P32.md` §4 登记、按「只修一处稳健性」纪律留下的三处同类点已收口：
+  `points-agg` 的 `granted_at`（`aggregateByDay` + `aggregateBySource`，外部数据可达、坏值抛 RangeError）、
+  `langfuse-export` 的 `entry.ts`（坏值抛 RangeError 打挂整批导出）、`task-caps` 的 `beijingDay` /
+  `dayStartMs`（前者抛、后者静默 NaN 让按日比较走错分支）。口径同 P32：`Number.isFinite` 守卫 +
+  按各端点既有语义回落（跳过该条 / 回当前时刻），正常路径逐字不变。补
+  `test/unit/p35-timestamp-guards.test.js` 7 项（先红后绿：修前 4 项红）。其余同类点只在落地记录里
+  **登记未修**。详见 docs/LANDING-2026-12-28-P35.md。
+- **P33 批：`x-ratelimit-*` 上游限流余量可观测（2026-12-28，分支 feat/p33-20261227）**：
+  搭子**流式**响应头的四个值原样落进 `requests.jsonl`（`up_ratelimit_*`），管理端请求日志
+  详情展示；**只记录不改行为**（不降速/不排队/不动 429 与冷却），头不存在不写字段、非流式不产生、
+  无新环境变量。补 `test/unit/p33-ratelimit-headers.test.js` 5 项 + 端到端
+  `test/unit/p33-ratelimit-log.test.js` 1 项（先红后绿）。详见 docs/LANDING-2026-12-28-P33.md。
+- **P32 批：非请求面的 `new Date(x).toISOString()` 空值守卫（2026-12-28，分支 feat/p32-20261227）**：
+  `qwenwork` 的 `GET /status` 与 `keepalive` 的 `GET /health` 两处时间字段加 `Number.isFinite` 守卫
+  （`system.js` 同口径），坏串不再抛 `RangeError`——前者从「整段账号信息丢失 + 通道报错」恢复为
+  「账号信息照常、时间字段 null」，后者从 500 恢复为 200；保留原 falsy→null 语义（0/空串不变）。
+  补 `test/unit/p32-null-timestamp-guard.test.js` 5 项（先红后绿）。详见 docs/LANDING-2026-12-28-P32.md。
 - **CI（Node 22）把 2 个 pending 用例判成 cancelled（2026-12-27，PR #36）**：
   PR #36 两条 CI 均红但汇总 `fail 0 / cancelled 2`。按 CI 口径在 **Node 22（22.24.0）** 稳定复现，定位 `test/unit/body-limit.test.js` 的 `waitForBodyEnd…` 与 `drain()…`：`waitForBodyEnd()` 的兜底计时器是 `unref()` 的（生产上由 socket 持有事件循环），测试假流不占句柄 → Node 22 运行器把「事件循环已空、Promise 仍 pending」判 cancelled（Node 26 不会）。该函数是 P7-C（`58dc55d`，v2.5.0 之后）才加的，属 develop 从未进 CI 的提交，**不是 P27/P28/P29 引入**。修法只动测试：ref'd 保活句柄 + 每例 10s timeout，断言不变。证据与复验命令见 docs/LANDING-2026-12-27-P30.md §10。
 - **P29 批：告警事件历史流水（#32「事后能翻账」）（2026-12-27，分支 feat/p29-20261227）**：
@@ -87,7 +125,7 @@
   - 条目③（一处稳健性）：`/v1/usage` 的 failed 漏 status 0（中断），同一行在请求日志页算 err、在自查端点三个桶都不进 → 中断被算成成功。补判据 + 3 项回归（含「两页必须同判」的跨页一致性断言），先红（1 vs 2）后绿。
   详见 docs/LANDING-2026-12-25-P24.md。
 - **P23 批：1xx 保活的真实客户端验证 + Math.max 展开缺口 + 一处丢计数（2026-12-25，分支 feat/p23-20251225 / .worktrees/feat-p23-20251225）**：
-  - 条目①（P22 明写的「离线无法验真实客户端」）：起延迟 1500ms 的上游桩，让 9080 非流式走延迟 1xx 保活，用**真实第三方客户端**逐个实测——curl 8.5（-v 里 5 行 102 Processing，退出码 0、最终 200、正文完好）、curl --http1.0（网关按规范不发 1xx）、GNU wget 1.21、Node http、undici、裸 socket **全部安全**；**python 栈（http.client 3.12 → urllib3 2.x → requests 2.31）把 102 当最终响应**，176~267ms 就返回 status=102 + 空正文。归因是 CPython 只跳过 100 Continue，上层只是继承。按 RFC 9110 §15.2 这是客户端违规，但网关不能因此把请求做废：新增 DUMATE_INFO_KEEPALIVE_NONSTREAM（0/off/false/no = 关，缺省保持 P22 口径），关掉时 startDeferredInfoKeepalive 返回同形状 no-op 句柄，9080 一处 + 9084 三处调用点零改动；实测关掉后 python 栈恢复 200 + 正文。**「降低频率」不是解法**（发过一个就够它结束）；默认值是否改关已挂待拍板；
+  - 条目①（P22 明写的「离线无法验真实客户端」）：起延迟 1500ms 的上游桩，让 9080 非流式走延迟 1xx 保活，用**真实第三方客户端**逐个实测——curl 8.5（-v 里 5 行 102 Processing，退出码 0、最终 200、正文完好）、curl --http1.0（网关按规范不发 1xx）、GNU wget 1.21、Node http、undici、裸 socket **全部安全**；**python 栈（http.client 3.12 → urllib3 2.x → requests 2.31）把 102 当最终响应**，176~267ms 就返回 status=102 + 空正文。归因是 CPython 只跳过 100 Continue，上层只是继承。按 RFC 9110 §15.2 这是客户端违规，但网关不能因此把请求做废：新增 DUMATE_INFO_KEEPALIVE_NONSTREAM（0/off/false/no = 关，缺省保持 P22 口径），关掉时 startDeferredInfoKeepalive 返回同形状 no-op 句柄，9080 一处 + 9084 三处调用点零改动；实测关掉后 python 栈恢复 200 + 正文。**「降低频率」不是解法**（发过一个就够它结束）；默认值是否改关已挂待拍板（**2026-12-28 P38 已拍板改关，见本文件「已收口」首条**）；
   - 条目②（BACKLOG 里的未复现项）：先给证据——RangeError 精确落在 src/key-usage.js:88 的 Math.max(...hit.map(...))；机制上限随栈预算变化（--stack-size 600/984/1600 → 76318/125470/204318，深栈再降 13%），而账本轮转 32MB、最短一行 348B → 单 key 最密约 9.6 万行，**小栈/深栈部署落进重叠区会真 500**。改 reduce 单次遍历取最大，语义逐字不变（缺失/非法 ts 仍落 0、空窗口仍 null），补 4 项回归（机制/边界/20 万行回归/语义等价）；
   - 条目③（一处稳健性）：src/admin/routes/reqlogs.js 的 /sessions 自 P21-2 起就在累加 s.cancelled、failed 也排除了 499，但映射响应时**没有这个字段**——取消数在会话页等于没生效，turns 与 failed 之间永远差一截（列表页按 type=cancel、/v1/usage 按 cancelled 都能看出来）。补 cancelled 字段（无 499 时恒 0，只增字段不改口径），补 2 项回归，先红（3 红）后绿；
   - 查证但不成立：reqlogs.js 列表 note 的 Math.round(32*1024*1024/1024/1024) 恒为 0（展示文案问题，不影响判定/结构/计数，登记不改）、web-pool 773/912 的 4xx 分类、key-quota 的 check/evaluate 判据、undici 对 1xx 的处理。

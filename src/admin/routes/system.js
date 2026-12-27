@@ -148,6 +148,13 @@ const routes = [
         gateway: {
           port: PROXY_PORT,
           online: proxy.ok,
+          // 数据面是否被全站暂停（P37）：以网关 /health 的 gatewayPaused 为准
+          // （同一份热配置，网关每请求现读）。网关不在线时给 null——没有数据面
+          // 可谈暂停；也不在管理端自己解析配置文件，两边 DUMATE_ADMIN_DATA 配错
+          // 时那会把网关的实际行为说反。
+          paused: proxy.ok && proxy.data && typeof proxy.data.gatewayPaused === 'boolean'
+            ? proxy.data.gatewayPaused
+            : null,
           upstream_port: upstreamPort,
           upstream_managed: upstreamManaged,
           source,

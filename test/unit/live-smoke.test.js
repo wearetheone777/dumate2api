@@ -42,6 +42,13 @@ async function startFakeGateway(mode = 'ok') {
     }
     const authed = req.headers.authorization === `Bearer ${KEY}`;
     if (!authed) {
+      // 封套按路径分流（与 src/protocol-error.js 的 gatewayErrorBody 同判据）；
+      // 假网关逐字段对齐真实现，否则「断言形状」的用例测不出东西。
+      const anthPath = /^(?:\/api\/v1|\/v1)?\/messages(?:\/|$)/.test(url)
+        || (/^\/v1\/models(?:\/|$)/.test(url) && !!req.headers['anthropic-version']);
+      if (anthPath) {
+        return send(401, { type: 'error', error: { type: 'authentication_error', message: 'Invalid or missing API key', code: 'unknown_key' } });
+      }
       return send(401, { error: { message: 'Invalid or missing API key', type: 'authentication_error', code: 'unknown_key' } });
     }
     if (url === '/v1/models') {
@@ -185,7 +192,7 @@ test('live-gate：端口探测与目标解析（run-all --live 的 skip 判据�
     assert.strictEqual(await isPortOpen(await closedPort()), false);
     assert.deepStrictEqual(
       Object.keys(LIVE_TARGETS).sort(),
-      ['verify-ccswitch.js', 'verify-live-smoke.js'],
+      ['verify-ccswitch.js', 'verify-live-smoke.js', 'verify-web-gateway-live.js'],
     );
     // 写死端口的脚本按写死值探（verify-ccswitch.js 硬编码 9080）
     assert.deepStrictEqual(liveTarget('verify-ccswitch.js', {}), {
@@ -194,6 +201,13 @@ test('live-gate：端口探测与目标解析（run-all --live 的 skip 判据�
     // 读 env 的脚本跟随 DUMATE2API_PORT / DUMATE2API_HOST
     assert.deepStrictEqual(liveTarget('verify-live-smoke.js', { DUMATE2API_PORT: '19999', DUMATE2API_HOST: '0.0.0.0' }), {
       port: 19999, host: '0.0.0.0', label: '网关 0.0.0.0:19999',
+    });
+    // 9084 走自己的端口 env，与 9080 的 DUMATE2API_PORT 互不影响
+    assert.deepStrictEqual(liveTarget('verify-web-gateway-live.js', {
+      DUMATE_WEB_GATEWAY_PORT: '19084', DUMATE_WEB_GATEWAY_HOST: '0.0.0.0', DUMATE2API_PORT: '19999',
+    }), { port: 19084, host: '0.0.0.0', label: '遗留多网关 0.0.0.0:19084' });
+    assert.deepStrictEqual(liveTarget('verify-web-gateway-live.js', {}), {
+      port: 9084, host: '127.0.0.1', label: '遗留多网关 127.0.0.1:9084',
     });
     assert.strictEqual(liveTarget('verify-web-invariants.js', {}), null);
   } finally {

@@ -86,7 +86,8 @@ function startInfoKeepalive(res, opts = {}) {
   const raw = opts.ms != null ? opts.ms : process.env.DUMATE_INFO_KEEPALIVE_MS;
   const ms = Math.max(10, Number(raw) > 0 ? Number(raw) : 5000);
   // P22-1：延迟启动窗口（毫秒）。0（缺省）= 立刻起，P20/P21 的流式口径逐字不变；
-  // 非流式由 startDeferredInfoKeepalive 给窗口（默认 3s），见该函数注释。
+  // 非流式由 startDeferredInfoKeepalive 给窗口（默认 3s，且 P38 起默认整体关闭），
+  // 见该函数注释。
   const graceRaw = opts.graceMs != null ? opts.graceMs : 0;
   const graceMs = Math.max(0, Number(graceRaw) > 0 ? Number(graceRaw) : 0);
   const statusCode = opts.statusCode || 102;
@@ -131,7 +132,7 @@ function infoKeepaliveGraceMs() {
 }
 
 /**
- * 非流式 1xx 保活的开关（P23-1）。
+ * 非流式 1xx 保活的开关（P23-1 引入，P38 默认值翻转）。
  *
  * 为什么需要开关：2026-12-25 用**真实客户端**逐个实测验出 python 那一栈
  * （标准库 http.client → urllib3 2.x → requests 2.31）把 **102 当成最终响应**：
@@ -139,20 +140,22 @@ function infoKeepaliveGraceMs() {
  * （1xx 必须忽略、不得当最终响应），不是网关违反协议——curl 8.5 / GNU wget /
  * Node http / undici 全部正常（证据见 docs/LANDING-2026-12-25-P23.md）。
  *
- * 但「部署里恰好有 python 客户端」是真实场景，而**降低频率救不了它**（只要发过
- * 一个 1xx 就够它提前结束），所以只能给一个能整段关掉的开关：
+ * 「降低频率」救不了它（只要发过一个 1xx 就够它提前结束），所以只有一个能整段
+ * 开关的选择；2026-12-27 owner 拍板**默认关**（P38）：
  *
- *   DUMATE_INFO_KEEPALIVE_NONSTREAM=0|off|false|no → 非流式不再发任何 1xx
- *   缺省 / 1 / on / 其它值 → 保持 P22 口径（开）
+ *   DUMATE_INFO_KEEPALIVE_NONSTREAM=1|on|true|yes → 非流式发 102（显式开）
+ *   未设置 / 空值 / 0|off|false|no / 其它任何值 → 不发（默认关；非法值 fail-safe 关）
  *
- * 作用域只到 startDeferredInfoKeepalive（非流式）；流式那份 startInfoKeepalive
- * 是 P20/P21 的既定口径（客户端本来就在吃 SSE），不受这个开关管。
+ * 注意语义是**白名单开**：写错值（如 enabled、truee）只会保持关闭，不会反过来
+ * 打开。作用域只到 startDeferredInfoKeepalive（非流式）；流式那份
+ * startInfoKeepalive 是 P20/P21 的既定口径（客户端本来就在吃 SSE），不受这个
+ * 开关管。
  */
+const NONSTREAM_KEEPALIVE_ON = new Set(['1', 'on', 'true', 'yes']);
 function nonStreamKeepaliveEnabled() {
   const raw = process.env.DUMATE_INFO_KEEPALIVE_NONSTREAM;
   const v = String(raw == null ? '' : raw).trim().toLowerCase();
-  if (v === '') return true;
-  return !(v === '0' || v === 'off' || v === 'false' || v === 'no');
+  return NONSTREAM_KEEPALIVE_ON.has(v);
 }
 
 /**
@@ -166,10 +169,13 @@ function nonStreamKeepaliveEnabled() {
  *     只有真慢的（实测有过 50.6s 的零字节静默）才吃到保活。
  *
  * 窗口内请求正常结束 → stop() 清掉刚起的定时器，一个字节都不多发。
+ *
+ * P38（2026-12-28）：整段开关默认改为**关**——本函数在未显式打开时直接返回
+ * no-op 句柄，下面的窗口与时序只在 DUMATE_INFO_KEEPALIVE_NONSTREAM 显式开时生效。
  */
 function startDeferredInfoKeepalive(res, opts = {}) {
   // P23-1：整段关掉时返回**同形状的 no-op 句柄**（stop 可随时调、graceMs 照报），
-  // 调用点（9080 一处 + 9084 三处）不需要知道开关存在。
+  // 调用点（9080 一处 + 9084 三处）不需要知道开关存在。P38 起缺省即走这条。
   if (!nonStreamKeepaliveEnabled()) return { stop() {}, ms: 0, graceMs: 0, disabled: true };
   return startInfoKeepalive(res, Object.assign({}, opts, {
     graceMs: opts.graceMs != null ? opts.graceMs : infoKeepaliveGraceMs(),

@@ -16,6 +16,16 @@ export interface ReqLogRow {
   upstream_fingerprint?: string
   /** 上游真实执行的模型（搭子云端 X-Dumate-Gw-Realmodel 回显；桌面链路为空） */
   real_model?: string
+  /**
+   * 上游限流余量（P33，2026-12-27）：流式响应头 `x-ratelimit-*` 的**原值字符串**。
+   * 上游只在流式响应上带这四个头，非流式没有 → 字段缺省（**不是 0 / -1**）。
+   * 读数是上游节点/共享桶的余量、与单账号用量不成比例（P31 实测），
+   * 只作展示，任何限流判断都不该读它。
+   */
+  up_ratelimit_limit_requests?: string
+  up_ratelimit_remaining_requests?: string
+  up_ratelimit_limit_tokens?: string
+  up_ratelimit_remaining_tokens?: string
   // 上游通道。**历史记录没有这个字段**（分通道之前产生的），
   // 所以是可选的——界面遇到 undefined 显示「—」而不是默认成搭子。
   channel?: 'dumate' | 'qwenwork' | 'traework' | 'qoder' | 'workbuddy'

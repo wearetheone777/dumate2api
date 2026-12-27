@@ -5,8 +5,13 @@
 // `retry-after` 仍要认（秒数或 HTTP-date），三家可能混用。
 //
 // 解析优先级：guard-retry-after-ms（毫秒）> retry-after（秒或 HTTP-date）。
-// 这里只负责「从响应头算出毫秒」与「按标准头输出」，夹取/封顶留给 pool.js
-// 的 applySoftCooldown（它已有 [1s, softMaxMs] 的边界，避免出现第二份封顶口径）。
+// 这里只负责「从响应头算出毫秒」与「按标准头输出」，夹取/封顶留给池层，
+// 避免出现第二份封顶口径：
+//   - 搭子（P34 起）：src/soft-429.js 的 computeDelay 夹到 [raMinMs, maxMs]
+//     （默认 [10s, 5min]），并乘 0~10% 抖动；
+//   - 直连四通道与显式时长兜底：pool.js 的 applySoftCooldown 夹到
+//     [1s, softMaxMs]（默认 2h，DUMATE_DUMATE_RATE_MAX_MS 可改）。
+// 传 `retryAfterMs` 的调用方（通道私有配额码）走后者。
 'use strict';
 
 /** 从 Node 响应头对象 / Fetch Headers / 普通对象里取一个头（大小写不敏感） */

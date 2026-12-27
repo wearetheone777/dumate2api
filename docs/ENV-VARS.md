@@ -42,7 +42,7 @@
 | `DUMATE_BODY_DRAIN_MS` | `5000` | 请求体超限后「先回 413」的排空时限（ms），到期 destroy。`0` = 立即断开。原实现读完才回，大包上传中的 RST 会把 413 吞成「连接被重置」 |
 | `DUMATE_INFO_KEEPALIVE_MS` | `5000` | 首帧前零字节时的 1xx（`102 Processing`）保活间隔（ms，下限取 10）。只发过渡响应、不提交最终状态码，所以零字节收尾照样能回 4xx/5xx；流式（SSE）客户端默认就能吃。直连 Google 用 `DUMATE_GOOGLE_KEEPALIVE_MS` |
 | `DUMATE_INFO_KEEPALIVE_GRACE_MS` | `3000` | **非流式**长等待的延迟启动窗口（ms）：窗口内返回的请求一个 1xx 都不发，只有真慢的才收到 102；显式 `0` = 不延迟（退回流式口径）。见 `src/sse-write.js` 的 `startDeferredInfoKeepalive` |
-| `DUMATE_INFO_KEEPALIVE_NONSTREAM` | 未设（开启） | 非流式 1xx 保活的整段开关：`0` / `off` / `false` / `no` 关闭（2026-12-25 真实客户端实测：python 的 `http.client` → `urllib3` → `requests` 栈会把 102 当最终响应，200~300ms 返回空正文）；缺省或其它值保持开启。只作用于非流式，流式那份不受它管 |
+| `DUMATE_INFO_KEEPALIVE_NONSTREAM` | 未设（关闭） | 非流式 1xx 保活的整段开关：**只有显式 `1` / `on` / `true` / `yes` 才发**（大小写与首尾空白不敏感）；未设置、空值、`0`/`off`/`false`/`no` 及其它任何非法值一律不发（fail-safe，写错值不会反而打开）。默认关的原因：2026-12-25 真实客户端实测 python 的 `http.client` → `urllib3` → `requests` 栈会把 102 当最终响应，200~300ms 返回空正文；2026-12-27 owner 拍板默认改关（P38）。只作用于非流式，流式那份不受它管 |
 | `DUMATE_GOOGLE_KEEPALIVE_MS` | `5000` | 直连 Google `:streamGenerateContent` 首帧前的 102 保活间隔（ms，下限取 10）：头发出前发 102，头发出后改发 `: ping`（此时 200 已定）。实际按 `max(5, ms/2)` 定时检查「距上次写入」是否超时 |
 | `DUMATE_KEY_QUOTA` | 开 | 设 `0` 整体关闭 **Key 每日配额**闸门（`keys.daily_limit` 不再判额、计数器不再累加）。`GET /v1/usage` 会回 `quota.disabled: true` 且**不给 resets_at**——此刻 used 停在关机时刻，任何「还剩多少 / 零点重置」都是假话。`enabled()` 每次调用现读 `process.env`（不缓存），但变量本身要在进程启动前设好，故实践上等同于重启网关 |
 | `DUMATE_POOL_CREDIT_FLOOR` | 未设（`0` 关闭） | pool 层**保留积分下限**：写进池的余额低于它时该账号不进候选（`floorBlockedFor`）。数据源是 `channel-pool.noteCredits`（WorkBuddy 由 `keepalive.persistSnapshots` 顺带写入）。**`createPool` 时定死，改它要重启网关**——`/api/admin/workbuddy/guard` 会回 `poolFloor` 报当前实际生效值，界面在两边不一致时标红提示。与 `guard.threshold` 不是一回事（那个是快照级选号过滤、有 6h TTL） |
@@ -83,7 +83,13 @@
 | `DUMATE_DUMATE_MODELS_BUDGET_MS` | `20000` | 网页凭据刷新云端目录的**总时间预算**（整池账号挨个试的上限）；超预算即返回错误、走本地降级，避免账号多/网络慢时刷新被拖住 |
 | `DUMATE_DUMATE_CAPS_FILE` | 未设 | 搭子按模型 max_tokens 上限学习表的落盘路径覆盖（测试用） |
 | `DUMATE_DUMATE_STREAM_IDLE_MS` | `90000` | 流式正文空闲看门狗（ms）：上游回 200 SSE 后只发 `: keepalive`/空 `data:` 行不算正文，超时按 504 `sse_idle_timeout` 收尾（错误体/错误帧由上层发）；`0` 关闭。单次调用可用 `opts.streamIdleMs` 覆盖（测试用） |
-| `DUMATE_DUMATE_RATE_MAX_MS` | `7200000`（2h） | 显式限流头 `guard-retry-after-ms` → 池软冷却的**封顶**（上游实测可给 1h~14h；默认沿用 `pool.js` 的 2h 封顶，设更大值才放行更久冷却）。`pool.js` 单例创建时读取，**改它需重启网关**；非法/0 回默认 |
+| `DUMATE_SOFT_429_TOLERANCE` | `1` | **上游 429 的容忍次数**（P34，`src/soft-429.js`）：连续前 N 次 429 不冷却，第 N+1 次起才进入指数退避。`0` = 严格模式（首次即冷却）。每次 429 现读；非法值回落默认 |
+| `DUMATE_SOFT_429_BASE_MS` | `30000` | 429 指数退避**基数**（ms）：不带 Retry-After 时 `clamp(base·2^(连续次数-1), base, max)`。**面板「软冷却基数（毫秒）」`softCooldownMs` > 0 时优先于本变量**（同一条优先级：面板 > env > 默认；它同时管直连通道的旧口径基数） |
+| `DUMATE_SOFT_429_RA_MIN_MS` | `10000` | 上游 Retry-After 的**下限**（ms）：上游说 1s 也不立刻回打 |
+| `DUMATE_SOFT_429_MAX_MS` | `300000`（5min） | 429 单次冷却**上限**（ms，指数与 Retry-After 共用）。上游 `guard-retry-after-ms` 实测可给 1h~14h——那是上游队列估算，照单全收会把账号钉死半天，所以仍封顶 |
+| `DUMATE_SOFT_429_JITTER` | `0.1` | 冷却抖动上限（比例，0~1）：`delay × (1 + rand×jitter)`，**只加不减**（防多账号同拍重试） |
+| `DUMATE_SOFT_429_OK_RESET` | `3` | 连续成功多少次才把「连续 429 计数」清零（单次成功不清，避免退避被偶然成功反复重置） |
+| `DUMATE_DUMATE_RATE_MAX_MS` | `7200000`（2h） | 显式限流头 `guard-retry-after-ms` → 池软冷却的**封顶**（上游实测可给 1h~14h；默认沿用 `pool.js` 的 2h 封顶，设更大值才放行更久冷却）。**自 P34 起不再封顶搭子 429 的 RA**——搭子走 `DUMATE_SOFT_429_MAX_MS`（默认 300s）；本变量仍作用于直连四通道的显式时长冷却。`pool.js` 单例创建时读取，**改它需重启网关**；非法/0 回默认 |
 | `DUMATE_IMAGE_INLINE` | 未设（开启） | 设 `0` 关闭远程 http(s) 图片内联（P0-4）：转发前把 `image_url` / `input_image` 外链下载为 data URI，失败保留原 URL 交上游报错。仅 `needsModelMap`（搭子）路径 |
 | `DUMATE_IMAGE_INLINE_MAX_MB` | `10` | 单张远程图片下载上限（MB），超 `Content-Length` 或流式累计超限即放弃内联 |
 | `DUMATE_IMAGE_INLINE_TIMEOUT_MS` | `15000` | 单张远程图片下载超时（ms），重定向每一跳各自计时 |

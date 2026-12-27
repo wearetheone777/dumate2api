@@ -45,6 +45,7 @@
 const { EventEmitter } = require('events');
 const pool = require('./web-pool');
 const accounts = require('./accounts');
+const ratelimit = require('./ratelimit');
 const { parseRetryAfterMs, retryAfterHeader } = require('./retry-after');
 // P17-2：自拼的失败体必须带与 9084 同一份稳定 code（upstreamFailureCode），
 // 否则同一类失败在「上游给了 body」与「上游没给 body」两种情况下 code 有无不一致。
@@ -222,6 +223,16 @@ function callWebPool(body, opts = {}) {
           if (headers) {
             const ms = parseRetryAfterMs(headers);
             if (ms > 0) httpRetryAfterMs = ms;
+            // P33：上游限流余量（x-ratelimit-*，只在流式响应出现）原样上报。
+            // 只在这里（流式响应头到达）采集——P31 实测非流式一个都不带，
+            // 「非流式不产生这四个字段」由采集点位置保证。有则回调、无则不回调，
+            // 调用方据此决定写不写埋点；本模块不读这些值，更不据此改变任何行为。
+            if (typeof opts.onRateLimit === 'function') {
+              const rl = ratelimit.pick(headers);
+              if (rl) {
+                try { opts.onRateLimit(rl); } catch (e) { /* 观测失败不影响转发 */ }
+              }
+            }
           }
           // **不能在这里 settle**：单个账号的 429/4xx 只是这次尝试失败，
           // callStreamWithFailover 还会换下一个账号；提前定状态码会让

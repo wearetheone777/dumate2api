@@ -8,6 +8,32 @@
 
 ## [Unreleased]
 
+## [2.5.2] - 2026-12-28
+
+> 自 2.5.1 起 24 个提交（57 文件、+4289/−181）：P33–P38 六批，加上未随 v2.5.1 发布的
+> P31 / P32。核心三件事——**429 冷却不再把一次瞬时限流放大成账号 5 分钟不可用**
+> （P34：容忍一次 + 指数退避 + 网关侧 429 不冷却）；**非流式 1xx 保活默认翻关**
+> （P38，behavior change，需要时显式开）；**可观测性与真机冒烟补齐**（P33 上游
+> `x-ratelimit-*` 落埋点、P37 `/health` 暴露 `gatewayPaused`、P36 `--live` 冒烟覆盖 9084
+> 与四协议错误封套）。另有 P35 / P32 一批时间戳/数值守卫收口。
+
+### Added
+
+- **P36 批：真机链路补自动化的 `--live` 冒烟（2026-12-28）**：此前 `--live` 集只有真调模型的 `verify-ccswitch.js` 与 9080 的零计费 `verify-live-smoke.js`，9084 入口只验了 `/health` 一条，四协议错误封套在真机上没有任何断言。本批把 `verify-live-smoke.js` 的未鉴权段强化为**逐协议断言错误封套**（OpenAI 路径含 Google 401——P5 刻意保持 OpenAI 形状——的 `error.type='authentication_error'` + `error.code='unknown_key'`；Anthropic 路径 `/v1/messages`、裸 `/messages`、带 `anthropic-version` 的 `/v1/models` 的 `type:'error'` 信封；两者都断言 **401 不得带 `error.source`**，source 只在 429 出现），并新增 `test/verify-web-gateway-live.js` 覆盖 9084 遗留入口：独立端口闸门（`--port` > `DUMATE_WEB_GATEWAY_PORT` > 9084）、`/health` 身份、鉴权 401 封套、`/v1/models` 与 `/v1beta/models` 同源、Anthropic Models 分页形状，全部零计费；**9084 默认不强制鉴权，所以先用无鉴权 `GET /v1/models` 探闸门，返回 200 时只读清单、一个 POST 都不发**（避免真打上游）。`test/helpers/live-gate.js` 新增 9084 独立目标（`hostEnv` 支持），`run-all --live` 下 9080/9084 互不拖累、未监听各自 skip。补离线自证 `test/unit/web-gateway-live-smoke.test.js`（5 项，含「鉴权未启用时 POST 计数必须为 0」与封套写错必须红）并扩展 `test/unit/live-smoke.test.js`。验收：`npm test` 2675/2675、`npm run verify` 68/68；`--live` 在临时 9080/9084 实例上分别 12 项通过 1 项跳过、11 项全过（9084 未启鉴权时 3 项通过 2 项跳过且零 POST）。详见 docs/LANDING-2026-12-28-P36.md。
+- **P37 批：`/health` 新增 `gatewayPaused`——暂停与健康分开看（2026-12-28）**：`/health` 自 P7 起恒 200 且 `status:'ok'`（liveness 语义），全站暂停只体现在数据面 503，运维与监控拿不到「网关是被暂停还是真健康」的判据（P8 探针阶段登记在 BACKLOG）。现在 9080 与 9084 的 `/health`（含共用同一 handler 的 `/ping`）**只新增** `gatewayPaused: boolean`：值来自 `traeRuntime.Load()`（与暂停闸门同一份 `traework-runtime.json`，每请求按 mtime 热读，不是启动快照）；`status` 仍恒 `'ok'`、HTTP 仍 200、既有字段逐字不变——**暂停不改变 liveness**，监控要告警暂停就自己读新字段，别把探针逼成「重启暂停中的网关」。管理端「仪表盘 → 上游状态」新增「数据面」一行（已暂停 / 正常，网关离线显示「—」），数据来自 `/api/admin/system/status` 的 `gateway.paused`（在线时取网关 `/health` 原值，离线为 `null`——不让管理端自己解析配置文件把网关实际行为说反）。补离线测试 `test/unit/p37-health-paused.test.js` 4 项（先红后绿：实现前 4 项全红，`gatewayPaused` 恒 `undefined`）；全量 `npm test` 2674/2674。详见 docs/LANDING-2026-12-28-P37.md。
+- **P33 批：上游限流余量（`x-ratelimit-*`）落进埋点——只观测、不改行为（2026-12-28）**：P31 探针确认这四个头只在**流式**响应出现（非流式一个都不带），且读数是**上游节点/共享桶**的余量、与单账号用量不成比例，此前被网关整个丢弃。新增 `src/ratelimit.js`（`pick()`：大小写不敏感、只返回实际存在的头、值一律原样字符串）；网页链路在 `fallback-web` 的流式 `onStatus` 采集，桌面链路在 `forwardWithFallback` 的转发回调里只对 `content-type: text/event-stream` 采集，`logRequest` 按「有则记、无则无」展开成 `up_ratelimit_limit_requests` / `up_ratelimit_remaining_requests` / `up_ratelimit_limit_tokens` / `up_ratelimit_remaining_tokens`（头不存在不写字段，不造 0 / -1；脏值原样记录，不纠偏）。管理端请求日志详情抽屉展示两行 `remaining / limit` 并标注「节点共享桶，不是单账号配额」。**不降速、不排队、不改 429/冷却/throttle**，无新增环境变量。补离线测试 `test/unit/p33-ratelimit-headers.test.js`（5 项）与端到端 `test/unit/p33-ratelimit-log.test.js`（1 项，桩上游 + 子进程网关），先红后绿。验收：`npm test` 2658/2658、`npm run verify` 68/68、前端 `vue-tsc` + `vite build` 通过。详见 docs/LANDING-2026-12-28-P33.md。
+- **P31 批：搭子「交互窗口节流」真机探针——只取证、不实现（2026-12-27，owner 已授权一次真机探测）**：新增一次性探针 `probe-dumate-window.js`（official 头 + 网页凭证 + 最小请求；临时数据目录只读副本、不喂池、不写生产 `pool-state.json`；硬上限 `--max-requests`，输出里无 cookie/token/uid/accountId/deviceId）。实测 **18 次请求（A 号 15 / B 号 3）、2.35 积分、零 429**：最短间隔 4s、同会话 6s/8s、同账号 2 并发与 4 并发、流式/非流式、~1500 token 长输入全部 **200**——社区「账号级 90s 交互窗口」在本环境**未复现**，成功路径上不存在按账号或按 session 的窗口（故「同 `session_key` 豁免」无对象）。唯一可见的限流信号是**流式响应**的 `x-ratelimit-{limit,remaining}-{requests,tokens}` 四个头（非流式不带），但读数与单账号用量不成比例（8s 掉 156 次请求 / 26.8M token）、不同后端实例（realmodel `-1017`/`-1214`）上限差 10 倍，属**上游节点/共享桶**读数，不能当账号配额；网关当前把它们全丢弃（`src/` 无 `x-ratelimit` 引用）。**结论与建议**：不实现 90s 窗口，要摊平消耗用现成 `throttle` 的 `inflightMax`/`minIntervalMs`（默认 4/0），可选下一步只做 `x-ratelimit-*` 埋点可观测；429 的触发条件/恢复时长与「2 分钟 25 次」计数阈值明确列为**未测到**（后者会换来数小时冷却，超预算）。`docs/BACKLOG.md` 的 P2-6 行已回写为有证据的结论。详见 docs/LANDING-2026-12-27-P31.md。
+
+### Changed
+
+- **P38 批：非流式 1xx 保活默认值翻转——缺省关，只有显式开才发（2026-12-28，owner 2026-12-27 拍板）**：`DUMATE_INFO_KEEPALIVE_NONSTREAM` 的语义收口为**白名单开**——只有 `1` / `on` / `true` / `yes`（大小写与首尾空白不敏感）才启用非流式 `102 Processing`；未设置、空值、`0`/`off`/`false`/`no` **以及任何非法值**一律不发（fail-safe，写错值不会反而打开）。**行为变更（breaking-ish）**：升级后非流式长等待不再自动保活，曾依赖它在分钟级等待里防客户端/代理头超时的部署需显式设 `DUMATE_INFO_KEEPALIVE_NONSTREAM=1`；默认翻关的原因是 python 栈（标准库 `http.client` → `urllib3` → `requests`）把 `102` 当最终响应、200ms 级返回空正文（P23 实测），代价是那条路径上的长等待回到零字节静默。**流式 1xx 保活一个字节未动**（`startInfoKeepalive` 口径不变），调用点（9080 一处 + 9084 三处）零改动，关掉时仍返回同形状 no-op 句柄。测试：新增 `test/p38-nonstream-keepalive-default.test.js`（未设置=关 / 显式开=开 / 显式关=关 / 非法值=关 四组 + 默认关的真实网关端到端），同步把 `p22-nonstream-keepalive` 与 `p23-client-1xx-compat` 里依赖旧默认的用例改成显式打开，`verify-client-1xx-compat.js` 也显式打开以继续验保活矩阵。详见 docs/LANDING-2026-12-28-P38.md。
+- **P34 批：429 软冷却改成业界口径——容忍次数 + 指数退避 + 网关侧 429 不冷却（2026-12-28）**：旧口径「首次 429 就软冷却 5 分钟」（`pool.js` 的 `softBaseMs`）把一次瞬时限流放大成账号整整 5 分钟不可用——同池第二个请求根本不出网，被全池软冷却短路挡成本地 429（issue #35 用户看到的「只能发一条消息」）。改成：①**容忍**——连续第 1 次上游 429 不冷却，第 2 次起才冷却；②**指数 + 抖动**——带 `Retry-After` 时 `clamp(RA, 10s, 300s)`，不带时 `clamp(30s·2^(连续次数-1), 30s, 300s)`，再乘 `1+rand×0.1`；③**连续成功 3 次**才把「连续 429 次数」清零；④**网关侧 429**（Key 每日配额 / 直连选号失败 / 全池短路）不计拒绝次数、不加计数、不冷却账号（`markFailure` 新增 `rateLimitSource:'gateway'` 守卫）。策略单一实现在新增的 `src/soft-429.js`（纯函数），`pool.noteError` 以第三个参数 `{softPolicy:'tolerant'}` **opt-in**——直连四通道（千问/TRAE/Qoder/WorkBuddy）的冷却语义一个字节没动；并发帽、选号策略、队列/重试也全部未改。面板 `softCooldownMs` 仍是「基数」的最高优先级；`DUMATE_DUMATE_RATE_MAX_MS`（2h）不再封顶搭子 429 的 RA（改由 `DUMATE_SOFT_429_MAX_MS` 夹到默认 300s），仍作用于直连通道。新增 6 个 env（`DUMATE_SOFT_429_TOLERANCE/_BASE_MS/_RA_MIN_MS/_MAX_MS/_JITTER/_OK_RESET`）。补 `test/unit/p34-tolerated-429.test.js` 11 项（先红后绿：基线 `0c202c7` 上 5 项红），并按其口径调整 `p28-rate-limit-source` 第 1 项与 `web-pool-resilience` 的四处旧断言（首条即冷却 → 两条才冷却，是行为变更不是回归）。详见 docs/LANDING-2026-12-28-P34.md。
+
+### Fixed
+
+- **P35 批：三处「时间戳/数值未守卫」缺口收口（2026-12-28）**：P32 在 `docs/LANDING-2026-12-28-P32.md` §4 登记、按「只修一处稳健性」纪律未动的剩余同类点，本批按同一口径（`Number.isFinite` 守卫 + 非法值按各端点既有语义回落）一次收口三处：①`src/points-agg.js` 的 `aggregateByDay` / `aggregateBySource`——上游额度包的 `granted_at` 是**外部数据可达**的，坏日期串/NaN 会让 `new Date(x).toISOString()` 抛 `RangeError` 打挂整个积分聚合端点；坏值现按「没有发放日」跳过（与缺字段同形），金额照常累加、正常毫秒时间戳逐字不变。②`src/langfuse-export.js` 的 `buildEvent`——`requests.jsonl` 的 `ts` 坏值原本会抛 `RangeError` 把整批导出打挂；现按原 `ts || Date.now()` 口径回落当前时刻，导出事件形状不变（`endTime = baseMs + ms`）。③`src/task-caps.js` 的 `beijingDay` / `dayStartMs`——`Number(ms)` 为 NaN 时前者抛 `RangeError`、后者静默产出 NaN（`now >= NaN` 恒 false，按日过滤会悄悄全漏）；非有限值现回落到函数本来就有、调用方也默认使用的「当前时刻」，显式 `0` 仍是合法时刻。补 `test/unit/p35-timestamp-guards.test.js` 7 项（先红后绿：修前 4 项红——两个聚合坏值用例、langfuse 坏 ts、task-caps 非有限值；正常路径逐字不变）。**只修这三处**；grep 到的其余同类点只在落地记录里登记、未动。详见 docs/LANDING-2026-12-28-P35.md。
+- **P32 批：两处非请求面的 `new Date(x).toISOString()` 空值守卫（2026-12-28）**：P26「已知缺口」登记的最后一条稳健性欠账。`GET /api/admin/qwenwork/status` 与 `GET /api/admin/keepalive/health` 把账号库（`data/qwenwork-accounts.json`）与保活状态里的时间字段直接交给 `new Date(x).toISOString()`——坏串（手改坏、外部写入非法值）抛 `RangeError: Invalid time value`：前者被 handler 自己的 try/catch 收成 `{error:'Invalid time value'}`，整段账号信息丢失（通道被误报成不可用）；后者冒到路由层回 500 `internal_error`。按 `src/admin/routes/system.js` 的既有写法加 `Number.isFinite` 守卫，并保留原来的「falsy → null」语义（0 / 空串照旧回 null，不会变成 1970）：非法值回落 `null`，与「没有时间戳」的正常分支同形状；正常数值时间戳逐字产出同一个 ISO 串。补 `test/unit/p32-null-timestamp-guard.test.js` 5 项（先红后绿：修前 3 项红——qwenwork 断言 `error:''` 实得 `'Invalid time value'`、keepalive 直接抛 RangeError）。验收：`npm test` 2652/2652、`verify-release-hygiene` 6/6。详见 docs/LANDING-2026-12-28-P32.md。
+
 ## [2.5.1] - 2026-12-27
 
 > 自 2.5.0 起 103 个提交（275 文件、+32709/−1091）：修掉 v2.5.0 带出去的
@@ -649,7 +675,8 @@
 五通道（搭子 / 千问办公 / TRAE Work / Qoder / WorkBuddy）+ 三协议网关，逐批落地记录见
 [docs/LANDING-ARCHIVE-2026-11.md](docs/LANDING-ARCHIVE-2026-11.md)。
 
-[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.1...HEAD
+[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.2...HEAD
+[2.5.2]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.2
 [2.5.1]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.1
 [2.5.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.0
 [2.4.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.4.0

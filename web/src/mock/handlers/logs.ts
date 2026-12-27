@@ -464,6 +464,16 @@ function dumateRow(row: ReqLogRow, historical: boolean) {
   }
   row.metering = ''
   row.link = ''
+  // 上游限流余量（P33）：只有**流式**响应带这四个头，且读数是上游节点/共享桶的
+  // 大数字（不是单账号余额）。故意留一部分行没有字段，用来验「头不存在时整块不显示」。
+  if (row.stream && R.chance(0.7)) {
+    const limitReq = R.pick([200060, 20060])
+    const limitTok = limitReq === 200060 ? 1_001_000_000 : 101_000_000
+    row.up_ratelimit_limit_requests = String(limitReq)
+    row.up_ratelimit_remaining_requests = String(R.int(Math.floor(limitReq * 0.9), limitReq))
+    row.up_ratelimit_limit_tokens = String(limitTok)
+    row.up_ratelimit_remaining_tokens = String(R.int(Math.floor(limitTok * 0.5), limitTok))
+  }
   if (R.chance(0.15)) row.route_group = R.pick(['fast 2/3', '默认 1/2', 'cheap 2/5', 'stable 3/3'])
   imageFields(row)
   const acc: Acc = { id: 0, name: row.account }

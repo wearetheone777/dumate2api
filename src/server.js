@@ -30,6 +30,8 @@ const dumatePoints = require('./dumate-points');
 const serviceIdentity = require('./service-identity');
 // 上游限流等待头（2026-12-17 P0-1）：guard-retry-after-ms / retry-after 单一解析
 const { retryHeadersFromResponse } = require('./retry-after');
+// 上游限流余量头（P33，2026-12-27）：x-ratelimit-* 只读采集，不参与任何限流判断
+const ratelimit = require('./ratelimit');
 // 直连通道失败的协议封套与安全发送（P16）：Anthropic/Google 各回自己的形状，
 // 且已发头时不再 writeHead（旧的 sendJSON 会抛 ERR_HTTP_HEADERS_SENT）。
 const { directErrorResponse, safeSendErrorJSON } = require('./direct-error');
@@ -845,6 +847,9 @@ function forwardWithFallback(portOrTarget, path, method, headers, body, clientRe
   // 于是非流式也补，但走 startDeferredInfoKeepalive 的**延迟窗口**（默认 3s）：
   // 快请求（实测 p50 1.4s / p90 3.7s）在窗口内就返回、一个 1xx 都不发，兼容性面
   // 收窄到「本来就要被超时掐断的那一小截」。
+  // P38（2026-12-28）：python 栈把 102 当最终响应的风险胜过保活收益，owner 拍板
+  // 非流式默认关——未显式设 DUMATE_INFO_KEEPALIVE_NONSTREAM=1|on|true|yes 时
+  // startDeferredInfoKeepalive 返回 no-op 句柄，这里调用方式不变。
   // 自停由 startInfoKeepalive 内部判（headersSent / 连接已收 / HTTP/1.0），
   // 所以这里不必在每一条 callback 分支里收尾。
   if (clientReq && clientReq._res) {
@@ -865,6 +870,10 @@ function forwardWithFallback(portOrTarget, path, method, headers, body, clientRe
       // 云端网关回传的真实后端模型（响应头 X-Dumate-Gw-Realmodel），
       // 响应头一到就回填，赶在埋点落笔之前
       onRealModel: (m) => { if (m && clientReq) clientReq._realModel = String(m); },
+      // P33：上游限流余量（x-ratelimit-*）。fallback-web 只在**流式**响应头
+      // 里发现它们时才回调；这里原样挂到 req 上，logRequest 按需展开成字段。
+      // 读数含义见 src/ratelimit.js 头注释（节点共享桶，不是账号配额）。
+      onRateLimit: (rl) => { if (rl && clientReq) clientReq._upstreamRateLimit = rl; },
       // P1-1 会话归并：本仓跨协议稳定的 session_key（只读 hash 短键）送上游；
       // 仅 official 形状使用（web 形状忽略）。进站自带 x-dumate-session-id 优先。
       ...(clientReq && clientReq._sessionKey ? { sessionKey: clientReq._sessionKey } : {}),
@@ -925,6 +934,14 @@ function forwardWithFallback(portOrTarget, path, method, headers, body, clientRe
           if (!dead && upstreamRes.resume) upstreamRes.resume();  // 把失败的上游读干净
           return;
         }
+      }
+      // P33：桌面链路的上游限流余量（x-ratelimit-*）。只认流式响应——
+      // P31 实测非流式一个都不带，用 content-type 把「非流式不产生这四个字段」
+      // 变成结构性保证，而不是指望上游永远不带。网页链路由 fallback-web 采集。
+      if (clientReq && upstreamRes && upstreamRes.headers
+          && /text\/event-stream/i.test(String(upstreamRes.headers['content-type'] || ''))) {
+        const rl = ratelimit.pick(upstreamRes.headers);
+        if (rl) clientReq._upstreamRateLimit = rl;
       }
       callback(upstreamRes);
     });
@@ -1162,6 +1179,12 @@ function logRequest(req, res, startedAt, info, status, usage, extra) {
     // 上游会按请求模型静默改路由（glm-5 预置展示 GLM-5.2），不记这个
     // 就只能靠猜。桌面链路拿不到这个头，如实留空。
     real_model: req._realModel || '',
+    // 上游限流余量（P33，2026-12-27）：流式响应头 `x-ratelimit-*` **原样**落盘。
+    // 由转发点按需填充（req._upstreamRateLimit），**有则记、无则无**——头不存在时
+    // 这里一个键都不会多出来，不造 0 / -1；脏值也照记（不纠偏）。
+    // 读数语义见 src/ratelimit.js 头注释：上游节点/共享桶的余量，**不是单账号配额**，
+    // 观测用，任何限流判断都不该读它。
+    ...(req._upstreamRateLimit || {}),
     // 上游真实模型的指纹（P1-3，Qoder 的 system_fingerprint）。与 real_model
     // 是两个来源：后者是 HTTP 头回显（只有搭子云端有），前者是响应帧。
     // 拿不到如实留空——不拿请求的模型名冒充「上游确认了」。
@@ -3637,6 +3660,12 @@ const server = http.createServer(async (req, res) => {
         // 鉴权强制开启（2026-11-01），恒 true。保留字段是为了管理端探测
         // 逻辑不变（它读不到网关进程的环境变量，只能读这里）。
         require_key: true,
+        // 全站暂停状态（P37，与下方暂停闸门同一份热配置）：/health 只**如实
+        // 报状态**，不改 status 也不改状态码——liveness 探针要能确认「进程在」，
+        // 暂停是数据面的事（/v1 回 503 service_paused）。监控要告警暂停就自己
+        // 读这个字段，别让探针把「暂停」当「进程死了」重启。
+        // 每请求现读（trae-runtime 按 mtime 失效重读），不是启动快照。
+        gatewayPaused: traeRuntime.Load().gatewayPaused === true,
         // 通道状态：搭子是主链路，千问是可选。分开报，便于一眼看出
         // 「qwen/ 请求会在哪一步失败」。千问是进程内直连，没有端口，
         // 所以报的是 wasm 版本与登录态而不是 port。

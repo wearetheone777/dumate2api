@@ -8,8 +8,11 @@
 // 自己拦的」。
 //
 // 本文件锁四件事：
-//   1. **复现核心路径**：单账号连发两条，第二条被网关短路挡成 429，且来源标
-//      `gateway`（与第一条的 `upstream` 区分）；
+//   1. **复现核心路径**：单账号连续撞上游 429，冷却生效后的下一条被网关短路
+//      挡成 429，且来源标 `gateway`（与上游 429 的 `upstream` 区分）。
+//      **P34 起口径变了**：首次 429 不再冷却（容忍），所以复现需要两次上游
+//      429 才进入冷却，第三条才短路——旧断言「第一条后即冷却」是 P34 要修的
+//      行为本身（见 docs/LANDING-2026-12-28-P34.md §2）；
 //   2. **failoverSummary 的来源判据**：全池软冷却短路 → 'gateway'；所有尝试都
 //      吃上游 429 → 'upstream'；
 //   3. **fallback-web 的透传与合成**：有上游错误体时体逐字节透传（P13-2 口径
@@ -118,42 +121,46 @@ process.on('exit', () => {
   https.request = realRequest;
 });
 
-// ---------------- 1. 复现核心路径：单账号连发两条，第二条被网关短路 ----------------
-test('复现 issue #35：单账号连发两条，第一条上游 429，第二条被网关短路（不发上游）', async () => {
+// ---------------- 1. 复现核心路径：连续撞上游 429，冷却后在位请求被网关短路 ----------------
+test('复现 issue #35：单账号连撞两条上游 429 后冷却，第三条被网关短路（不发上游）', async () => {
   seedAccounts([8201]);
   resetScript();
-  script.push(
-    TOKEN_OK('TK8201'),
-    // 第一次：上游回 429（guard 头给 60s 冷却）
-    () => ({
-      status: 429,
-      headers: { 'guard-retry-after-ms': '60000' },
-      body: JSON.stringify({ error: { code: 'user_rate_limit_exceeded', message: 'upstream limited' } }),
-    }),
-  );
+  const limited = () => ({
+    status: 429,
+    headers: { 'guard-retry-after-ms': '60000' },
+    body: JSON.stringify({ error: { code: 'user_rate_limit_exceeded', message: 'upstream limited' } }),
+  });
+  script.push(TOKEN_OK('TK8201'), limited, limited);
 
-  // 第一条：真打了上游，吃 429 → 账号进软冷却，来源是上游。
-  const first = await pool.callWithFailover('/chat/completions', 'POST',
-    { model: 'model-text', messages: [{ role: 'user', content: '第一条' }] }, { model: 'model-text', maxAttempts: 1 });
+  const body = { model: 'model-text', messages: [{ role: 'user', content: 'hi' }] };
+
+  // 第一条：真打了上游，吃 429；P34 口径下首次容忍、账号仍可选。
+  const first = await pool.callWithFailover('/chat/completions', 'POST', body, { model: 'model-text', maxAttempts: 1 });
   assert.strictEqual(first.ok, false);
   assert.strictEqual(first.status, 429, '第一条：上游 429 原样返回');
   assert.strictEqual(first.rateLimitSource, 'upstream', '第一条：来源是上游（真打了上游）');
   assert.strictEqual(gwCalls(), 1, '第一条：发生了一次上游调用');
+  let st = statePool.status(8201);
+  assert.strictEqual(st.cooling, false, '第一条：P34 容忍，不冷却');
 
-  const st = statePool.status(8201);
-  assert.strictEqual(st.cooling, true, '第一条后账号进入软冷却');
+  // 第二条：又真打上游，吃 429 → 进入软冷却（60s，RA 60000 夹取后）。
+  const second = await pool.callWithFailover('/chat/completions', 'POST', body, { model: 'model-text' });
+  assert.strictEqual(second.status, 429, '第二条：仍是上游 429');
+  assert.strictEqual(second.rateLimitSource, 'upstream');
+  assert.strictEqual(gwCalls(), 2, '第二条：真的又发了上游（旧口径这里已被本地挡掉）');
+  st = statePool.status(8201);
+  assert.strictEqual(st.cooling, true, '第二条后账号进入软冷却');
   assert.strictEqual(st.cool_kind, 'soft', '是软冷却（429 语义）');
 
-  // 第二条：清空脚本（若还打上游就会拿不到回包而失败），验证短路不发上游。
+  // 第三条：清空脚本（若还打上游就会拿不到回包而失败），验证短路不发上游。
   resetScript();
-  const second = await pool.callWithFailover('/chat/completions', 'POST',
-    { model: 'model-text', messages: [{ role: 'user', content: '第二条' }] }, { model: 'model-text' });
-  assert.strictEqual(second.ok, false);
-  assert.strictEqual(second.status, 429, '第二条：被挡成 429');
-  assert.strictEqual(second.rateLimitSource, 'gateway', '第二条：来源是网关（本次没出网，短路挡的）');
-  assert.strictEqual(gwCalls(), 0, '第二条：没有发起任何上游调用（短路）');
-  assert.ok(/限流冷却/.test(second.error), `第二条的错误文案说明是冷却短路 → ${second.error}`);
-  assert.ok(second.retryAfterMs > 0, '第二条：给出剩余可重试时长');
+  const third = await pool.callWithFailover('/chat/completions', 'POST', body, { model: 'model-text' });
+  assert.strictEqual(third.ok, false);
+  assert.strictEqual(third.status, 429, '第三条：被挡成 429');
+  assert.strictEqual(third.rateLimitSource, 'gateway', '第三条：来源是网关（本次没出网，短路挡的）');
+  assert.strictEqual(gwCalls(), 0, '第三条：没有发起任何上游调用（短路）');
+  assert.ok(/限流冷却/.test(third.error), `第三条的错误文案说明是冷却短路 → ${third.error}`);
+  assert.ok(third.retryAfterMs > 0, '第三条：给出剩余可重试时长');
 });
 
 // ---------------- 2. failoverSummary 的来源判据 ----------------

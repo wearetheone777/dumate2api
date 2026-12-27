@@ -15,6 +15,10 @@
 //
 // 最后两条锁「开关」：DUMATE_INFO_KEEPALIVE_NONSTREAM=0 时非流式一个 1xx 都不发，
 // python 栈立刻恢复正常（这是给「部署里有 python 客户端」时用的逃生门）。
+//
+// P38（2026-12-28）起该开关**默认关**（owner 拍板），本文件前面的客户端矩阵是
+// 「开关打开时」的兼容性，所以共享栈显式设 DUMATE_INFO_KEEPALIVE_NONSTREAM=1；
+// 「未设置=关 / 非法值=关」由 test/p38-nonstream-keepalive-default.test.js 锁。
 const test = require('node:test');
 const assert = require('node:assert');
 const sse = require('../src/sse-write');
@@ -23,7 +27,12 @@ const h = require('./helpers/info-keepalive-clients');
 // 一个共享栈：8 个客户端用例复用，避免每次都起网关（起进程比请求贵一个数量级）
 let shared = null;
 async function sharedStack() {
-  if (!shared) shared = await h.startDelayedStack({ delayMs: 1200, tag: 'p23-1xx-test' });
+  if (!shared) shared = await h.startDelayedStack({
+    delayMs: 1200,
+    tag: 'p23-1xx-test',
+    // P38：默认已翻成关，本矩阵验的是「开着时」各客户端的表现，显式打开。
+    env: { DUMATE_INFO_KEEPALIVE_NONSTREAM: '1' },
+  });
   return shared;
 }
 test.after(async () => {
@@ -123,7 +132,7 @@ test('P23-1h 开关：DUMATE_INFO_KEEPALIVE_NONSTREAM=0 → 非流式一个 1xx 
   }
 });
 
-test('P23-1i 单元：开关解析（缺省开、0/off/false/no 关），关掉时返回 no-op 句柄', () => {
+test('P23-1i 单元：开关解析（P38 起缺省关；仅 1/on/true/yes 开；0/off/false/no 与非法值关）', () => {
   const old = process.env.DUMATE_INFO_KEEPALIVE_NONSTREAM;
   const calls = [];
   const res = {
@@ -134,14 +143,19 @@ test('P23-1i 单元：开关解析（缺省开、0/off/false/no 关），关掉�
   res.req = { httpVersionMajor: 1, httpVersionMinor: 1 };
   try {
     delete process.env.DUMATE_INFO_KEEPALIVE_NONSTREAM;
-    assert.strictEqual(sse.nonStreamKeepaliveEnabled(), true, '缺省与 P22 一致 = 开');
+    assert.strictEqual(sse.nonStreamKeepaliveEnabled(), false, 'P38 起缺省 = 关');
     for (const v of ['0', 'off', 'false', 'no', 'OFF', ' 0 ']) {
       process.env.DUMATE_INFO_KEEPALIVE_NONSTREAM = v;
       assert.strictEqual(sse.nonStreamKeepaliveEnabled(), false, v + ' 应视为关闭');
     }
-    for (const v of ['1', 'on', 'yes', '']) {
+    for (const v of ['1', 'on', 'true', 'yes', 'ON', ' True ']) {
       process.env.DUMATE_INFO_KEEPALIVE_NONSTREAM = v;
       assert.strictEqual(sse.nonStreamKeepaliveEnabled(), true, JSON.stringify(v) + ' 应视为开启');
+    }
+    // 非法值 fail-safe 关：写错不会反而打开
+    for (const v of ['', 'maybe', 'enabled', '2']) {
+      process.env.DUMATE_INFO_KEEPALIVE_NONSTREAM = v;
+      assert.strictEqual(sse.nonStreamKeepaliveEnabled(), false, JSON.stringify(v) + ' 应视为关闭');
     }
     process.env.DUMATE_INFO_KEEPALIVE_NONSTREAM = '0';
     const ka = sse.startDeferredInfoKeepalive(res, { ms: 10, graceMs: 0 });
@@ -150,8 +164,12 @@ test('P23-1i 单元：开关解析（缺省开、0/off/false/no 关），关掉�
     ka.stop();
     assert.strictEqual(calls.length, 0, '关掉时一个 1xx 都不许发');
     delete process.env.DUMATE_INFO_KEEPALIVE_NONSTREAM;
+    const offDefault = sse.startDeferredInfoKeepalive(res, { ms: 10, graceMs: 0 });
+    assert.strictEqual(offDefault.disabled, true, '缺省关时也是 no-op 句柄');
+    offDefault.stop();
+    process.env.DUMATE_INFO_KEEPALIVE_NONSTREAM = '1';
     const on = sse.startDeferredInfoKeepalive(res, { ms: 1000, graceMs: 1000 });
-    assert.strictEqual(on.disabled, undefined, '开启时是正常句柄');
+    assert.strictEqual(on.disabled, undefined, '显式开启时是正常句柄');
     on.stop();
   } finally {
     if (old === undefined) delete process.env.DUMATE_INFO_KEEPALIVE_NONSTREAM;

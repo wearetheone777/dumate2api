@@ -1435,6 +1435,17 @@
               </a-tag>
               <span class="text-xs text-slate-400 ml-1">:{{ status?.gateway.port ?? 9080 }}</span>
             </a-descriptions-item>
+            <!-- 全站暂停（P37）：/health 恒 200 且 status:'ok'（liveness），暂停只体现在
+                 数据面 503 service_paused——这里把那个字段显出来，免得「全部请求 503」
+                 被当成网关故障排查。网关不在线时 paused 为 null，显示「—」。 -->
+            <a-descriptions-item label="数据面">
+              <a-tag v-if="status?.gateway.paused === true" color="orange">已暂停</a-tag>
+              <a-tag v-else-if="status?.gateway.paused === false" color="green">正常</a-tag>
+              <span v-else class="text-slate-400">—</span>
+              <span v-if="status?.gateway.paused === true" class="text-xs text-slate-400 ml-1">
+                请求返回 503 service_paused（「TRAE 运行策略」页可解除）
+              </span>
+            </a-descriptions-item>
             <a-descriptions-item label="上游端口">
               {{ status?.upstream.port ?? '—' }}
               <a-tag v-if="status?.upstream.managed" color="blue" class="ml-1">自建</a-tag>

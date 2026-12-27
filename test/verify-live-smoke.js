@@ -5,12 +5,16 @@
 // 的真机冒烟，并遵守「有网关才跑、无网关明确 skip」：
 //
 //   端口未监听         → 打印 SKIP 并 exit 0（不是失败）
-//   未提供 DUMATE_LIVE_KEY → 仍验 /health 与鉴权闸门（未鉴权必须 401；P3 起覆盖
-//                            四协议入口 + Google :countTokens + 单模型 GET），其余记 skip
+//   未提供 DUMATE_LIVE_KEY → 仍验 /health 与鉴权闸门（未鉴权必须 401；覆盖四协议
+//                            入口 + Google :countTokens + 单模型 GET + 带
+//                            anthropic-version 的 /v1/models），**逐协议断言错误
+//                            封套形状、error.type 与 error.code**，其余记 skip
 //   提供 DUMATE_LIVE_KEY   → 加验 /v1/models、/v1beta/models 同源、count_tokens、
 //                            GET /v1/models/{id}、Google :countTokens、
 //                            重复 /v1 前缀 404 提示（全部本地计算，零上游调用）
-//   9084 遗留多网关        → 端口在跑才验 /health，不在跑记 skip
+//
+// 9084 遗留多网关的冒烟已独立成 test/verify-web-gateway-live.js（2026-12-28，P36）：
+// 它有自己的端口闸门，9084 单独在跑时也能测，不被 9080 的 SKIP 拖累。
 //
 // 用法：
 //   node test/verify-live-smoke.js
@@ -73,6 +77,39 @@ function skip(name, reason) {
 
 const auth = (key) => ({ Authorization: `Bearer ${key}` });
 
+// 错误封套契约（src/protocol-error.js 的 gatewayErrorBody，P4/P5/P7 三批锁定）：
+//   - OpenAI 路径（chat / responses / Google 的 401-403-429）→
+//     { error: { message, type:'authentication_error', code:'unknown_key' } }
+//   - Anthropic 路径（/messages* 与带 anthropic-version 的 /v1/models*）→
+//     { type:'error', error:{ type:'authentication_error', code:'unknown_key' } }
+//   - `source` 只在 429 出现（issue #35：Google 形状的 error 键集合被契约矩阵锁死，
+//     非 429 引入新键就是违约）——401 必须没有它。
+function oaiAuthEnvelope(j) {
+  const e = j && j.error;
+  return !!e
+    && e.type === 'authentication_error'
+    && e.code === 'unknown_key'
+    && typeof e.message === 'string' && e.message.length > 0
+    && !('source' in e);
+}
+
+function anthAuthEnvelope(j) {
+  const e = j && j.type === 'error' && j.error;
+  return !!e
+    && e.type === 'authentication_error'
+    && e.code === 'unknown_key'
+    && typeof e.message === 'string' && e.message.length > 0
+    && !('source' in e);
+}
+
+function envelopeSummary(j) {
+  const e = (j && (j.error || (j.type === 'error' && j.error))) || null;
+  if (!e) return '无 error 字段';
+  return JSON.stringify({
+    top: j.type || '', type: e.type || '', code: e.code || '', source: 'source' in e ? e.source : '(无)',
+  });
+}
+
 (async () => {
   // 0. 网关在不在跑——不在跑就明确 SKIP，exit 0
   const open = await isPortOpen(PORT, HOST, 800);
@@ -91,32 +128,40 @@ const auth = (key) => ({ Authorization: `Bearer ${key}` });
 
   // 2. 鉴权闸门：无 key 的数据面必须 401（「不鉴权形态」已删除）
   const noKeyModels = await req('GET', '/v1/models');
-  check('GET /v1/models 未带 Key → 401', noKeyModels.status === 401 && !!(noKeyModels.json && noKeyModels.json.error),
-    `status=${noKeyModels.status} body=${noKeyModels.text.slice(0, 120)}`);
+  check('GET /v1/models 未带 Key → 401（openai 封套 + unknown_key）',
+    noKeyModels.status === 401 && oaiAuthEnvelope(noKeyModels.json),
+    `status=${noKeyModels.status} ${envelopeSummary(noKeyModels.json)} body=${noKeyModels.text.slice(0, 120)}`);
   const noKeyCount = await req('POST', '/v1/messages/count_tokens',
     { messages: [{ role: 'user', content: 'hi' }] });
-  check('POST /v1/messages/count_tokens 未带 Key → 401', noKeyCount.status === 401,
-    `status=${noKeyCount.status} body=${noKeyCount.text.slice(0, 120)}`);
+  check('POST /v1/messages/count_tokens 未带 Key → 401（anthropic 封套 + unknown_key）',
+    noKeyCount.status === 401 && anthAuthEnvelope(noKeyCount.json),
+    `status=${noKeyCount.status} ${envelopeSummary(noKeyCount.json)} body=${noKeyCount.text.slice(0, 120)}`);
 
-  // 四协议入口 + 新端点未带 Key 必须 401（P3 批 C 项：P2-5 收尾）。
+  // 四协议入口 + 新端点未带 Key 必须 401（P3 批 C 项：P2-5 收尾；P36 补封套契约）。
   // 全是鉴权段就拒绝的请求——**零计费**，不会触达任何上游。
+  // 最后一列是期望封套：openai / anthropic（判据见 src/protocol-error.js）。
   const unauthHits = [
     ['POST /v1/chat/completions', 'POST', '/v1/chat/completions',
-      { model: 'model-text', messages: [{ role: 'user', content: 'hi' }] }],
-    ['POST /v1/responses', 'POST', '/v1/responses', { model: 'model-text', input: 'hi' }],
+      { model: 'model-text', messages: [{ role: 'user', content: 'hi' }] }, 'openai'],
+    ['POST /v1/responses', 'POST', '/v1/responses', { model: 'model-text', input: 'hi' }, 'openai'],
     ['POST /v1/messages', 'POST', '/v1/messages',
-      { model: 'model-text', max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] }],
+      { model: 'model-text', max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] }, 'anthropic'],
+    ['POST /messages（Anthropic 裸路径）', 'POST', '/messages',
+      { model: 'model-text', max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] }, 'anthropic'],
     ['POST /v1beta/models/*:generateContent', 'POST', '/v1beta/models/model-text:generateContent',
-      { contents: [{ parts: [{ text: 'hi' }] }] }],
+      { contents: [{ parts: [{ text: 'hi' }] }] }, 'openai'],
     ['POST /v1beta/models/*:countTokens', 'POST', '/v1beta/models/model-text:countTokens',
-      { contents: [{ parts: [{ text: 'hi' }] }] }],
-    ['GET /v1/models/{id}', 'GET', '/v1/models/model-text', undefined],
+      { contents: [{ parts: [{ text: 'hi' }] }] }, 'openai'],
+    ['GET /v1/models/{id}', 'GET', '/v1/models/model-text', undefined, 'openai'],
+    ['GET /v1/models（anthropic-version）', 'GET', '/v1/models/model-text', undefined, 'anthropic',
+      { 'anthropic-version': '2023-06-01' }],
   ];
-  for (const [label, method, pathname, body] of unauthHits) {
-    const r = await req(method, pathname, body);
-    check(`${label} 未带 Key → 401`,
-      r.status === 401 && !!(r.json && r.json.error),
-      `status=${r.status} body=${r.text.slice(0, 120)}`);
+  for (const [label, method, pathname, body, shape, extraHeaders] of unauthHits) {
+    const r = await req(method, pathname, body, extraHeaders);
+    const ok = r.status === 401
+      && (shape === 'anthropic' ? anthAuthEnvelope(r.json) : oaiAuthEnvelope(r.json));
+    check(`${label} 未带 Key → 401（${shape} 封套 + unknown_key）`, ok,
+      `status=${r.status} ${envelopeSummary(r.json)} body=${r.text.slice(0, 120)}`);
   }
 
   // 3. 带 Key 的只读验证（全部零计费）
@@ -170,18 +215,8 @@ const auth = (key) => ({ Authorization: `Bearer ${key}` });
       `status=${dup.status} code=${dupCode}`);
   }
 
-  // 4. 9084 遗留多网关：在跑才验，不在跑 skip
-  const legacyPort = Number(process.env.DUMATE_WEB_GATEWAY_PORT || 9084);
-  const legacyHost = process.env.DUMATE_WEB_GATEWAY_HOST || '127.0.0.1';
-  if (!(await isPortOpen(legacyPort, legacyHost, 500))) {
-    skip('遗留多网关 /health', `${legacyHost}:${legacyPort} 未监听`);
-  } else {
-    const lh = await req('GET', '/health', undefined, undefined, legacyPort, legacyHost);
-    const lj = lh.json || {};
-    check(`遗留多网关 ${legacyPort} /health 200 且 role=web-gateway`,
-      lh.status === 200 && lj.service === 'dumate2api' && lj.role === 'web-gateway',
-      `status=${lh.status} body=${lh.text.slice(0, 120)}`);
-  }
+  // 4. 9084 遗留多网关：独立脚本 test/verify-web-gateway-live.js（P36），
+  //    端口闸门归 run-all 的 live-gate 与它自己的 SKIP 出口，这里不重复。
 
   const failed = results.filter((r) => !r.ok).length;
   console.log(`\n${results.length - failed} 项通过${skips ? `，${skips} 项跳过` : ''}，${failed} 项失败`);

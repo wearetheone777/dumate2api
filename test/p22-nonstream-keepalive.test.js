@@ -13,6 +13,10 @@
 //   C. 9080 端到端：同一个慢上游 + 默认 grace 3000ms → 一个 1xx 都没有（快请求不受影响）
 //   D. 源码判据：两个入口的非流式分支都接到 startDeferredInfoKeepalive
 // 全程离线：上游是本进程内的桩，网关是子进程（start-gateway）。
+//
+// P38（2026-12-28）把 DUMATE_INFO_KEEPALIVE_NONSTREAM 的默认值翻成**关**；本文件
+// 测的是「开关开着时的 grace 语义」，所以涉及真实发 1xx 的用例都**显式打开**它。
+// 「未设置=关」与「非法值=关」由 test/p38-nonstream-keepalive-default.test.js 锁。
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -69,7 +73,10 @@ test('P22-1c 单元：窗口内 headersSent 已置位 → 到点自停，一个 
 
 test('P22-1d 单元：延迟窗口由 DUMATE_INFO_KEEPALIVE_GRACE_MS 控制，缺省 3000', () => {
   const old = process.env.DUMATE_INFO_KEEPALIVE_GRACE_MS;
+  const oldSwitch = process.env.DUMATE_INFO_KEEPALIVE_NONSTREAM;
   try {
+    // P38：默认关，本用例要验窗口本身，显式打开开关。
+    process.env.DUMATE_INFO_KEEPALIVE_NONSTREAM = '1';
     delete process.env.DUMATE_INFO_KEEPALIVE_GRACE_MS;
     assert.strictEqual(sse.infoKeepaliveGraceMs(), 3000, '缺省窗口 = 3s');
     process.env.DUMATE_INFO_KEEPALIVE_GRACE_MS = '1';
@@ -85,6 +92,8 @@ test('P22-1d 单元：延迟窗口由 DUMATE_INFO_KEEPALIVE_GRACE_MS 控制，�
   } finally {
     if (old === undefined) delete process.env.DUMATE_INFO_KEEPALIVE_GRACE_MS;
     else process.env.DUMATE_INFO_KEEPALIVE_GRACE_MS = old;
+    if (oldSwitch === undefined) delete process.env.DUMATE_INFO_KEEPALIVE_NONSTREAM;
+    else process.env.DUMATE_INFO_KEEPALIVE_NONSTREAM = oldSwitch;
   }
 });
 
@@ -169,7 +178,10 @@ test('P22-1f 9080 非流式：上游 700ms 才回 + grace 100ms → 先 102 再 
   const up = await startUpstream(700);
   const data = path.join(tmpDir('p22-nonstream-a'), 'data');
   fs.mkdirSync(data, { recursive: true });
-  const gw = await start9080(up.port, data, { DUMATE_INFO_KEEPALIVE_GRACE_MS: '100' });
+  const gw = await start9080(up.port, data, {
+    DUMATE_INFO_KEEPALIVE_GRACE_MS: '100',
+    DUMATE_INFO_KEEPALIVE_NONSTREAM: '1', // P38：默认关，本用例验「开着 + 窗口后保活」
+  });
   assert.ok(gw.up, '9080 应就绪：' + (gw.reason || ''));
   try {
     const r = await post(gw.port, '/v1/chat/completions', CHAT);
@@ -189,7 +201,7 @@ test('P22-1g 9080 非流式：默认 grace 3000ms 时 300ms 的快请求一个 1
   const up = await startUpstream(300);
   const data = path.join(tmpDir('p22-nonstream-b'), 'data');
   fs.mkdirSync(data, { recursive: true });
-  const gw = await start9080(up.port, data, {});
+  const gw = await start9080(up.port, data, { DUMATE_INFO_KEEPALIVE_NONSTREAM: '1' });
   assert.ok(gw.up, '9080 应就绪：' + (gw.reason || ''));
   try {
     const r = await post(gw.port, '/v1/chat/completions', CHAT);

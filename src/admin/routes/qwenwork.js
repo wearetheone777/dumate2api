@@ -839,8 +839,12 @@ const routes = [
           account: a.nickname || a.uid || '',
           tier: a.tier || '',
           planId: a.planId || '',
-          tokenExpiresAt: a.expiresAt ? new Date(a.expiresAt).toISOString() : null,
-          refreshExpiresAt: a.refreshExpiresAt ? new Date(a.refreshExpiresAt).toISOString() : null,
+          // P32：账号库是磁盘文件，可能被手改成坏串——`new Date('坏串')
+          // .toISOString()` 抛 RangeError，会被下面的 catch 收成通道级 error。
+          // 与 system.js 同口径：只认有限数值时间戳；仍保留原来的「falsy → null」
+          // 语义（0 / 空串照旧回 null），只挡掉「非空但非法」的抛错。
+          tokenExpiresAt: a.expiresAt && Number.isFinite(a.expiresAt) ? new Date(a.expiresAt).toISOString() : null,
+          refreshExpiresAt: a.refreshExpiresAt && Number.isFinite(a.refreshExpiresAt) ? new Date(a.refreshExpiresAt).toISOString() : null,
           refreshExpired: !!(a.refreshExpiresAt && Date.now() >= a.refreshExpiresAt),
           // <24h 临期预警（与 /accounts 同口径）
           refreshExpiringSoon: !!(a.refreshExpiresAt && a.refreshExpiresAt > Date.now()
