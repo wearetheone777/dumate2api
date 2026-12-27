@@ -85,14 +85,19 @@ function postPolish(token, body, account) {
 /**
  * 润色一段语音转写文本。
  * @param {string} text ASR 原始转写（必填）
- * @param {object} [opts] { accountId } 指定账号（缺省池首选）
+ * @param {object} [opts] { accountId, deps } 指定账号（缺省池首选）；
+ *        `deps` 仅供测试注入（postPolish / authStore），生产路径零感知
+ *        ——与 `auth.js` 的 `exchange(a, { deps })` 同一约定。
  * @returns {{ok:true, text, model?:undefined} | {ok:false, status, error}}
  */
 async function polishVoiceText(text, opts = {}) {
   const raw = String(text == null ? '' : text).trim();
   if (!raw) return { ok: false, status: 400, error: 'text 不能为空（待润色的转写文本）' };
-  const account = (opts.accountId && authStore.get(opts.accountId))
-    || authStore.preferred();
+  const deps = opts.deps || {};
+  const store = deps.authStore || authStore;
+  const post = deps.postPolish || postPolish;
+  const account = (opts.accountId && store.get(opts.accountId))
+    || store.preferred();
   if (!account || !account.accessToken) return { ok: false, status: 503, error: '千问没有可用账号' };
 
   const body = {
@@ -101,14 +106,23 @@ async function polishVoiceText(text, opts = {}) {
     client_type: CLIENT_TYPE,
     messages: [{ role: 'user', content: `<transcription>${raw}</transcription>` }],
   };
-  let r = await postPolish(account.accessToken, body, account);
+  let r = await post(account.accessToken, body, account);
   // 401 换票重试一次（客户端同款；换票失败如实报）
   if (r.status === 401) {
     try {
-      const ex = await authStore.exchange(account);
+      const ex = await store.exchange(account);
       if (ex && ex.ok) {
-        const fresh = authStore.get(account.id) || account;
-        r = await postPolish(fresh.accessToken, body, fresh);
+        // **必须落盘**（P2 收口，2026-12-24）：refresh token 是轮换的——换票成功后
+        // 上游只认新那一份。这里以前只 `get()` 取现用凭证、从不 `patch()`，
+        // 轮换出的新 refreshToken 直接丢掉：本次请求能成，但存档里的 RT 已被上游
+        // 作废（上游目前容忍旧 RT，所以现在不炸；`auth.js:318` 明写这不能当设计保证）。
+        // 后果是某次容忍窗口一收，这个号就「明明刚刷成功过却再也刷不动」，只能人工重登。
+        // 与 `chat.js` 的 `ensureAccount` 同一口径：成功即写回并清退场标记。
+        try {
+          store.patch(account.id, { ...ex.patch, refreshRetiredAt: null });
+        } catch (e) { /* 落盘失败不影响本次重试（凭证已在内存里） */ }
+        const fresh = store.get(account.id) || { ...account, ...ex.patch };
+        r = await post(fresh.accessToken, body, fresh);
       }
     } catch (e) { /* 换票失败用原错误 */ }
   }

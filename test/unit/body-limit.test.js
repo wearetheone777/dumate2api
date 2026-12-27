@@ -35,6 +35,28 @@ function fakeReq() {
 
 const tick = () => new Promise((r) => setImmediate(r));
 
+/**
+ * 让 await 期间事件循环不「空转」。
+ *
+ * 背景（2026-12-27 CI 实测）：Node 22 的测试运行器把「事件循环已无可等待句柄、
+ * 但用例的 Promise 仍 pending」判成 **cancelled**（`Promise resolution is still
+ * pending but the event loop has already resolved`），而 Node 26 不会。
+ * `waitForBodyEnd` 的兜底计时器是 `unref()` 的（生产上由 socket 占着事件循环，
+ * 不该由它保住进程）；测试里的假 Readable 又不占句柄 —— 于是 await 期间没有
+ * 任何 ref'd handle，用例在 CI（Node 22）被取消。挂一个 ref'd 计时器只为保住
+ * 事件循环，**断言与语义一字不改**。
+ */
+async function keepingLoopAlive(p) {
+  // 周期触发器而不是一次性计时器：p 多久 settle，句柄就保多久，
+  // 真正的兜底交给用例的 { timeout } 去响亮失败。
+  const keep = setInterval(() => {}, 1000);
+  try {
+    return await p;
+  } finally {
+    clearInterval(keep);
+  }
+}
+
 test('正常请求：拼成字符串返回', async () => {
   const req = fakeReq();
   const p = bodyLimit.readBody(req, { maxBytes: 1000 });
@@ -132,15 +154,50 @@ test('maxBodyBytes / drainMs：env 口径与默认值', () => {
   }
 });
 
-test('drain()：流走完即 resolve（end 或 aborted 都算）', async () => {
+test('maxUpstreamBytes：默认 64MB，非法 env 回落 64MB（NaN 不能取消上限）', () => {
+  const old = process.env.DUMATE_MAX_UPSTREAM_MB;
+  try {
+    delete process.env.DUMATE_MAX_UPSTREAM_MB;
+    assert.strictEqual(bodyLimit.maxUpstreamBytes(), 64 * 1024 * 1024);
+    process.env.DUMATE_MAX_UPSTREAM_MB = '8';
+    assert.strictEqual(bodyLimit.maxUpstreamBytes(), 8 * 1024 * 1024);
+    process.env.DUMATE_MAX_UPSTREAM_MB = 'abc';
+    assert.strictEqual(bodyLimit.maxUpstreamBytes(), 64 * 1024 * 1024, '非法值必须回落默认，不能是 NaN');
+    process.env.DUMATE_MAX_UPSTREAM_MB = '0';
+    assert.strictEqual(bodyLimit.maxUpstreamBytes(), 64 * 1024 * 1024);
+  } finally {
+    if (old === undefined) delete process.env.DUMATE_MAX_UPSTREAM_MB;
+    else process.env.DUMATE_MAX_UPSTREAM_MB = old;
+  }
+});
+
+test('waitForBodyEnd：未结束按上限等待后 resolve，已结束/缺 on 立即 resolve', { timeout: 10_000 }, async () => {
+  const req = fakeReq();
+  const t0 = Date.now();
+  const p = bodyLimit.waitForBodyEnd(req, 30);
+  req.push('x');
+  await keepingLoopAlive(p);
+  assert.ok(Date.now() - t0 >= 15, '请求未结束应等到上限才放行 413');
+
+  const req2 = fakeReq();
+  const p2 = bodyLimit.waitForBodyEnd(req2, 1000);
+  req2.resume();
+  req2.push(null);
+  await keepingLoopAlive(p2);
+  assert.ok(Date.now() - t0 < 500, '请求已结束应立刻放行');
+
+  await bodyLimit.waitForBodyEnd({}, 1000);
+});
+
+test('drain()：流走完即 resolve（end 或 aborted 都算）', { timeout: 10_000 }, async () => {
   const a = fakeReq();
   const pa = bodyLimit.drain(a);
   a.push('z');
   a.push(null);
-  await pa;
+  await keepingLoopAlive(pa);
   const b = fakeReq();
   const pb = bodyLimit.drain(b);
   b.emit('aborted');
-  await pb;
+  await keepingLoopAlive(pb);
   assert.ok(true);
 });

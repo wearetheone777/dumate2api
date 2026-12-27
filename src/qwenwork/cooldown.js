@@ -60,6 +60,9 @@ function attributeNoAccount(av, accountCount) {
   // 软冷却（限流）→ 429，客户端自动退避重试；其余 → 503 等人处理或等重置。
   err.statusCode = (av && av.softOnly) ? 429 : 503;
   err.noAccount = true;
+  // 429 的来源（issue #35）：这里是池选号失败（本次请求没出网，网关挡的），
+  // 不是上游回的 429 → 'gateway'。让客户端与日志能与上游限流区分开。
+  if (err.statusCode === 429) err.rateLimitSource = 'gateway';
   if (nextInMs > 0) {
     err.retryAfterMs = nextInMs;
     // 冷却概况：几个号在冷却、最早多久恢复，客户端能看到恢复时间

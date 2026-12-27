@@ -20,7 +20,13 @@ function parseJsonBody(bodyStr, { allowEmpty = false } = {}) {
   s = s.trim();
   if (!s) return allowEmpty ? { value: {} } : { err: 'empty body', sample: '' };
   try {
-    return { value: JSON.parse(s) };
+    const value = JSON.parse(s);
+    // P7-B：顶层必须是非 null、非数组的对象——null / 数组 / 字符串 / 数字交给
+    // handler 解引用会抛 TypeError 变 500；在这里统一按坏 body 400。
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      return { err: 'top-level JSON value must be an object', sample: s.slice(0, 48) };
+    }
+    return { value };
   } catch (e) {
     return { err: e.message, sample: s.slice(0, 48) };
   }

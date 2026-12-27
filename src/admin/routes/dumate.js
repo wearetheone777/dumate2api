@@ -1,17 +1,18 @@
 // src/admin/routes/dumate.js - 搭子网页端只读查询（会话 / 项目 / MCP connector）
 //
-// 全部只读：不打模型、不消耗额度、不改账号状态。所以失败**不喂池**
-// （读接口的失败与账号健康无关，罚号只会让对话请求被无辜跳过）。
+// 除 `/billing-check` 之外全部只读：不打模型、不消耗额度、不改账号状态。所以
+// 失败**不喂池**（读接口的失败与账号健康无关，罚号只会让对话请求被无辜跳过）。
+// `/billing-check` 是**计费请求**，核心已抽到 `src/dumate-rate-probe.js`——
+// 那边的头注释写清了默认关闭、日上限、口径不可互比三条纪律。
 //
 // 端点在 `www.dumate.cn`（网页端），鉴权是网页 cookie——不是
 // `dumate-svc.baidu.com` 的 app token（打那边一律 nginx 404）。
 const { sendJSON } = require('../router');
 const api = require('../../dumate-web-api');
-const chatlab = require('./chatlab');
-
-/** 计费自检的默认提示（与 Qoder/TRAE/千问探针同族，但口径不同——见路由内注释） */
-const BILLING_NOTE = '搭子没有标称倍率（上游不吐 price_factor），billed 是实测「每千 token 积分成本」，'
-  + '与其他通道的倍率数字不可互比。cost=null 表示没测到（并发流量混入 / 结算延迟），不补 0。';
+// 探针核心（含口径说明 BILLING_NOTE）：手点与自动重测共用同一份实现，
+// 响应里的 note 字段由它给
+const rateProbe = require('../../dumate-rate-probe');
+const { safeDecode } = require('../qs');
 
 const routes = [
   {
@@ -110,67 +111,21 @@ const routes = [
     // 的 costOf 同一份实现）→ 每千 token 积分成本。搭子没有标称倍率，
     // 所以没有 expected/ratio——这不是缺失，是上游真没有这个字段。
     // **会真实消耗积分**：数数请求 + 512 预算，单次成本实测在分毫级。
+    // 探针核心已抽到 `src/dumate-rate-probe.js`（自动重测走同一条链路，
+    // 两处各写一份必然漂移），这里只做 HTTP 包装：响应形状保持原样不变。
     method: 'GET',
     path: '/billing-check',
     handler: async ({ req, res }) => {
-      const raw = decodeURIComponent(((req.url.match(/[?&]model=([^&]*)/) || [])[1] || '')).replace(/^dumate\//, '').trim();
-      const modelmap = require('../../modelmap');
-      const pool = require('../../web-pool');
-      const reqlog = require('../../reqlog');
-      const billing = require('../../dumate-billing');
-      // mapModel 兜底是网关的真实行为——探针沿用并把映射结果透出
-      // （传错名测到 fallback 至少看得见，比静默好；带 mapped 字段）。
-      // 探针走网页池（下面的 pool 是 web-pool），即**云端链路**：清单路由名
-      // 必须直传，否则测的是 model-text 却把倍率记在请求名上（review #7）。
-      const mapped = modelmap.mapModel(raw || 'model-text', { catalog: true });
-      const startedAt = Date.now();
-      const before = await chatlab.snapshotBalances();
-      const payload = {
-        model: mapped,
-        messages: [{ role: 'user', content: 'Count from 1 to 200, digits separated by spaces only, no other text.' }],
-        max_tokens: 512,
-        stream: false,
-      };
-      let r;
-      try {
-        // probe: 探针失败不惩罚网页池账号（观测动作不伤号，hub v1.7.20 #134）
-        r = await pool.callWithFailover('/chat/completions', 'POST', payload, { timeout: 120000, probe: true });
-      } catch (e) {
-        return sendJSON(res, 200, { ok: false, model: raw || 'model-text', mapped, error: e.message, elapsedMs: Date.now() - startedAt });
-      }
+      const raw = safeDecode(((req.url.match(/[?&]model=([^&]*)/) || [])[1] || '')).replace(/^dumate\//, '').trim();
+      const r = await rateProbe.measureOnce({ model: raw });
       if (!r.ok) {
-        return sendJSON(res, 200, { ok: false, model: raw || 'model-text', mapped, error: r.error || `HTTP ${r.status}`, elapsedMs: Date.now() - startedAt });
-      }
-      const j = r.json || {};
-      const u = reqlog.pickUsage(j.usage);
-      const after = await chatlab.snapshotBalances();
-      const acct = r.account || null;
-      const cost = chatlab.costOf(acct && acct.id, before, after);
-      const total = u.total || 0;
-      const v = billing.verdictOf(cost);
-      // 实测值落缓存：模型页「消耗倍率」列按 target 读这里（7 天 TTL）。
-      // 只在测到正数时写——unmeasured/zero/negative 都不能当倍率展示。
-      const billed = billing.billedRate(cost, total);
-      if (billed != null && billed > 0) {
-        billing.saveRateEntry(mapped, {
-          billed, cost, tokens: total,
-          account: acct ? (acct.nickname || acct.name || acct.id) : null,
+        return sendJSON(res, 200, {
+          ok: false, model: r.model, mapped: r.mapped, error: r.error, elapsedMs: r.elapsedMs,
         });
       }
-      try { require('../auth').audit('admin', 'dumate_billing_check', mapped, `cost=${cost} tokens=${total}`); } catch (e) { /* 审计失败不影响结果 */ }
-      return sendJSON(res, 200, {
-        ok: true,
-        model: raw || 'model-text',
-        mapped,
-        account: acct ? (acct.nickname || acct.name || acct.id) : null,
-        expected: null, // 搭子无标称倍率，恒 null（不编）
-        cost,
-        costState: v.state,
-        tokens: total,
-        billed: billing.billedRate(cost, total),
-        elapsedMs: Date.now() - startedAt,
-        note: BILLING_NOTE,
-      });
+      try { require('../auth').audit('admin', 'dumate_billing_check', r.mapped, `cost=${r.cost} tokens=${r.tokens}`); } catch (e) { /* 审计失败不影响结果 */ }
+      const { accountId, ...body } = r;   // 老响应没有这个字段，不带出去
+      return sendJSON(res, 200, body);
     },
   },
 ];

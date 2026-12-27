@@ -270,4 +270,12 @@ function markFirstToken(res) {
 module.exports = {
   record, read, pickUsage, usageFromSSE, describeRequest, clientIP, newReqId,
   markFirstToken, retentionOf, pruneArchive, LOG_DIR,
+  // P25-1：归档文件名 = FILE + .1。管理端展示的轮转路径要按主机规则拼接，
+  // 名字从这一个常量派生（见 admin/routes/reqlogs.js 的 rotatedPathOf）——
+  // 抄第二遍的话，改名时界面会指向一个不存在的文件。
+  FILE,
+  // P24-2：轮转上限**只在这里定义**。管理端列表页的容量文案原先把 32 抄成
+  // 字面量内联算式，改上限与改文案成了两件必须同时记得的事 —— 导出它，让
+  // 文案能派生而不是复写（回归测试会把两者钉在一起）。
+  MAX_BYTES,
 };

@@ -79,3 +79,8 @@ docs/*CHECKLIST*.md
 docs/*CHECKPOINT*.md
 docs/FRONTEND-OPT-*.md
 docs/FUSION-BACKLOG-*.md
+
+# --- 并行开发工作树（本任务约定：改产品代码先 worktree add 到这里）---
+# 不入库：每个工作树都是独立 checkout，塞进主仓历史会让 `git status`
+# 永远脏一片，且 worktree 元数据本就在 .git/worktrees/ 里。
+.worktrees/

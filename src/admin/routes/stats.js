@@ -22,12 +22,22 @@ function load(days = 30) {
   return rows;
 }
 
+// P26-3：499 = 客户端主动中断（client_cancelled，口径见 LANDING-2026-12-25-P21.md）。
+// 请求日志页（reqlogs 的 type=cancel / cancelled）与 GET /v1/usage（P22-3）早就是
+// 「499 单列、不进 ok 也不进 err」，这里原先仍按「非 2xx/3xx 即 failed」——
+// 用户按一次 Esc，失败数就往上跳一格，且与另两页对不上。本批与它们同判。
+function isCancelled(r) { return Number(r.status) === 499; }
+function isFailed(r) { return (Number(r.status) >= 400 || Number(r.status) === 0) && !isCancelled(r); }
+
 function summarize(rows) {
   const ok = rows.filter((r) => r.status >= 200 && r.status < 400);
+  const cancelled = rows.filter(isCancelled).length;
   return {
     requests: rows.length,
     ok: ok.length,
-    failed: rows.length - ok.length,
+    // 旧口径是 rows.length - ok.length；减去单列的 cancelled 后，无 499 时数值逐字相同
+    failed: rows.length - ok.length - cancelled,
+    cancelled,
     input_tokens: rows.reduce((a, r) => a + (r.input_tokens || 0), 0),
     output_tokens: rows.reduce((a, r) => a + (r.output_tokens || 0), 0),
     total_tokens: rows.reduce((a, r) => a + (r.total_tokens || 0), 0),
@@ -62,16 +72,17 @@ const routes = [
       const buckets = {};
       for (const r of rows) {
         const k = dayKey(r.ts);
-        if (!buckets[k]) buckets[k] = { day: k, requests: 0, total_tokens: 0, failed: 0 };
+        if (!buckets[k]) buckets[k] = { day: k, requests: 0, total_tokens: 0, failed: 0, cancelled: 0 };
         buckets[k].requests++;
         buckets[k].total_tokens += r.total_tokens || 0;
-        if (r.status >= 400 || r.status === 0) buckets[k].failed++;
+        if (isFailed(r)) buckets[k].failed++;
+        if (isCancelled(r)) buckets[k].cancelled++;
       }
       // 补齐没有请求的日期，否则折线图会把空档连成直线
       const out = [];
       for (let i = days - 1; i >= 0; i--) {
         const k = dayKey(Date.now() - i * 86400000);
-        out.push(buckets[k] || { day: k, requests: 0, total_tokens: 0, failed: 0 });
+        out.push(buckets[k] || { day: k, requests: 0, total_tokens: 0, failed: 0, cancelled: 0 });
       }
       return sendJSON(res, 200, { days, rows: out });
     },
@@ -84,10 +95,11 @@ const routes = [
       const buckets = {};
       for (const r of load(days)) {
         const k = r.model || '(未知)';
-        if (!buckets[k]) buckets[k] = { model: k, requests: 0, total_tokens: 0, failed: 0 };
+        if (!buckets[k]) buckets[k] = { model: k, requests: 0, total_tokens: 0, failed: 0, cancelled: 0 };
         buckets[k].requests++;
         buckets[k].total_tokens += r.total_tokens || 0;
-        if (r.status >= 400 || r.status === 0) buckets[k].failed++;
+        if (isFailed(r)) buckets[k].failed++;
+        if (isCancelled(r)) buckets[k].cancelled++;
       }
       const rows = Object.values(buckets).sort((a, b) => b.total_tokens - a.total_tokens);
       return sendJSON(res, 200, { days, rows });
@@ -101,10 +113,11 @@ const routes = [
       const buckets = {};
       for (const r of load(days)) {
         const k = r.path || '(未知)';
-        if (!buckets[k]) buckets[k] = { path: k, requests: 0, total_tokens: 0, failed: 0 };
+        if (!buckets[k]) buckets[k] = { path: k, requests: 0, total_tokens: 0, failed: 0, cancelled: 0 };
         buckets[k].requests++;
         buckets[k].total_tokens += r.total_tokens || 0;
-        if (r.status >= 400 || r.status === 0) buckets[k].failed++;
+        if (isFailed(r)) buckets[k].failed++;
+        if (isCancelled(r)) buckets[k].cancelled++;
       }
       const rows = Object.values(buckets).sort((a, b) => b.requests - a.requests);
       return sendJSON(res, 200, { days, rows });

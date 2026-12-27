@@ -1208,8 +1208,12 @@ async function send(payload, onChunk, opts = {}) {
   // 某区单独开关活动，改 catalog.js 的 region 字段就生效。key 显式绑定的
   // 区域始终优先。
   const regionWant = opts.region || require('./catalog').supplementRegionOf(model);
-  const usable = accountsForRegion(authStore.findUsable(), regionWant);
-  if (!usable.length) throw noRegionAccountError(regionWant);
+  const usable = channelPool.filterCandidatesByKey(CHANNEL,
+    accountsForRegion(authStore.findUsable(), regionWant), opts.key);
+  if (!usable.length) {
+    if (channelPool.hasAccountAllowlist(opts.key)) throw channelPool.accountAllowlistError(CHANNEL, opts.key);
+    throw noRegionAccountError(regionWant);
+  }
   // 排队等待预算 + 共享 request_set_id（官方轮询协议，2026-10-30）。
   // 预算是**整次请求**的（所有账号共享）——runOnce 内的排队等待受它约束，
   // 耗尽后 throttle 错误按旧路交回（换号/429）。request_set_id 在多次尝试间
@@ -1225,11 +1229,12 @@ async function send(payload, onChunk, opts = {}) {
   const patienceMs = queuePatienceMs();
   const retryStepMs = queueRetryStepMs();
   const maxAttempts = maxAttemptsQueue();
-  let sel = channelPool.pickCandidate(CHANNEL, usable, { exclude: tried, sessionKey, model, expiring });
+  let sel = channelPool.pickCandidate(CHANNEL, usable, { exclude: tried, sessionKey, model, expiring, key: opts.key });
   if (!sel) {
     // 入口被**排队软冷却**挡住时，等掉它再试——**不能秒失败**。
     //
-    // 实测（2026-10-29，端到端经 9082 打了一遍）：客户端每 3 秒发一次，
+    // 实测（2026-10-29，端到端经 9082——旧开发端口，现统一 9080）打了一遍：
+    // 客户端每 3 秒发一次，
     // 每次都落在上一条留下的 5 秒模型冷却里，于是连续 4 次都在 **1~3ms**
     // 返回 429。用户看到的是「点了立刻失败」，比等 5 秒糟得多——连一次
     // 真实的上游尝试都没有。
@@ -1237,12 +1242,12 @@ async function send(payload, onChunk, opts = {}) {
     // 排队是**请求级随机**的，冷却只有 5 秒（QUEUE_THROTTLE_COOLDOWN_MS），
     // 等掉它再发一次很可能就过了。所以这里等（封顶到重试预算），而不是
     // 直接拒。只有「禁用/熔断/在途满」这类要人介入的才立刻报 503。
-    const av = channelPool.availability(CHANNEL, usable, { model });
+    const av = channelPool.availability(CHANNEL, usable, { model, key: opts.key });
     if (av.softOnly && av.nextInMs > 0 && av.nextInMs <= patienceMs) {
       await sleep(av.nextInMs);
-      sel = channelPool.pickCandidate(CHANNEL, usable, { exclude: tried, sessionKey, model, expiring });
+      sel = channelPool.pickCandidate(CHANNEL, usable, { exclude: tried, sessionKey, model, expiring, key: opts.key });
     }
-    if (!sel) throw noAccountError(usable, model);
+    if (!sel) throw noAccountError(usable, model, opts);
   }
 
   for (let i = 0; i < maxAttempts; i++) {
@@ -1328,7 +1333,7 @@ async function send(payload, onChunk, opts = {}) {
       errors.push({ account: account.nickname || account.uid || account.id, status: code || '网络错误', error: e.message, throttled, quotaKind: e.quotaKind || '', upstreamCode: e.upstreamCode || '', upstreamRequestId: e.upstreamRequestId || '' });
       if (e.sent) throw e; // 流式已吐帧，不能再换号
       if (!retryable(code, e.message, e.quotaKind)) throw e;
-      sel = channelPool.pickCandidate(CHANNEL, usable, { exclude: tried, sessionKey, model, expiring });
+      sel = channelPool.pickCandidate(CHANNEL, usable, { exclude: tried, sessionKey, model, expiring, key: opts.key });
       if (!sel) {
         // 账号都轮过一遍了。
         //
@@ -1349,14 +1354,17 @@ async function send(payload, onChunk, opts = {}) {
           // 不是上游的判决，排队期间它会挡住本该发出去的尝试。
           await sleep(retryStepMs);
           tried.clear();
-          const idx = i % usable.length;
-          const cand = usable[idx];
-          sel = cand ? { account: cand, uid: channelPool.uidOf(CHANNEL, cand.id), sessionKey } : null;
+          // P8-E：重试仍经池选号（保留在途帽/选号记账/白名单），只绕过冷却过滤。
+          // 旧实现手工构造 sel 不 acquire，finally 的 release 会误减并发名额。
+          sel = channelPool.pickRetryCandidate(CHANNEL, usable, {
+            startIndex: i % usable.length, sessionKey, key: opts.key,
+          });
         }
         if (!sel) {
-          const av2 = channelPool.availability(CHANNEL, usable, { model });
+          const av2 = channelPool.availability(CHANNEL, usable, { model, key: opts.key });
           if (av2.softOnly && av2.nextInMs > 0 && errors.every((x) => x.throttled)) {
-            throw throttleError(av2.nextInMs);
+            // 所有账号都吃了上游限流（本次出了网）→ 'upstream'。
+            throw throttleError(av2.nextInMs, 'upstream');
           }
           break;
         }
@@ -1399,8 +1407,8 @@ async function send(payload, onChunk, opts = {}) {
  * 前者是上游让我们等几十秒（429 + 可重试），后者要人介入（503）。
  * 混成一句话时用户只看到「Qoder 没有可用账号」，而账号本身完全健康。
  */
-function noAccountError(usable, model) {
-  const av = channelPool.availability(CHANNEL, usable, { model });
+function noAccountError(usable, model, opts = {}) {
+  const av = channelPool.availability(CHANNEL, usable, { model, key: opts.key });
   if (!av.usable && av.softOnly && av.nextInMs > 0) {
     // 入口被冷却挡住时**直接报 429，不在入口 sleep**。
     //
@@ -1409,7 +1417,8 @@ function noAccountError(usable, model) {
     // 也不保证放行，而**在入口干等只是把这段时间加进用户等待**——实测首条
     // 请求因此耗到 27 秒。冷却本身已经降到 5 秒（QUEUE_THROTTLE_COOLDOWN_MS），
     // 客户端拿到 429 后自己的退避往往就跨过了它；真要等，交还客户端更透明。
-    return throttleError(av.nextInMs);
+    // 池选号失败，本次请求没出网、网关挡的 → 'gateway'（与上游限流区分）。
+    return throttleError(av.nextInMs, 'gateway');
   }
   const err = new Error('Qoder 没有可用账号（全部处于冷却/禁用/在途满，可到管理端账号池复活）');
   err.statusCode = 503;
@@ -1420,12 +1429,18 @@ function noAccountError(usable, model) {
  * 429：上游在排队/限流，让客户端等一会儿重试。
  * Codex 与 Claude Code 对 429 会自动退避重试，对 403/502 只当硬失败，
  * 所以这个状态码本身就是「还可救」的信号。
+ *
+ * @param {number} nextInMs 冷却剩余毫秒
+ * @param {'upstream'|'gateway'} [source] 429 的来源（issue #35）：
+ *   'upstream' = 所有账号都吃了上游限流（本次出了网）；
+ *   'gateway'  = 池选号失败，本次没出网、网关挡的。不标则与上游 429 无法区分。
  */
-function throttleError(nextInMs) {
+function throttleError(nextInMs, source = 'upstream') {
   const err = new Error(`Qoder 上游限流，全部账号排队中（${Math.ceil(nextInMs / 1000)} 秒后可重试）`);
   err.statusCode = 429;
   err.throttled = true;
   err.retryAfterMs = nextInMs;
+  if (source === 'upstream' || source === 'gateway') err.rateLimitSource = source;
   return err;
 }
 

@@ -69,10 +69,10 @@ function holdUntilOf(region, cfg) {
   return Math.min(Number(h.until) || 0, (Number(h.at) || 0) + cfg.holdMs);
 }
 
-// --- 连坐状态的跨进程观测副本（2026-11-06 加，为管理端 9083 服务）---
+// --- 连坐状态的跨进程观测副本（2026-11-06 加，为管理端进程服务）---
 //
 // 判定权威仍是上面两个内存 Map：连坐场景要的是「立刻失败」，读内存零开销。
-// 但**管理端是另一个进程**（9083 跑 admin/server.js，9082 才是网关），两边
+// 但**管理端是另一个进程**（9081 跑 admin/server.js，9080 才是网关；本模块
 // 各自 require 本模块会拿到各自的内存 Map——管理端读到的永远是空的。
 // 所以状态变化时顺手落一份快照给管理端读，「一键解除」则反向落一个信号文件，
 // 由网关在下一次判定时消费。落盘失败一律不影响判定（观测不该拖垮热路径）。
@@ -307,7 +307,7 @@ function repersistRestriction(now = Date.now()) {
 /**
  * 当前连坐状态（管理端与网关同一口径）：内存为准，内存空则回落读落盘快照。
  *
- * 为什么要回落：管理端 9083 与网关 9082 是不同进程，各自 require 本模块拿到
+ * 为什么要回落：管理端（9081）与网关（9080）是不同进程，各自 require 本模块拿到
  * 各自的内存 Map。管理端内存恒空，只能读网关落下的快照。
  * regions 只保留**仍有效**的暂停（快照里的 until 可能已过期）。
  */
@@ -421,6 +421,29 @@ function accountsForRegion(usable, region) {
   if (!region) return usable;
   const want = region === 'intl' ? 'global' : 'cn';
   return usable.filter((a) => c.normalizeRegion(a.region) === want);
+}
+
+/**
+ * 候选非空但池一个都选不出时的错误（与千问 / Qoder 同口径）：
+ * 软冷却（限流/模型级）→ 429 + Retry-After（客户端自动退避），
+ * 其余（禁用/熔断/在途满）→ 503 等人工处置。
+ * 不能复用 noRegionAccountError——那是「真的没账号」，文案会误导人去导入。
+ */
+function poolNoAccountError(usable, model) {
+  let av = null;
+  try { av = channelPool.availability(CHANNEL, usable, { model }); } catch (e) { av = null; }
+  if (av && av.softOnly && av.nextInMs > 0) {
+    const e = new Error(`WorkBuddy 全部账号在冷却（限流或模型级冷却），${Math.ceil(av.nextInMs / 1000)} 秒后可重试`);
+    e.statusCode = 429;
+    e.throttled = true;
+    e.retryAfterMs = av.nextInMs;
+    // 429 的来源（issue #35）：池选号失败，本次请求没出网，网关挡的 → 'gateway'。
+    e.rateLimitSource = 'gateway';
+    return e;
+  }
+  const e = new Error('WorkBuddy 没有可用账号（全部处于冷却/禁用/在途满，可到管理端账号池复活）');
+  e.statusCode = 503;
+  return e;
 }
 
 function noRegionAccountError(region) {
@@ -724,7 +747,13 @@ async function send(payload, onChunk, opts = {}) {
       }
     }
     if (!sel) sel = channelPool.pickCandidate(CHANNEL, pool, { sessionKey, model, expiring: fefo, paid: !freeModel });
-    if (!sel) break;
+    if (!sel) {
+      // 候选非空却一个都选不出来 = 冷却/闸门问题，不是「没账号」。
+      // 旧代码这里直接 break，最后抛 noRegionAccountError（文案说没账号、
+      // 默认 502），把「等一会儿再来」说成了「去导入账号」（P17 实测）。
+      lastErr = poolNoAccountError(usable, model);
+      break;
+    }
     tried.add(sel.account.id);
     const { uid } = sel;
     let auth;
@@ -1190,7 +1219,7 @@ module.exports = {
   noteWafHit, wafBlockedRemaining, _wafReset,
   // 单发分片（P1-8）：纯推导导出，离线锁「哈希稳定 / 日盐轮换 / 非单发不分片」
   msgstatShardIds, isSingleShot, msgstatDaySalt,
-  // 跨进程观测（管理端 9083 读快照、写解除信号；网关侧消费信号）
+  // 跨进程观测（管理端 9081 读快照、写解除信号；网关 9080 侧消费信号）
   restrictionSnapshot, requestClearRestriction, consumeClearSignal,
   restrictionState, repersistRestriction, restrictionCfg,
   chatCompletion: (p, opts) => send(p, undefined, opts),

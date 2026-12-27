@@ -1,7 +1,9 @@
 // src/admin/alerts.js - 运维告警评估器（调研 P1-6 的规则层）
 //
 // 已有闭环：`notify.js`（五种 webhook）+ `keepalive` 轮末 crit 推送。
-// 这里补的是**规则层**：八类规则、静默窗、迟滞、恢复 resolved_at。
+// 这里补的是**规则层**：规则清单见下方 `RULES`（条数会随批次增加，所以这里
+// 不写死数字——写死的计数是最容易过期的注释，界面副标题上就出现过一次
+// 「七类规则」而实际已有十条的情况）。另含静默窗、迟滞、恢复 resolved_at。
 // 保持只读评估：不打上游、不改账号池；投递由调用方（admin/routes/alerts.js）
 // 走 notify.sendNotify，测试可注入假 sender。
 //
@@ -9,9 +11,16 @@
 // 余额/状态未知一律不算告警（不猜 0）。
 const fs = require('fs');
 const path = require('path');
+const store = require('./store');
 
 const FILE = 'alerts-state.json';
-const RULES = ['pool_empty', 'task_failed', 'token_expiring', 'error_rate', 'key_burst', 'off_hours', 'budget', 'qoder_rejected', 'upstream_degraded', 'catalog_changed'];
+// 告警事件的**持久流水**（P29 / #32）。alerts-state.json 只存「当前还活跃」的
+// 快照——告警一旦恢复就从 active 里删掉，事后想翻「上个月那次倍率涨价到底
+// 什么时候发现、什么时候推送、什么时候恢复」是翻不到的。这份 JSONL 只追加、
+// 不覆盖，跟 admin-audit / activity 同一套 jsonl.append（带大小轮转 + 原子追加），
+// 写失败不拖垮评估（与账本同纪律）。
+const HISTORY_FILE = 'alert-events.jsonl';
+const RULES = ['pool_empty', 'task_failed', 'token_expiring', 'error_rate', 'key_burst', 'off_hours', 'budget', 'qoder_rejected', 'upstream_degraded', 'catalog_changed', 'rate_drift'];
 /** 仅提示、不计入「待处理」与推送的规则（info 级） */
 const HINT_RULES = ['off_hours'];
 
@@ -38,6 +47,18 @@ function defaults() {
     upstreamTtfbRatio: 0.3,   // TTFB≥阈值的请求占比
     upstream5xxRatio: 0.1,    // 5xx（含 502 上游不可达）占比
     upstreamMinRequests: 3,   // 样本不足不判（同 error_rate 的 errorMinRequests 纪律）
+    // 实测倍率漂移（P1-2 / issue #32「百度暗改积分倍率」）。阈值 15% 的依据：
+    // #32 真机实测 qwen38-flash 0.0909 → 0.106 积分/千out = **+16.61%**，
+    // 15% 能在**一次调价内命中**，同时高于探针的噪声带（余额只有两位小数，
+    // 小请求的相对误差能到个位数百分比，10% 以内会被抖动误触）。
+    rateDriftPct: 15,           // 涨幅达到该百分比才告警（只报涨价：降价是好消息，报它是噪声）
+    rateDriftLookbackDays: 0,   // 只判「实测在最近 N 天内」的条目；0 = 不限（老数据也照样提醒）
+    rateDriftEnabled: 1,        // 开（1）/ 关（0）。**为什么默认开而排程默认关**：本规则的输入是
+                                // 「实测倍率缓存」，没有可比历史（drift=null）时一条都不判——
+                                // 门槛是**数据存在性**而不是用户意图。用户没跑过探针时缓存是空的，
+                                // 开着也不会凭空造告警；反过来若默认关，真出现暗改（缓存里有 #32
+                                // 这类实测）就会**静默不报**，正是本项要治的病。花钱的闸门在
+                                // dumate-rate-probe 的 enabled，不在这里。
     windowMs: 3600000,       // 指标回看窗口
     silenceMs: 3600000,      // 同一规则+对象静默窗
     hysteresis: 2,           // 连续 N 轮触发才告警，M 轮正常才恢复
@@ -62,6 +83,30 @@ function saveState(s) {
   const tmp = `${p}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(s, null, 2), 'utf8');
   fs.renameSync(tmp, p);
+}
+
+/**
+ * 记一条告警事件到历史流水（P29 / #32「事后能翻账」）。
+ * 只追加、不覆盖；写失败只留痕不抛（账本纪律）。三种动作：
+ *   'fired'    命中且过迟滞、真正进入活跃（可推送）
+ *   'resolved' 恢复（连续 N 轮不命中）
+ *   'silence'  命中但落在静默窗内、本轮不推送（有这条，否则「命中未推送」
+ *              在事后无法与「没命中」区分）
+ * 触发来源（trigger）由调用方带：自动排程为 'auto'、界面手动评估为 'manual'，
+ * 事后能看出是谁发现的。
+ */
+function appendEvent(ev, now) {
+  try {
+    store.appendJSONL(HISTORY_FILE, {
+      ts: Number(now) || Date.now(),
+      ...ev,
+    });
+  } catch (e) { /* 历史流水写失败不拖垮评估，与账本同纪律 */ }
+}
+
+/** 读告警历史（倒序，最新在前）。坏行静默跳过，与 readAudit 同口径。 */
+function readHistory(limit = 0, filter = null) {
+  return store.readJSONL(HISTORY_FILE, { limit, filter }).reverse();
 }
 
 /** 纯函数：事实快照 → 候选告警（不含静默/迟滞，便于离线断言） */
@@ -153,14 +198,47 @@ function evaluate(facts, cfg = {}, now = Date.now()) {
         `WorkBuddy ${cat.region === 'global' ? '国际' : '国内'}目录改版：${cat.prevModels == null ? '?' : cat.prevModels} → ${cat.models} 个模型（指纹已更新，建议核对模型映射与倍率）`);
     }
   }
+  // 实测倍率漂移（P1-2 / #32）：百度改倍率是**单向、无通知**的，唯一能发现它的
+  // 办法是把两次实测比较。上游调用零新增——rate 条目由 facts 采集方从本地
+  // dumate-rate-cache.json 读（见 routes/alerts.js 的 rateSnapshot）。
+  // 三条纪律：
+  //   * **无 drift 数据不判**（没有可比历史 = 未知，不猜「没涨」也不猜「涨了」）；
+  //   * **只报涨价**（deltaPct ≥ 阈值）——降价不告警，它是好消息，报它只是噪声；
+  //   * **单位不同不互比**：pts/1k_out 与 pts/1k_tok 各有各的 drift，逐条独立判，
+  //     文案必须带单位（本项目反复踩过把两种口径并到一列比大小的坑）。
+  if (Number(c.rateDriftEnabled) > 0) {
+    const lookback = Number(c.rateDriftLookbackDays) || 0;
+    for (const r of facts.rateSnapshot || []) {
+      const d = r && r.drift;
+      const delta = Number(d && d.deltaPct);
+      if (!Number.isFinite(delta)) continue;              // 没变过 / 无历史 → 不判
+      if (delta < Number(c.rateDriftPct)) continue;       // 未超阈（含降价）
+      const prev = Number(d.prev);
+      if (!Number.isFinite(prev) || prev <= 0) continue;  // 分母不合法不判（不编比例）
+      if (lookback > 0) {
+        const age = Number(r.ageDays);
+        if (!Number.isFinite(age) || age > lookback) continue;  // 太久以前测的不算「现在涨价」
+      }
+      const unit = r.unitText || r.unit || '积分/千token';
+      const days = Number.isFinite(Number(r.ageDays)) ? `${r.ageDays} 天前` : '时刻未知';
+      push('rate_drift', `${r.model}:${r.unit}`, 'warn',
+        `${r.model} 实测倍率 ${r.value} ${unit}，较上次 ${prev} 涨 ${delta}%（测于 ${days}）`
+        + '——疑似上游调价，建议去模型页核对；本模块无法阻止上游改价');
+    }
+  }
   return out;
 }
 
-/** 带静默窗 + 迟滞 + 恢复记录的一次评估（落盘状态；opts.io 可注入测试） */
+/** 带静默窗 + 迟滞 + 恢复记录的一次评估（落盘状态；opts.io / opts.history 可注入测试） */
 function assess(facts, opts = {}) {
   const cfg = { ...defaults(), ...(opts.config || {}) };
   const now = Number(opts.now) || Date.now();
   const io = opts.io || { load: loadState, save: saveState };
+  // 历史流水写入可注入（离线测试用假写入器，断言「该记的都记了」）。
+  // **缺省是 no-op**：记录是 I/O 关注点，生产上只有路由层（tick / 手动评估）
+  // 显式传入 recorder（带 trigger）。这样直接调用 assess 不会往真实 data/ 落盘，
+  // 既有测试（未隔离 DUMATE_ADMIN_DATA 的）也不会被污染。
+  const record = opts.history || (() => {});
   const st = io.load() || { active: {}, lastSent: {}, streaks: {} };
   st.active = st.active || {}; st.lastSent = st.lastSent || {}; st.streaks = st.streaks || {};
   const candidates = new Map(evaluate(facts, cfg, now).map((a) => [a.id, a]));
@@ -183,14 +261,22 @@ function assess(facts, opts = {}) {
         // 推消息与点侧栏红色的门槛必须一致——off_hours 这类每条深夜请求都会
         // 命中的规则若参与推送，就是 notify.js 头注释里说的「狼来了」。
         if (hit.level !== 'info') notify.push(hit);
+        // 历史流水：真正进入活跃（可推送）记一条 fired，事后能翻到
+        record({ action: 'fired', id, rule: hit.rule, object: hit.object, level: hit.level, message: hit.message });
+      } else {
+        // 命中但落在静默窗内：本轮不推送。**也要记**——事后分不清
+        // 「命中了但没推」与「根本没命中」，就分不清规则是不是失灵。
+        record({ action: 'silence', id, rule: hit.rule, object: hit.object, level: hit.level, message: hit.message });
       }
     }
     // 恢复：连续 M 轮没有命中才写 resolved_at（避免瞬时抖动反复报恢复）
     if (!hit && st.active[id]) {
       const gone = (Number(st.active[id].clear_streak) || 0) + 1;
       if (gone >= cfg.hysteresis) {
-        resolved.push({ id, resolved_at: now, rule: st.active[id].rule, object: st.active[id].object });
+        const rec = st.active[id];
+        resolved.push({ id, resolved_at: now, rule: rec.rule, object: rec.object });
         delete st.active[id];
+        record({ action: 'resolved', id, rule: rec.rule, object: rec.object });
       } else st.active[id].clear_streak = gone;
     }
     if (hit && st.active[id]) st.active[id].clear_streak = 0;
@@ -208,4 +294,7 @@ function assess(facts, opts = {}) {
   };
 }
 
-module.exports = { RULES, HINT_RULES, defaults, evaluate, assess, loadState, saveState, FILE, filePath };
+module.exports = {
+  RULES, HINT_RULES, defaults, evaluate, assess, loadState, saveState, FILE, filePath,
+  HISTORY_FILE, appendEvent, readHistory,
+};

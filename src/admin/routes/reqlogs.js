@@ -7,6 +7,7 @@
 // 注意与用量统计（usage.js）的分工：那边做聚合（按模型/按天/按密钥），
 // 这边只做逐条明细与单条详情——聚合看趋势，明细查个案，互不替代。
 const reqlog = require('../../reqlog');
+const path = require('path');
 const pointsCursor = require('../../points-cursor');
 const accounts = require('../../accounts');
 const web = require('../../dumate-web');
@@ -14,6 +15,8 @@ const { belongs } = require('../../channels');
 // 区域归属与埋点脏数据纠偏的单一来源（用量统计 / 会话分组共用）
 const { accountRegionMap, rowInRegion } = require('../../account-region');
 const { sendJSON } = require('../router');
+// P26-1：P25-3 定下的「坏值视同未给」解码口径，实现收口到共享模块
+const { decodeParam } = require('../qs');
 
 function clampInt(raw, def, min, max) {
   const n = parseInt(raw, 10);
@@ -109,6 +112,31 @@ function stripDumateCursor(rows) {
   });
 }
 
+/**
+ * 轮转归档的**实际路径**（P25-1）。
+ *
+ * 原实现写死反斜杠：`${reqlog.LOG_DIR}\\requests.jsonl.1`。Windows 上碰巧与磁盘一致，
+ * Linux/WSL 上既不是 POSIX 正斜杠、也不是磁盘上的真实位置（reqlog 的轮转用
+ * path.join(LOG_DIR, FILE + '.1')，全在 LOG_DIR 下）—— 界面于是指向一个不存在的文件。
+ * 改成按主机规则拼接：展示即落位。
+ *
+ * @param {string} logDir 归档所在目录（生产传 reqlog.LOG_DIR）
+ * @param {object} [pathMod] 只为测试注入：Windows 的拼接规则无法在 POSIX 主机上原生构造，
+ *   注入 path.win32 / path.posix 才能把两种分隔符都覆盖到。调用点不传。
+ */
+function rotatedPathOf(logDir, pathMod = path) {
+  return pathMod.join(String(logDir), `${reqlog.FILE}.1`);
+}
+
+/**
+ * 查询串取值（P25-3）：解码失败返回 null（视同该参数没给）。
+ *
+ * 原写法在 handler 里直接 decodeURIComponent(q(k))：客户端给一个残缺编码（%zz、%）
+ * 就抛 URIError: URI malformed，冒到 admin/server.js 的 catch → 500
+ * {error:"internal_error"}。一个输入错误被报成服务端内部错误，响应从列表信封变成
+ * 通用错误封套。分页展示端点要能照常渲染：坏值回落到缺省值。
+ */
+// 实现已移到 src/admin/qs.js（P26-1），语义逐字不变：缺失或坏值 → null。
 const routes = [
   {
     // 分页列表。最新的在前。
@@ -116,23 +144,24 @@ const routes = [
     path: '',
     handler: ({ res, req }) => {
       const q = (k) => (req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1];
-      const limit = clampInt(q('limit') && decodeURIComponent(q('limit')), 50, 1, 500);
-      const offset = clampInt(q('offset') && decodeURIComponent(q('offset')), 0, 0, 10_000_000);
-      const days = clampInt(q('days') && decodeURIComponent(q('days')), 7, 1, 90);
-      const type = q('status') ? decodeURIComponent(q('status')) : '';
+      const dq = (k) => decodeParam(q(k));
+      const limit = clampInt(dq('limit'), 50, 1, 500);
+      const offset = clampInt(dq('offset'), 0, 0, 10_000_000);
+      const days = clampInt(dq('days'), 7, 1, 90);
+      const type = dq('status') || '';
       // 通道筛选：dumate / qwenwork / traework；缺省或未知值 = 全部通道
-      const chRaw = q('channel') ? decodeURIComponent(q('channel')) : '';
+      const chRaw = dq('channel') || '';
       const ch = require('../../channels').normalize(chRaw);
       // 区域筛选（2026-11-03）：国内/国际独立视图（只对 traework/qoder/workbuddy
       // 有意义）。「国内」包含 region 缺失的历史行；「国际」只看明确 intl 的行。
       // **脏数据兜底**：修前的埋点 bug 把 245 条国内账号的行写成 intl，这里按
       // 账号名回查账号库纠偏（账号库是权威来源），否则国际视图挂着国内号流量
-      const regionRaw = q('region') ? decodeURIComponent(q('region')).toLowerCase() : '';
+      const regionRaw = (dq('region') || '').toLowerCase();
       const region = regionRaw === 'cn' || regionRaw === 'intl' ? regionRaw : '';
       // 会话筛选（2026-12-16）：按粘性键精确取一条会话的全部轮次。
       // 键是 sha1 前缀（`m:<hex>`）或调用方显式键（`k:...`），不含正则元字符，
       // 但仍走全等比较而不是拼正则——用户贴进来的东西不当模式用。
-      const sessionRaw = q('session') ? decodeURIComponent(q('session')).trim().slice(0, 64) : '';
+      const sessionRaw = (dq('session') || '').trim().slice(0, 64);
       const regionByName = accountRegionMap(ch, region);
 
       // 过滤语义：all=全部；ok=仅成功（2xx/3xx）；err=仅失败（4xx/5xx/0=中断）
@@ -144,8 +173,12 @@ const routes = [
         if (!belongs(r, ch)) return false;
         if (sessionRaw && String(r.session_key || '') !== sessionRaw) return false;
         if (!rowInRegion(ch, region, r, regionByName)) return false;
+        // P21-2：499 = 客户端主动中断（client_cancelled），**不进 ok、也不进 err**。
+        // 口径见 docs/LANDING-2026-12-25-P21.md：客户端取消不是网关失败，
+        // 也不该把成功率算成成功；它自己一类，单独的 type=cancel 能筛出来。
         if (type === 'ok') return r.status >= 200 && r.status < 400;
-        if (type === 'err') return r.status >= 400 || r.status === 0;
+        if (type === 'err') return (r.status >= 400 || r.status === 0) && r.status !== 499;
+        if (type === 'cancel') return r.status === 499;
         return true;
       };
 
@@ -157,9 +190,9 @@ const routes = [
       // 排序必须在切页**之前**作用于全窗口：前端表格列上有排序箭头，若只在
       // 当前页排序，「找最慢的一条」永远只找得到本页最慢，翻页后又换一批。
       // 允许的字段白名单（避免任意键比较）。
-      const sortRaw = q('sort') ? decodeURIComponent(q('sort')) : '';
+      const sortRaw = dq('sort') || '';
       const sort = ['ts', 'ms', 'first_token_ms', 'total_tokens', 'input_tokens', 'output_tokens'].includes(sortRaw) ? sortRaw : 'ts';
-      const order = (q('order') && decodeURIComponent(q('order')) === 'asc') ? 'asc' : 'desc';
+      const order = dq('order') === 'asc' ? 'asc' : 'desc';
       const sortVal = (r) => {
         const v = r[sort];
         if (sort === 'ts') return Number(v) || 0;
@@ -191,10 +224,12 @@ const routes = [
         region: region || undefined,
         // 回显会话筛选：界面据此显示「只看会话 xxx · 取消」的可取消标记
         session: sessionRaw || undefined,
-        // 提示数据源滚动：日志超 32MB 会轮转，太老的记录可能已被移到 .1
-        rotated_file: `${reqlog.LOG_DIR}\\requests.jsonl.1`,
+        // P24-2：容量数字由 reqlog.MAX_BYTES 派生，不抄第二遍；同时写出字节数
+        // （MB 是 10^6 还是 2^20 的歧义，正是这批任务书把 32MB 读成 0MB 的由来）。
+        // 提示数据源滚动：日志超上限会轮转，太老的记录可能已被移到 .1
+        rotated_file: rotatedPathOf(reqlog.LOG_DIR),
         retention: reqlog.retentionOf(),
-        note: `记录由网关逐条落盘，主文件最多 ${Math.round(32 * 1024 * 1024 / 1024 / 1024)}MB；`
+        note: `记录由网关逐条落盘，主文件最多 ${Math.round(reqlog.MAX_BYTES / (1024 * 1024))}MB（${reqlog.MAX_BYTES} 字节）；`
           + '归档 .1 可配置天数/行数上限，老记录可能已被清理。',
       });
     },
@@ -213,12 +248,13 @@ const routes = [
     path: '/sessions',
     handler: ({ res, req }) => {
       const q = (k) => (req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1];
-      const days = clampInt(q('days') && decodeURIComponent(q('days')), 7, 1, 90);
-      const chRaw = q('channel') ? decodeURIComponent(q('channel')) : '';
+      const dq = (k) => decodeParam(q(k));
+      const days = clampInt(dq('days'), 7, 1, 90);
+      const chRaw = dq('channel') || '';
       const ch = require('../../channels').normalize(chRaw);
       // 区域筛选：分组页与「网关请求」页必须同口径——否则同一区域视图下
       // 两个页签的总条数对不上，用户会以为日志丢了
-      const regionRaw = q('region') ? decodeURIComponent(q('region')).toLowerCase() : '';
+      const regionRaw = (dq('region') || '').toLowerCase();
       const region = regionRaw === 'cn' || regionRaw === 'intl' ? regionRaw : '';
       const regionByName = accountRegionMap(ch, region);
       const since = Date.now() - days * 86400000;
@@ -238,7 +274,7 @@ const routes = [
         let s = map.get(key);
         if (!s) {
           s = {
-            session_key: key, turns: 0, failed: 0, tokens: 0, accounts: new Set(),
+            session_key: key, turns: 0, failed: 0, cancelled: 0, tokens: 0, accounts: new Set(),
             accountEvents: [], missingAccountRows: 0,
             models: new Set(), channels: new Set(), first_ts: r.ts, last_ts: r.ts,
             ms_sum: 0, ms_samples: 0,
@@ -246,7 +282,9 @@ const routes = [
           map.set(key, s);
         }
         s.turns++;
-        if (r.status >= 400 || r.status === 0) s.failed++;
+        // P21-2：客户端取消单列（不算失败），否则「用户按了 Esc」会把失败率拉高
+        if (r.status === 499) s.cancelled++;
+        else if (r.status >= 400 || r.status === 0) s.failed++;
         s.tokens += r.total_tokens || 0;
         s.ms_sum += r.ms || 0;
         if (r.ms) s.ms_samples++;
@@ -282,6 +320,10 @@ const routes = [
             session_key: s.session_key,
             turns: s.turns,
             failed: s.failed,
+            // P23-3：cancelled 从 P21-2 起就在 s 上累加，却一直没进响应对象——
+            // 「客户端取消单列」在会话页等于没生效（turns 与 failed 之间差一截，
+            // 界面把取消算成成功之外的空档）。结构与列表页 /v1/usage 对齐。
+            cancelled: s.cancelled,
             tokens: s.tokens,
             account_count: s.accounts.size,
             // 按相邻轮次实际账号变化计数；有轮次缺账号时无法确认完整次数。
@@ -332,10 +374,11 @@ const routes = [
     path: '/points-records',
     handler: async ({ res, req }) => {
       const q = (k) => (req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1];
-      const days = clampInt(q('days') && decodeURIComponent(q('days')), 7, 1, 90);
-      const page = clampInt(q('page') && decodeURIComponent(q('page')), 1, 1, 1000);
-      const limit = clampInt(q('limit') && decodeURIComponent(q('limit')), 50, 1, 200);
-      const wantId = q('account_id') ? Number(decodeURIComponent(q('account_id'))) : null;
+      const dq = (k) => decodeParam(q(k));
+      const days = clampInt(dq('days'), 7, 1, 90);
+      const page = clampInt(dq('page'), 1, 1, 1000);
+      const limit = clampInt(dq('limit'), 50, 1, 200);
+      const wantId = dq('account_id') ? Number(dq('account_id')) : null;
 
       const now = Math.floor(Date.now() / 1000);
       const startAt = now - days * 86400;
@@ -420,4 +463,4 @@ const routes = [
   },
 ];
 
-module.exports = { routes };
+module.exports = { routes, rotatedPathOf };

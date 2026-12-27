@@ -49,3 +49,26 @@ test('单账号多轮：account_count=1、switches=0（「确定没换号」是 
   assert.equal(result.sessions[0].account_count, 1)
   assert.equal(result.sessions[0].switches, 0)
 })
+
+
+test('P23-3 499 单列：会话行必须回 cancelled（旧实现算完就丢，字段缺失）', () => {
+  // P21-2 把 499 定为「客户端主动中断，不算失败」，/sessions 里也确实
+  // cancelled++ 了——但映射成响应对象时**没带这个字段**：界面拿不到取消数，
+  // turns 与 failed 之间永远差一截，用户看不出「这轮是取消不是失败」。
+  const base = Date.now()
+  const ok = row(base - 300, 'A')
+  const bad = Object.assign(row(base - 200, 'A'), { status: 500 })
+  const cancel = Object.assign(row(base - 100, 'A'), { status: 499 })
+  const s = callSessions([cancel, bad, ok]).sessions[0]
+  assert.equal(s.turns, 3, '三段都是一轮')
+  assert.equal(s.failed, 1, '500 才算失败')
+  assert.equal(s.cancelled, 1, '499 必须单列（缺失即 undefined）')
+  assert.equal(s.turns - s.failed - s.cancelled, 1, 'turns = ok + failed + cancelled 必须自洽')
+})
+
+test('P23-3 无 499 时 cancelled 恒为 0（结构稳定，不是条件字段）', () => {
+  const base = Date.now()
+  const s = callSessions([row(base - 200, 'A'), row(base - 100, 'A')]).sessions[0]
+  assert.equal(s.cancelled, 0, '没有取消也必须是 0，不能是 undefined（前端会算成 NaN）')
+  assert.equal(s.turns, s.failed + s.cancelled + 2)
+})

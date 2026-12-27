@@ -49,6 +49,7 @@ function verdictOf(cost) {
 const fs = require('fs');
 const path = require('path');
 const modelmap = require('./modelmap');
+const filelock = require('./filelock');
 const RATE_TTL_MS = 7 * 24 * 3600 * 1000;
 const RATE_HISTORY_MAX = 12;
 
@@ -153,8 +154,32 @@ function driftOf(entry, unit, value) {
   };
 }
 
+// P12-A：跨进程 RMW 加锁。saveRateEntry 的「读盘→改→写」必须整体在文件锁内，
+// 否则 9080/9084 并发写时后写者用自己读到的旧快照整份覆盖先写者（丢更新）。
+// tmp 用 pid 唯一名，替换走 renameAtomic（EPERM 重试），写前清理非本进程陈旧 tmp。
+function cleanupStaleRateTmp(target) {
+  let names = [];
+  try { names = fs.readdirSync(path.dirname(target)); } catch (e) { return; }
+  const prefix = path.basename(target) + '.';
+  const suffix = '.tmp';
+  for (const n of names) {
+    if (!n.startsWith(prefix) || !n.endsWith(suffix)) continue;
+    const mid = n.slice(prefix.length, n.length - suffix.length);
+    if (!/^\d+$/.test(mid)) continue;
+    const pid = Number(mid);
+    if (pid === process.pid) continue;
+    let alive = false;
+    try { process.kill(pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; }
+    let old = false;
+    try { old = (Date.now() - fs.statSync(path.join(path.dirname(target), n)).mtimeMs) > 10000; } catch (e) { old = true; }
+    if (!alive || old) { try { fs.unlinkSync(path.join(path.dirname(target), n)); } catch (e) { /* 已被清 */ } }
+  }
+}
+
 function saveRateEntry(model, entry) {
+  const target = rateCachePath();
   try {
+    return filelock.withLock(target, () => {
     const data = readRateCache();
     const key = modelmap.backendOf(model) || String(model || '');
     if (!key) return false;
@@ -199,10 +224,12 @@ function saveRateEntry(model, entry) {
     ) || at;
     data[key] = next;
 
-    const tmp = rateCachePath() + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 1));
-    fs.renameSync(tmp, rateCachePath());
-    return true;
+      cleanupStaleRateTmp(target);
+      const tmp = target + '.' + process.pid + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(data, null, 1));
+      filelock.renameAtomic(tmp, target);
+      return true;
+    });
   } catch (e) { return false; }
 }
 
@@ -233,28 +260,18 @@ function rateForTarget(model, now) {
  * 不许把两种数字并到一列去比大小（本项目反复踩过的坑）。
  */
 /**
- * 完整快照：fresh 用新鲜值（优先 pointsPerKOut，其次 billed，与旧行为一致）；
- * 两种口径都过期时**不返回 null**，而是把最近测过的那条带 `stale: true` 交回
- * ——界面要能把「已过期，测于 X 天前」说出口，而不是永远只有「未实测」。
- *
- * 同时带上 `ageDays` 和 `drift`（当前值 vs 上次不同值），供模型页展示
- * 「上次实测时间」「较上次变化」。过期值不可当新鲜值用，调用方必须看 `stale`。
+ * 两种口径的候选快照（内部共用）。顺序固定 **OUT 在前、TOK 在后**——
+ * `rateSnapshotForTarget` 取「第一个 fresh」，就是「优先双点解斜率」的老语义。
+ * 抽出来只为了让 `rateDriftFacts` 能把**两种口径各自**的漂移都交出去：
+ * 展示层一次只显一个单位，但告警层要两个单位各自独立判（不可互比）。
  */
-function rateSnapshotForTarget(model, now) {
-  const hit = findRateEntry(readRateCache(), model);
-  if (!hit) return null;
-  const e = hit.entry || {};
-  const t = now || Date.now();
-  const freshOf = (at) => {
-    const n = Number(at) || 0;
-    return n > 0 && t - n <= RATE_TTL_MS;
-  };
+function unitCandidates(e, t) {
   const mk = (value, unit, unitText, source, measuredAt, tokens, note) => {
     const at = Number(measuredAt) || 0;
     const ageMs = at > 0 ? Math.max(0, t - at) : null;
     return {
       value, unit, unitText, source, measuredAt: at, tokens, note,
-      fresh: freshOf(at),
+      fresh: freshOf(t, at),
       ageMs,
       ageDays: ageMs == null ? null : Math.round((ageMs / 86400000) * 10) / 10,
       drift: driftOf(e, unit, value),
@@ -277,12 +294,66 @@ function rateSnapshotForTarget(model, now) {
       e.note || '单次小请求 + 余额前后差（综合输入+输出）',
     ));
   }
+  return cands;
+}
+
+/** 新鲜度判据（与 TTL 同一条，单独成函数供两个消费方共用） */
+function freshOf(t, at) {
+  const n = Number(at) || 0;
+  return n > 0 && t - n <= RATE_TTL_MS;
+}
+
+/**
+ * 完整快照：fresh 用新鲜值（优先 pointsPerKOut，其次 billed，与旧行为一致）；
+ * 两种口径都过期时**不返回 null**，而是把最近测过的那条带 `stale: true` 交回
+ * ——界面要能把「已过期，测于 X 天前」说出口，而不是永远只有「未实测」。
+ *
+ * 同时带上 `ageDays` 和 `drift`（当前值 vs 上次不同值），供模型页展示
+ * 「上次实测时间」「较上次变化」。过期值不可当新鲜值用，调用方必须看 `stale`。
+ */
+function rateSnapshotForTarget(model, now) {
+  const hit = findRateEntry(readRateCache(), model);
+  if (!hit) return null;
+  const e = hit.entry || {};
+  const cands = unitCandidates(e, now || Date.now());
   if (!cands.length) return null;
   const fresh = cands.find((c) => c.fresh);
   if (fresh) return { ...fresh, stale: false };
   // 都过期：取最近测过的那条，如实标 stale（不当新鲜用）
   cands.sort((a, b) => (b.measuredAt || 0) - (a.measuredAt || 0));
   return { ...cands[0], stale: true };
+}
+
+/**
+ * **只读**告警事实：缓存里每个后端的每种口径各一条，带各自 drift。
+ *
+ * 与 rateSnapshotForTarget 的差别是消费场景：展示一次只显一个单位，而告警要
+ * 两种口径**各自**判——`pts/1k_out` 从 2.0 涨到 2.4 与 `pts/1k_tok` 从 3.5 降到
+ * 1.2 是两件事，混在一起比就是本仓反复踩过的「跨单位比大小」。
+ * 只读本地文件，零上游调用（告警评估纪律：只读本地事实）。
+ */
+function rateDriftFacts(now) {
+  const t = Number(now) || Date.now();
+  const out = [];
+  const cache = readRateCache();
+  for (const [key, entry] of Object.entries(cache || {})) {
+    if (!entry || typeof entry !== 'object') continue;
+    for (const c of unitCandidates(entry, t)) {
+      out.push({
+        model: key,
+        value: c.value,
+        unit: c.unit,
+        unitText: c.unitText,
+        source: c.source,
+        measuredAt: c.measuredAt,
+        ageDays: c.ageDays,
+        fresh: c.fresh,
+        stale: !c.fresh,
+        drift: c.drift,
+      });
+    }
+  }
+  return out;
 }
 
 function rateValueForTarget(model, now) {
@@ -293,6 +364,7 @@ function rateValueForTarget(model, now) {
 
 module.exports = {
   billedRate, verdictOf, rateCachePath, readRateCache, saveRateEntry, rateForTarget,
-  rateValueForTarget, rateSnapshotForTarget, driftOf, pushRateSample,
+  rateValueForTarget, rateSnapshotForTarget, rateDriftFacts, driftOf, pushRateSample,
+  UNITS: U,
   RATE_TTL_MS, RATE_HISTORY_MAX,
 };

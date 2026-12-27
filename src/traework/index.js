@@ -282,6 +282,40 @@ function upstreamError(streamErr) {
   return e;
 }
 
+
+/**
+ * 这次失败是不是「账号凭证失效」（而不是上游临时故障）——P19 条目②。
+ *
+ * 为什么要单独判：send() 末尾是 if (lastErr) throw lastErr，凭证失效类错误
+ * （换票被拒 refreshRejected / 上游 401 / 带凭证文案的 403）**没有 statusCode**，
+ * 上层 respondDirectError 按 502 兜底、封套 code 恒为 upstream_error——于是
+ * 「这个号要重新登录，重试一万次也没用」和「上游抖一下，重试就好」在客户端看来
+ * 是同一个信号。归到 401 + code=auth_error 之后，客户端/面板能一眼分开。
+ *
+ * 刻意窄：403 只在文案里带凭证/授权/重登证据时才算（裸 403 更常见的是限流/风控，
+ * 那类换号重试是有效的）；429 / 5xx / 超时一律不算。
+ */
+function isAuthFailure(e) {
+  if (!e) return false;
+  if (e.refreshRejected === true) return true;
+  const st = Number(e.statusCode) || 0;
+  if (st === 401) return true;
+  if (st === 403) return upstreamErrors.isAuthReject(403, String(e.message || ''));
+  return false;
+}
+
+/** 把「已选中账号后的最后一次失败」翻成对外错误：鉴权类改判 401 + auth_error，其余原样。 */
+function lastErrorOut(err) {
+  if (!isAuthFailure(err)) return err;
+  const detail = String((err && err.message) || '').replace(/\s+/g, ' ').slice(0, 180);
+  const e = new Error('traework 账号凭证失效（需到账号管理重新登录该账号）：' + detail);
+  e.statusCode = 401;
+  e.code = 'auth_error';
+  e.authFailure = true;
+  e.cause = err;
+  return e;
+}
+
 /**
  * 模型名前置校验（2026-10-30，错误码实测后的产物）。
  *
@@ -484,8 +518,16 @@ async function runSendOnce(payload, onChunk, opts = {}) {
       };
     }
   }
-  const usable = policy.orderCandidates(guarded.rows, runtime.pickStrategy);
+  const usableAll = policy.orderCandidates(guarded.rows, runtime.pickStrategy);
+  const usable = channelPool.filterCandidatesByKey(CHANNEL, usableAll, opts.key);
   if (!usable.length) {
+    if (channelPool.hasAccountAllowlist(opts.key)) {
+      const e = channelPool.accountAllowlistError(CHANNEL, opts.key);
+      if (opts.attempts) {
+        try { opts.attempts.add({ outcome: 'skip', reason: 'account_allowlist_blocked' }); } catch (err) { /* 埋点失败不影响请求 */ }
+      }
+      throw e;
+    }
     const dailyMsg = guarded.blockedDaily && guarded.blockedDaily.length
       ? guard.blockedReason(guarded.blockedDaily) : '';
     const e = poolRegion === 'intl' && !allUsable.length
@@ -734,6 +776,7 @@ async function runSendOnce(payload, onChunk, opts = {}) {
       // 已失败（换票被拒 / 401 刷新被拒）的号不再参与本轮选号
       // （否则 pickCandidate 会把它再选回来）
       exclude: triedIds.size ? [...triedIds] : undefined,
+      key: opts.key,
     });
     if (!sel) break;
     triedIds.add(sel.account.id);
@@ -843,12 +886,35 @@ async function runSendOnce(payload, onChunk, opts = {}) {
     }
   }
   // 三种收场：没号可换 / 全部失败 / 池本来就空
-  if (lastErr) throw lastErr;
-  const err = new Error('traework 没有可用账号（全部处于冷却/禁用/在途满，可到管理端账号池复活）');
-  err.statusCode = 503;
+  // P19-2：把「已选中账号后的最后失败」按原因分档——鉴权类给明确的鉴权错误码，
+  // 真 5xx 保留可重试语义（状态码原样上抛，由 respondDirectError 成封套）。
+  if (lastErr) throw lastErrorOut(lastErr);
+  // P18-1：**软冷却必须与「禁用/熔断/在途满」分开**。
+  // 软冷却 = 上游在限流，等几十秒就能过 → 429 + Retry-After，客户端自己退避重试；
+  // 其余（禁用/熔断/在途满/暂停）要人介入或等更久 → 503。
+  // 之前一律 503，等于把「等一下就好」报成「通道坏了」：客户端对 503 直接放弃，
+  // 30 秒后本来能过也过不去。口径与 qoder / workbuddy（P17 已拆）保持一致。
+  let av = null;
+  try { av = channelPool.availability(CHANNEL, usable, { model, key: opts.key }); } catch (e) { av = null; }
+  let err;
+  if (av && av.softOnly && av.nextInMs > 0) {
+    err = new Error(`TRAE Work 全部账号在冷却（限流或模型级冷却），${Math.ceil(av.nextInMs / 1000)} 秒后可重试`);
+    err.statusCode = 429;
+    err.throttled = true;
+    err.retryAfterMs = av.nextInMs;
+    // 429 的来源（issue #35）：池选号失败，本次请求没出网，网关挡的 → 'gateway'。
+    err.rateLimitSource = 'gateway';
+  } else {
+    err = new Error('traework 没有可用账号（全部处于冷却/禁用/在途满，可到管理端账号池复活）');
+    err.statusCode = 503;
+  }
   if (opts.attempts) {
-    try { opts.attempts.add({ outcome: 'skip', reason: 'pool_pick_failed（冷却/禁用/在途满）' }); }
-    catch (e2) { /* 埋点失败不影响请求 */ }
+    try {
+      opts.attempts.add({
+        outcome: 'skip',
+        reason: `pool_pick_failed（${err.statusCode === 429 ? 'soft_cooling' : '冷却/禁用/在途满'}）`,
+      });
+    } catch (e2) { /* 埋点失败不影响请求 */ }
   }
   throw err;
 }
@@ -1147,6 +1213,8 @@ module.exports = {
     resetSendOnce: () => { sendOnce = runSendOnce; },
     // 换票失败的「凭证是否彻底废了」判据（纯函数，供单测直接打）
     isRefreshRejected,
+    // P19-2：lastErr 归因判据（纯函数，供单测直接打）
+    isAuthFailure,
   },
   DEFAULT_MODEL: c.DEFAULT_MODEL,
 };

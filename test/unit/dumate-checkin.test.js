@@ -209,3 +209,59 @@ test('并发单飞：同一账号两次同时签到共享一次领取，claim �
     assert.strictEqual(ledgerRows(acc.id).length, 1);
   } finally { restoreStubs(); }
 });
+
+// issue #34（2026-12-27）：上游用 410105（客户端版本闸门）拒了签到，而活动记录与
+// 账号卡只留一句上游文案时，用户和我们分不清「该升级本网关」还是「网络抖动」。
+// 本用例锁：业务码进 error_code、已知码提示进 error 文案与 last_error，且不写账本。
+test('上游版本闸门失败（410105）：业务码与提示进错误文案与活动记录', async () => {
+  const acc = newAccount();
+  const snaps = [{ left: 100, total: 100, at: Date.now() }];
+  let claims = 0;
+  try {
+    web.agentFor = () => null;
+    web.api.quotaOverview = async () => ({ ok: false, error: 'unused' });
+    records.pointsSnapshot = async () => snaps.shift();
+    web.api.loginBonusInfo = async () => infoOf({ has_issued: false });
+    web.api.claimLoginBonus = async () => {
+      claims += 1;
+      return {
+        ok: false,
+        error: '您当前版本无法参加此活动，请更新成最新版本',
+        code: 410105,
+        hint: '上游按客户端版本拒绝了签到请求：请把本网关升级到 v2.4.0+',
+      };
+    };
+    const r = await doCheckin(acc);
+    assert.strictEqual(r.ok, false);
+    assert.strictEqual(claims, 1);
+    assert.strictEqual(r.error_code, 410105, '业务码要能按码筛选/告警');
+    assert.ok(r.error.includes('410105'), `错误文案带码 → ${r.error}`);
+    assert.ok(r.error.includes('v2.4.0'), `错误文案带可操作提示 → ${r.error}`);
+    const raw = accounts.getRaw(acc.id);
+    assert.strictEqual(raw.checkin.last_result, 'failed');
+    assert.ok(raw.last_error.includes('410105'));
+    assert.strictEqual(ledgerRows(acc.id).length, 0, '未确认到账不写签到账本');
+    const recs = checkinRecords(acc.id);
+    assert.strictEqual(recs.length, 1);
+    assert.strictEqual(recs[0].ok, false);
+    assert.strictEqual(recs[0].error_code, 410105);
+  } finally { restoreStubs(); }
+});
+
+// 没拿到上游信封（超时/断连）时不许编业务码：error 逐字保留，error_code 为 null。
+test('非业务码失败（超时）：错误文案逐字保留、error_code 为 null', async () => {
+  const acc = newAccount();
+  const snaps = [{ left: 100, total: 100, at: Date.now() }];
+  try {
+    web.agentFor = () => null;
+    web.api.quotaOverview = async () => ({ ok: false, error: 'unused' });
+    records.pointsSnapshot = async () => snaps.shift();
+    web.api.loginBonusInfo = async () => infoOf({ has_issued: false });
+    web.api.claimLoginBonus = async () => ({ ok: false, error: 'timeout', code: null, hint: '' });
+    const r = await doCheckin(acc);
+    assert.strictEqual(r.ok, false);
+    assert.strictEqual(r.error, 'timeout');
+    assert.strictEqual(r.error_code, null);
+    assert.strictEqual(accounts.getRaw(acc.id).last_error, 'timeout');
+  } finally { restoreStubs(); }
+});

@@ -345,7 +345,8 @@ function translateStreamToResponses(upstreamRes, res, model, onDone) {
   const createdAt = Math.floor(Date.now() / 1000);
   // 流一旦结束就不能再写：实测响应发完 response.completed 并 res.end() 后，
   // 收尾逻辑仍尝试补发 reasoning 的 done，触发 ERR_STREAM_WRITE_AFTER_END
-  // ——这是**未捕获的 error 事件，会直接把网关进程打挂**（9082 整个退出）。
+  // ——这是**未捕获的 error 事件，会直接把网关进程打挂**（9082 整个退出；
+  // 9082 为旧开发端口，现统一 9080）。
   // 所以 send 必须自带守卫，写不动就静默跳过。
   let ended = false;
   const send = (type, payload) => {
@@ -417,98 +418,101 @@ function translateStreamToResponses(upstreamRes, res, model, onDone) {
     const lines = buffer.split('\n');
     buffer = lines.pop();
 
-    for (const line of lines) {
-      if (!line.startsWith('data: ')) continue;
-      const dataStr = line.substring(6).trim();
-      if (dataStr === '[DONE]') continue;
+    for (const line of lines) handleLine(line);
+  });
+  // P9-C：单行处理抽成函数，end 时对残留 buffer 再跑一次（末帧无尾换行不丢）
+  function handleLine(line) {
+    if (!line.startsWith('data: ')) return;
+    const dataStr = line.substring(6).trim();
+    if (dataStr === '[DONE]') return;
 
-      let cj;
-      try { cj = JSON.parse(dataStr); } catch { continue; }
+    let cj;
+    try { cj = JSON.parse(dataStr); } catch { return; }
 
-      if (cj.usage) usage = cj.usage;
-      const choice = cj.choices && cj.choices[0];
-      if (!choice) continue;
-      if (choice.finish_reason) finishReason = choice.finish_reason;
-      const delta = choice.delta;
-      if (!delta) continue;
+    if (cj.usage) usage = cj.usage;
+    const choice = cj.choices && cj.choices[0];
+    if (!choice) return;
+    if (choice.finish_reason) finishReason = choice.finish_reason;
+    const delta = choice.delta;
+    if (!delta) return;
 
-      // reasoning 增量
-      if (delta.reasoning_content) {
-        if (!reasoningItemId) {
-          reasoningItemId = 'rs_' + Math.random().toString(36).slice(2, 10);
-          reasoningOutputIndex = nextOutputIndex++;
-          send('response.output_item.added', {
-            type: 'response.output_item.added', sequence_number: seq++, output_index: reasoningOutputIndex,
-            item: { type: 'reasoning', id: reasoningItemId, summary: [] },
-          });
-        }
-        fullReasoning += delta.reasoning_content;
-        send('response.reasoning_summary_text.delta', {
-          type: 'response.reasoning_summary_text.delta', sequence_number: seq++,
-          item_id: reasoningItemId, output_index: reasoningOutputIndex, summary_index: 0,
-          delta: delta.reasoning_content,
+    // reasoning 增量
+    if (delta.reasoning_content) {
+      if (!reasoningItemId) {
+        reasoningItemId = 'rs_' + Math.random().toString(36).slice(2, 10);
+        reasoningOutputIndex = nextOutputIndex++;
+        send('response.output_item.added', {
+          type: 'response.output_item.added', sequence_number: seq++, output_index: reasoningOutputIndex,
+          item: { type: 'reasoning', id: reasoningItemId, summary: [] },
         });
       }
+      fullReasoning += delta.reasoning_content;
+      send('response.reasoning_summary_text.delta', {
+        type: 'response.reasoning_summary_text.delta', sequence_number: seq++,
+        item_id: reasoningItemId, output_index: reasoningOutputIndex, summary_index: 0,
+        delta: delta.reasoning_content,
+      });
+    }
 
-      // 工具调用增量
-      if (Array.isArray(delta.tool_calls)) {
-        for (const tc of delta.tool_calls) {
-          const idx = tc.index != null ? tc.index : 0;
-          let entry = callItems.get(idx);
-          if (!entry) {
-            // **先关掉 reasoning item 再开 function_call**。两者是并列的
-            // output item，reasoning 的 done 若拖到流末尾才发，Codex 会看到
-            // 「function_call 的 arguments.done 之前先来了一个 output_item.done」，
-            // 于是报 `failed to parse function arguments: trailing characters`
-            // ——工具调用直接失败，表现为模型反复重试、任务卡死。
-            closeReasoningLater();
-            entry = { id: tc.id || ('call_' + Math.random().toString(36).slice(2, 10)),
-              itemId: 'fc_' + Math.random().toString(36).slice(2, 10),
-              name: (tc.function && tc.function.name) || '', args: '', outputIndex: nextOutputIndex++ };
-            callItems.set(idx, entry);
-            send('response.output_item.added', {
-              type: 'response.output_item.added', sequence_number: seq++, output_index: entry.outputIndex,
-              item: { type: 'function_call', id: entry.itemId, call_id: entry.id,
-                name: entry.name, arguments: '', status: 'in_progress' },
-            });
-          }
-          if (tc.id) entry.id = tc.id;
-          if (tc.function && tc.function.name) entry.name = tc.function.name;
-          const argDelta = (tc.function && tc.function.arguments) || '';
-          if (argDelta) {
-            entry.args += argDelta;
-            send('response.function_call_arguments.delta', {
-              type: 'response.function_call_arguments.delta', sequence_number: seq++,
-              item_id: entry.itemId, output_index: entry.outputIndex, delta: argDelta,
-            });
-          }
-        }
-      }
-
-      // 正文增量
-      if (delta.content) {
-        if (!textItemId) {
+    // 工具调用增量
+    if (Array.isArray(delta.tool_calls)) {
+      for (const tc of delta.tool_calls) {
+        const idx = tc.index != null ? tc.index : 0;
+        let entry = callItems.get(idx);
+        if (!entry) {
+          // **先关掉 reasoning item 再开 function_call**。两者是并列的
+          // output item，reasoning 的 done 若拖到流末尾才发，Codex 会看到
+          // 「function_call 的 arguments.done 之前先来了一个 output_item.done」，
+          // 于是报 `failed to parse function arguments: trailing characters`
+          // ——工具调用直接失败，表现为模型反复重试、任务卡死。
           closeReasoningLater();
-          textItemId = 'msg_' + Math.random().toString(36).slice(2, 10);
-          textOutputIndex = nextOutputIndex++;
+          entry = { id: tc.id || ('call_' + Math.random().toString(36).slice(2, 10)),
+            itemId: 'fc_' + Math.random().toString(36).slice(2, 10),
+            name: (tc.function && tc.function.name) || '', args: '', outputIndex: nextOutputIndex++ };
+          callItems.set(idx, entry);
           send('response.output_item.added', {
-            type: 'response.output_item.added', sequence_number: seq++, output_index: textOutputIndex,
-            item: { type: 'message', id: textItemId, status: 'in_progress', role: 'assistant', content: [] },
-          });
-          send('response.content_part.added', {
-            type: 'response.content_part.added', sequence_number: seq++, item_id: textItemId,
-            output_index: textOutputIndex, content_index: 0,
-            part: { type: 'output_text', text: '', annotations: [], logprobs: [] },
+            type: 'response.output_item.added', sequence_number: seq++, output_index: entry.outputIndex,
+            item: { type: 'function_call', id: entry.itemId, call_id: entry.id,
+              name: entry.name, arguments: '', status: 'in_progress' },
           });
         }
-        fullText += delta.content;
-        send('response.output_text.delta', {
-          type: 'response.output_text.delta', sequence_number: seq++, item_id: textItemId,
-          output_index: textOutputIndex, content_index: 0, delta: delta.content, logprobs: [],
-        });
+        if (tc.id) entry.id = tc.id;
+        if (tc.function && tc.function.name) entry.name = tc.function.name;
+        const argDelta = (tc.function && tc.function.arguments) || '';
+        if (argDelta) {
+          entry.args += argDelta;
+          send('response.function_call_arguments.delta', {
+            type: 'response.function_call_arguments.delta', sequence_number: seq++,
+            item_id: entry.itemId, output_index: entry.outputIndex, delta: argDelta,
+          });
+        }
       }
     }
-  });
+
+    // 正文增量
+    if (delta.content) {
+      if (!textItemId) {
+        closeReasoningLater();
+        textItemId = 'msg_' + Math.random().toString(36).slice(2, 10);
+        textOutputIndex = nextOutputIndex++;
+        send('response.output_item.added', {
+          type: 'response.output_item.added', sequence_number: seq++, output_index: textOutputIndex,
+          item: { type: 'message', id: textItemId, status: 'in_progress', role: 'assistant', content: [] },
+        });
+        send('response.content_part.added', {
+          type: 'response.content_part.added', sequence_number: seq++, item_id: textItemId,
+          output_index: textOutputIndex, content_index: 0,
+          part: { type: 'output_text', text: '', annotations: [], logprobs: [] },
+        });
+      }
+      fullText += delta.content;
+      send('response.output_text.delta', {
+        type: 'response.output_text.delta', sequence_number: seq++, item_id: textItemId,
+        output_index: textOutputIndex, content_index: 0, delta: delta.content, logprobs: [],
+      });
+    }
+  }
+
 
   let reasoningClosed = false;
   function closeReasoningLater() {
@@ -526,6 +530,8 @@ function translateStreamToResponses(upstreamRes, res, model, onDone) {
   }
 
   upstreamRes.on('end', () => {
+    buffer += decoder.end();
+    if (buffer.trim()) { handleLine(buffer); buffer = ''; }
     closeReasoningLater();
     closeTextItem();
 

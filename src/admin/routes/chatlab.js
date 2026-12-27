@@ -16,6 +16,7 @@ const pointsCursor = require('../../points-cursor');
 const web = require('../../dumate-web');
 const router = require('../../upstream-router');
 const { sendJSON, readBody } = require('../router');
+const { safeDecode } = require('../qs');
 
 /**
  * 直连通道的 provider（千问 / TRAE / Qoder）。搭子返回 null——它走网页池转发。
@@ -371,7 +372,7 @@ const routes = [
     method: 'GET',
     path: '/traework-models',
     handler: async ({ res, req }) => {
-      const regionRaw = decodeURIComponent(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+      const regionRaw = safeDecode(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
       const r = await traeworkModels(regionRaw);
       return sendJSON(res, 200, r);
     },
@@ -383,7 +384,7 @@ const routes = [
     method: 'GET',
     path: '/qoder-models',
     handler: async ({ res, req }) => {
-      const regionRaw = decodeURIComponent(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+      const regionRaw = safeDecode(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
       const r = await qoderModels(regionRaw);
       return sendJSON(res, 200, r);
     },
@@ -393,7 +394,7 @@ const routes = [
     method: 'GET',
     path: '/workbuddy-models',
     handler: async ({ res, req }) => {
-      const regionRaw = decodeURIComponent(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
+      const regionRaw = safeDecode(((req.url.match(/[?&]region=([^&]*)/) || [])[1] || '')).toLowerCase();
       const reg = regionRaw === 'intl' || regionRaw === 'global' ? 'global' : 'cn';
       try {
         const r = await require('../../workbuddy/models').fetchModels({ region: reg });

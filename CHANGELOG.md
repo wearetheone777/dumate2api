@@ -8,6 +8,352 @@
 
 ## [Unreleased]
 
+## [2.5.1] - 2026-12-27
+
+> 自 2.5.0 起 103 个提交（275 文件、+32709/−1091）：修掉 v2.5.0 带出去的
+> 前端角色守卫极性反转（#34「2.5 账号无法导入」），把 1.0 签到失败定性为上游
+> 客户端版本闸门并做成可观测错误；429 增加来源标记（#35，区分上游限流与网关
+> 闸门）；新增告警事件历史流水（#32 事后能翻账）；另有 P9~P26 一批协议面、
+> 错误面与并发稳健性修复。
+
+### Fixed
+
+- **P30 批：v2.5.1 发版准备（三批合流 + 构建修复，2026-12-27）**：P27 / P28 / P29 按序合并进 `release/v2.5.1`（基线本地 `develop` @ 98946e1），版本号 2.5.0 → 2.5.1、CHANGELOG / README 对齐；三处文档冲突手工解决（保留全部条目、按 P 编号倒序、`[Unreleased]` 归并一份）。合并后跑**前端构建**（CI 与 release 工作流都跑 `pnpm build`）暴露 P29 的 mock 假数据引用未定义常量 `DAY`（`vue-tsc` TS2304，会让构建与发版流水失败），补 `const DAY = 24 * 60 * MIN` 后构建通过；该修复并入 P29 合并提交，不单独占提交。离线回归：`npm test` 2647/2647、`npm run verify` 68/68、`verify-web-invariants` 15/15、`verify-release-hygiene` 6/6、契约矩阵严格模式 138/138。详见 docs/LANDING-2026-12-27-P30.md。
+- **P30 补记：CI（Node 22）下 2 个用例被判 cancelled 而非失败（PR #36，2026-12-27）**：PR #36 两条 CI 都红，`run-all` 报「FAIL 292 个单测文件 (exit=1)」，汇总 `tests 2253 / pass 2251 / fail 0 / cancelled 2`——不是断言失败且 CI 只打尾部 30 行看不到名字。按 CI 口径（`TZ=Asia/Shanghai node test/run-all.js`）在本机 Node 26 复现不出；换 CI 的 **Node 22**（22.24.0）稳定复现，`--test-reporter=spec` 定位到 `test/unit/body-limit.test.js` 的 `waitForBodyEnd…` 与 `drain()…` 两例，报 `Promise resolution is still pending but the event loop has already resolved`。根因：`waitForBodyEnd()` 的兜底计时器是 `unref()` 的（生产上由 socket 持有事件循环，本就不该由它保住进程），测试里的假 `Readable` 不占句柄——Node 26 的运行器会保住循环，Node 22 把「循环已空 + Promise 仍 pending」判成 cancelled。**不是 P27/P28/P29 引入**：`waitForBodyEnd` 是 2026-12-25 的 P7-C（`58dc55d`）才加的、v2.5.0 里没有，属 develop 那 97 个从未进过 CI 的提交。修法只动测试：加 ref'd 保活句柄 `keepingLoopAlive()` + 两例 `{ timeout: 10_000 }`，**断言一字未改**。复验：Node 22 单测 2253/2253、cancelled 0；Node 22 全量 `run-all` 68/68；Node 26 `npm test` 全绿。详见 docs/LANDING-2026-12-27-P30.md §10。
+- **P28 批：429 来源标记——区分「我们主动发的 429」与「上游来的 429」（2026-12-27，issue #35）**：
+  - 背景：issue #35「dumate 只能发一条消息，然后就 429」。离线复现的机制是——第一次请求撞上游 429 → 账号进本地软冷却 → 第二次请求**根本没出网**，被 `web-pool.failoverSummary` 的「全池软冷却短路」挡成 429。两条 429 的响应体形状（`type:'rate_limit_error'`/`code:'rate_limit_exceeded'`）与请求日志（`error:'upstream_error'`）完全一样，用户与排障的人分不清「上游限我」还是「我自己拦的」；
+  - 改法：新增 429 来源标记，判据只有两个值——`upstream`（429 条件来自上游响应，我们透传或翻译）与 `gateway`（本网关闸门生成，本次没收到上游 429：全池软冷却短路、Key 每日配额、直连通道池选号失败）。标记出现在三处：**响应体**（429 的 error 对象加 `source` 字段，OpenAI/Anthropic/Google 三形状）、**响应头**（`X-Dumate-Rate-Limit-Source`）、**埋点**（`requests.jsonl` 的 429 行加 `rate_limit_source`）。**只给 429 加**，其它状态码不引入新字段；
+  - 落点：`protocol-error.js`（`upstreamErrorBody`/`gatewayErrorBody`/`googleErrorBody` 支持可选 `source`，新增 `rateLimitSourceField`/`rateLimitSourceHeaders`）；`web-pool.js` 的 `failoverSummary` 区分两种 429 的来源；`fallback-web.js` 合成体带 `source`、透传体不动（P13-2 口径，来源由响应头表达）；`server.js` 的 chat 透传分支加来源头、三协议入口传 `source:'upstream'`、key 配额传 `source:'gateway'`、`respondDirectError` 透传 provider 的 `rateLimitSource`；9084（`web-gateway.js`）三个 handler 与 key 配额同口径；直连通道 provider（千问/TRAE/Qoder/WorkBuddy）池选号失败标 `'gateway'`、上游限流翻译标 `'upstream'`；
+  - 设计取舍：透传上游错误体的分支**体保持逐字节透传**（P13-2 口径不动），来源改由响应头表达；只有自拼的 429 体才注入 `source` 字段，避免第二套形状；非 429 的封套形状一字未动；
+  - 任务点名的四项核对结论：**90s 窗口在代码里不存在**（P2-6 未实现，全仓无 90s 请求窗口，唯一的 90s 常量是流式空闲看门狗与 Qoder 内容超时，与节流无关）→ 无按 session_key 的豁免或排队；**单账号排队上限恒等于 1**（`maxAttempts=3` 但 `tried` 集合挡住后续，实测只尝试 1 次，是设计行为非 bug）；**闸门确实把上游 429 原样透传**（chat 透传分支，P13-2 口径），但本地闸门的 429 与上游 429 同形才是用户分不清的根因；
+  - 补离线测试 `test/unit/p28-rate-limit-source.test.js`（7 项，先红后绿：6 项在未修复代码上红），含核心路径复现、`failoverSummary` 来源判据、fallback-web 透传/合成、单账号排队上限、`upstreamErrorBody` 字段边界；同步更新 `test/contract-matrix.test.js` 的 `quota-exceeded-429` spec（加 `source:'gateway'` 与来源头断言）与 `src/contract-matrix.js` 的 `assertEnvelope`（支持可选 `source` 键）；
+  - 验收：`npm test` 2628/2628 通过；`npm run verify` 68 项全绿（第一次跑有 1 项 `p21-info-keepalive` 时序 flaky，单跑绿、重跑全绿，本批未触及保活代码，非回归）。
+  详见 docs/LANDING-2026-12-27-P28.md。
+- **P27 批：issue #34 —— 2.5 账号导入点不动（角色守卫极性）与 1.0 签到失败（上游版本闸门）（2026-12-27）**：
+  - 条目①（2.5「导入账号」弹窗点不动 / 手动贴 cookie 确认无效）：**确认是 P2 的 17 处角色守卫极性反转**（`readonly = computed(() => !isAdmin.value)`，守卫却写成 `if (!readonly.value) return`——admin 被自己的守卫早退，viewer 反而放行），随 **v2.5.0 带病发布**；本地 develop 的 `3164fae` 已修，**未发版**。issue 报的两处正是 v2.5.0 的 `startBrowserLogin`（浏览器登录窗口）与 `saveManual`（手动粘贴确认）。本批**不改前端**（避免同一事实两份）：用 v2.5.0 tag 文件跑规则 E 得 **14+3=17** 处（红），当前 develop **0** 处（绿），回归由既有 `verify-web-invariants.js` 规则 D/E 守着并带注入式自检；
+  - 条目②（1.0 签到失败，12-14 后开始）：**定性为上游变更、不是本地 bug**——上游给 `POST /api/dumate/points/loginBonus` 加了客户端版本闸门，web 形状头回 **410105**「您当前版本无法参加此活动」（2026-12-21 真机 A/B：web 头与 6 个单变量全 410105，整套桌面头才 code 0；issue #30 同文案）。修复在 `f31254c`，**v2.4.0 起**才有，1.0 不含，本地无法修复、只能升级。本批做**可观测化**：`claimLoginBonus` 失败带出业务码 `code` 与已知码提示 `hint`（`CHECKIN_ERROR_HINTS` 只登记实测过的 410105，提示「要升级的是本网关 ≥v2.4.0 或调 `DUMATE_DESKTOP_VERSION`」）；签到路径把 `error_code` 写进活动记录与接口返回、错误文案拼上「上游业务码 N；提示」；transport 失败不写 0、未登记码不编解释、成功路径与文案逐字不变。
+  补离线断言 5 项（`dumate-web-checkin-shape` +3、`dumate-checkin` +2），先红后绿（回退 `src/` 后 5 条断言红）。验收：相关测试 20/20、`verify-web-invariants` 15/15、`verify-release-hygiene` 6/6、`node test/run-all.js` **68/68**。详见 docs/LANDING-2026-12-27-P27.md。
+- **P26 批：管理端输入面的抛错入口 + 请求错/服务错分类 + 用量统计的 499 口径（2026-12-25）**：
+  - P26-1（P25 登记的「admin/router.js 路径参数同类问题」）：逐处盘点 admin 侧「把 URL/query/Cookie 里的原始字符串直接交给会抛错的内置函数」的入口——基线 `a32f261` 上 `git grep` 得 **51 处 `decodeURIComponent`**，其中 50 处对残缺百分号编码（`%zz`、`%`、`%E0%A4%A`）抛 `URIError: URI malformed` → 被 `admin/server.js` 的 catch 收成 **500 `internal_error`**；受影响面包括**未认证可构造**的 `Cookie` 解析（`auth.js:295`）和 `router.find()` 的路径段解码（`/api/admin/reqlogs/%zz`）。新增 `src/admin/qs.js`：`safeDecode`（永不抛，坏值原样返回——给结果直接参与 `.toLowerCase()`/`.replace()` 的调用点，返回类型不变成 null）与 `decodeParam`（坏值 → null = 该参数没给，P25-3 定的语义收口成唯一实现）；40 处 query/Cookie 解码 + `router.find` 1 处全部换过去，`reqlogs` 的 `decodeParam` 移进同一模块（语义逐字不变）。其余五类内置函数逐类判死：请求体 `JSON.parse` 已有 400 `invalid_json`、磁盘/上游 `JSON.parse` 全有 `try/catch`、`path.*` 有白名单或常量表（`storage.js` 的 `validateName`、`backup.js` 的 `SECTION_TABLE`）、`new RegExp` 的模式全是代码常量、`parseInt`/`Date.parse` 不抛；
+  - P26-2（异常封装口径）：`admin/server.js` 的两个 catch 原先把**任何**异常都收成 500 `{error:"internal_error"}`，调用方分不清「我传错了」与「服务炸了」。新增 `src/admin/errors.js`（`RequestError` + `classifyError`，用 `instanceof` 判据而不是读 `err.status`——后者会让带 status 字段的第三方错误被误判成 4xx），`router.sendError()` 作为**唯一出口**：可归因于请求的错误 → 4xx + 明确 code（请求体超限 **413 `body_too_large`**、漏网 `URIError` **400 `invalid_encoding`**），未知异常仍是 500 `internal_error`。**字段形状不动**（4xx/5xx 仍是 `{error:<string>}`；`invalid_json`/`admin_only`/`unauthorized`/`not_found` 一字未改）；
+  - P26-3（一处稳健性）：`admin/routes/stats.js` 的 `summarize` 用 `rows.length - ok.length`、三个聚合端点用 `status >= 400 || status === 0`，把 **499（客户端主动中断）**算进 failed——而请求日志页（P21-2 的 `type=cancel`/`cancelled`）与 `GET /v1/usage`（P22-3/P24-3）早就是「499 单列、不进 ok 也不进 err」。同一条「用户按 Esc」的请求在用量统计里是失败、在请求日志里是取消。改成 `isFailed`/`isCancelled` 与另两页同判，`summarize` 与三个聚合桶新增 `cancelled`（无 499 时数值与旧口径**逐字相同**）。
+  补离线测试 3 个文件 / 12 项（`unit/p26-admin-request-errors` 7、`unit/p26-admin-input-e2e` 1（内含 7 条入口断言）、`unit/p26-stats-cancel` 4）；先在**未修改的 develop** 上跑同一份端到端用例验红：`请求体超限是客户端错，改前这里 500：{"error":"internal_error"}`。
+  验收：`node test/run-all.js` 连续三次全绿、`verify-release-hygiene` 全绿、契约矩阵默认与 `CONTRACT_MATRIX_STRICT=1` 均 138/138、错误口径压测 10 轮 10/10。详见 docs/LANDING-2026-12-25-P26.md。
+- **P25 批：轮转路径的平台分隔符 + 额度视图跨进程合并读数 + reqlogs 参数解码（2026-12-25）**：
+  - P25-1（P24 登记①）：`src/admin/routes/reqlogs.js` 的 `rotated_file` 手拼归档路径且分隔符写死为反斜杠 —— Linux/WSL 部署下返回 `/…/data` + 反斜杠 + `requests.jsonl.1`，既不是 POSIX 正斜杠、也不是磁盘上的真实位置（轮转用 `path.join(LOG_DIR, FILE + '.1')`），排障时照着提示找不到归档。改为 `rotatedPathOf()` 按主机规则拼接（**展示即落位**），归档名从新导出的 `reqlog.FILE` 派生而不抄第二遍；**轮转逻辑、实际文件名、容量与清理策略一字未动**。补 `unit/p25-rotated-path` 2 项：`rotated_file` 必须等于 `path.join(LOG_DIR, FILE + '.1')` 且该路径 `existsSync`；注入 `path.posix` / `path.win32` 覆盖两种平台分隔符（Windows 规则无法在 POSIX 主机上原生构造，才用注入）；
+  - P25-2（P24 登记②）：`GET /v1/usage` 的额度视图读**本进程内存桶**，而 9080 与 9084 是两个进程各一份桶。实测同 `DUMATE_ADMIN_DATA` 起两个端口、两边各打流量（9080 三发 + 9084 一发，真值 4）：修前 9080 报 **3**、9084 报 **1**，各看各的桶。修法**复用 P8-B 就已存在的锁内增量合并账本** `data/key-quota.json`（不新造存储、不加 IPC）：新增 `key-quota.readTodayMerged()` = 磁盘当日桶 + 本进程未落盘 pending，再与 `todayOf` 逐维取 max（账本被运行期删掉时不倒退）；`keyQuotaView` 传入 `used` / `familyUsed`，读失败传 `undefined` 由 `evaluate` 回落内存口径（fail-open 不变）；`quota_note` 改成说真话。残余缺口如实写进 note 并登记 BACKLOG：另一进程最近一个防抖周期（5 秒）内的增量看不到。补 `unit/p25-usage-merged` 4 项（含**单进程下 `evaluate` 用合并读数与用内存读数 `JSON.stringify` 逐字相同**，落盘前/后各一次）与 `unit/p25-usage-two-ports` 1 项（两端口必须同报 4；先在修前代码上验红）；
+  - P25-3（一处稳健性）：`reqlogs` 三个 handler 直接 `decodeURIComponent(q(k))`，客户端给残缺编码（`%zz`、`%`）就抛 `URIError: URI malformed`，被 `src/admin/server.js` 的 catch 收成 **500 `{error:"internal_error"}`** —— 一个输入错误被报成服务端内部错误，响应从列表信封变成通用错误封套。改为 `decodeParam()`（解码失败 = 该参数没给，回落缺省值），17 处取值收敛到同一份；补 `unit/p25-reqlogs-bad-percent` 3 项（8 个坏值不抛错且回落缺省、合法参数逐字不变、`/sessions` 同源）。
+  查证但不成立：`/sessions` 的 `s.tokens += r.total_tokens` 字符串拼接（真实账本 39KB 里 `"total_tokens":"` 命中 0 次、两处写入路径都经 `Number()`）、`/v1/usage` 的 quotaExempt 是否烧配额（`keys.js:341` 豁免时根本不进 `check()`）、9084 `sendJSON` 已发头后静默 return（P21 已判不可达）。
+  验收：`node test/run-all.js` 连续三次全绿、`verify-release-hygiene` 6/6、契约矩阵默认与 `CONTRACT_MATRIX_STRICT=1` 均 138/138、两端口/展示类测试压测 10 轮 10/10。详见 docs/LANDING-2026-12-25-P25.md。
+- **P24 批：run-all 偶发失败的取证口径 + 容量文案单一来源 + /v1/usage 漏计中断（2026-12-25）**：
+  - P24-1（P23 遗留的「单测步偶发失败、没留全量日志」）：先认清算不出证据的原因——`test/run-all.js` 只在**失败时**打尾部 30 行，红了也只留一句「单测步偶发失败」。改为**每轮三份完整日志落盘**（run-all / `node --test test/unit/*.test.js` / `node --test test/*.test.js`，外加逐轮退出码矩阵），8 轮 × 3 条 = **24 次采样 0 失败**，每轮单测 **281 文件 / 2206 用例**、顶层 **394 用例**、run-all **68 项**逐轮一致。判为**已收敛观察、未复现**，不产生测试端改动；取证方式与「为什么不能靠屏幕输出」写进落地记录，供下次红时复现；
+  - P24-2：任务书登记的「note 里 `Math.round(32*1024*1024/1024/1024)` 恒为 0 → 界面显示最多 0MB」**不成立**：该算式只有两次 `/1024`，得 **32MB**（node -e 实测 32；develop 与 19 个 feat 分支同一份，自 3740cbc 未改；与 `reqlog.MAX_BYTES = 32MiB` 数值一致）。真缺陷是数字抄了两遍——导出 `reqlog.MAX_BYTES` 让文案派生（`Math.round(MAX_BYTES / 1MiB)`）并写出字节数：「主文件最多 32MB（33554432 字节）」，补 `unit/p24-reqlogs-capacity-note` 3 项（MB 数 == MAX_BYTES/1MiB、不得出现 0MB、必须带字节数）。既有测试**没有**锁定该字符串（唯一另一处字面量在 `web/src/mock/handlers/logs.ts` 的假数据里，非断言）；
+  - P24-3（一处稳健性）：`GET /v1/usage` 的 `failed` 判据只有 `status >= 400 && != 499`，漏了 **status 0（中断）**——这一行在管理端请求日志页算 err（`status >= 400 || status === 0`），在自查端点 ok / failed / cancelled 三个桶里一个都不进，于是 `requests - failed - cancelled` 大于真实成功数，**上游还没吐字节就断掉的请求被读成成功**（P22-3 修 499 时的同类漏项）。补 `|| s === 0` 一支（499 仍单列，requests / cancelled / token 聚合不动），补 `unit/p24-key-usage-status0` 3 项、先红后绿：其中「跨页一致」断言 `/v1/usage` 的 failed 必须等于请求日志页 `?status=err` 的条数（改前 1 vs 2），任一侧以后改判据立刻红。
+  验收：`node test/run-all.js` 连续三次全绿；`verify-release-hygiene` 全绿；契约矩阵默认与 `CONTRACT_MATRIX_STRICT=1` 均 138/138；条目① 的 8 轮完整日志在 /tmp/p24/。详见 docs/LANDING-2026-12-25-P24.md。
+
+- **P23 批：1xx 保活的真实客户端验证 + Math.max 展开缺口 + 一处丢计数（2026-12-25）**：
+  - P23-1：P22 的非流式 1xx 保活当时只用 Node http 验过，落地记录自己写着「离线无法验真实客户端对 1xx 的兼容性」。本批起延迟 1500ms 的上游桩、让 9080 走延迟保活，用真实客户端逐个实测：curl 8.5（-v 里 5 行 102 Processing，退出码 0、最终 200、正文完好）、curl --http1.0（HTTP/1.0 不许 1xx，网关按规范不发）、GNU wget 1.21、Node http、undici fetch、裸 socket **全部把 102 当 interim**；**python 栈（标准库 http.client 3.12 → urllib3 2.x → requests 2.31）把 102 当最终响应**，176~267ms 返回 status=102 + 空正文（CPython 只跳过 100 Continue，上层继承；按 RFC 9110 §15.2 属客户端违规）。因此新增 DUMATE_INFO_KEEPALIVE_NONSTREAM（0/off/false/no = 关，缺省保持 P22 口径），关掉时返回同形状 no-op 句柄、四个调用点零改动，实测关掉后 python 栈恢复 200 + 正文。**降频不是解法**（发过一个就够它结束），默认值是否改关已登记待拍板。新增 test/helpers/info-keepalive-clients.js、test/p23-client-1xx-compat.test.js（9 项）、test/verify-client-1xx-compat.js（矩阵脚本，进 run-all）；
+  - P23-2：BACKLOG 登记的 Math.max(...) 展开缺口已复现——RangeError 精确落在 src/key-usage.js:88；机制上限随栈预算变化（--stack-size 600/984/1600 → 76318/125470/204318，深栈再降），账本 32MB 轮转、最短一行 348B → 单 key 最密约 9.6 万行，**小栈/深栈部署落进重叠区会真 500**。改 reduce 单次遍历取最大，语义逐字不变（缺失/非法 ts 落 0、空窗口回 null、口径一字不改），新增 test/unit/p23-key-usage-maxspread.test.js（4 项，先红后绿）；
+  - P23-3：/sessions 的 499 丢计数——自 P21-2 起就在累加 s.cancelled、failed 也排除 499，但响应对象里没有这个字段，会话页拿不到取消数（turns 与 failed 之间差一截）。补 cancelled 字段（无 499 时恒 0，只增不改），test/unit/reqlogs-sessions.test.js 追加 2 项，先红后绿。
+  验收：node test/run-all.js 连续三轮全绿（68 项 0 失败）、verify-release-hygiene 6 项 0 失败、契约矩阵默认与 CONTRACT_MATRIX_STRICT=1 均 138/138、统计口径相关测试压测 10/10 轮。详见 docs/LANDING-2026-12-25-P23.md。
+- **P22 批：非流式延迟 1xx 保活 + 中断后额度桶漏扣 + /v1/usage 的 499 单列（2026-12-25）**：
+  - P22-1（先量后判，判「补」）：P21 只给流式补 1xx，理由是非流式客户端兼容性不值得赌。本批先量 `data/requests.jsonl`（49 行）：非流式 p50 1437ms / p90 3747ms，但**成功请求**里有 `ms=50641 / first_token_ms=50640` 的 50.6 秒零字节样本（另有 60504ms 的 429 排队样本），而三处等待预算分别是 9080 600s、9084 非流式 300s、9084 流式 600s——长尾必被客户端/代理掐断。故**补**，但不裸补：新增 `startDeferredInfoKeepalive()`（`src/sse-write.js`，= `startInfoKeepalive` + 延迟窗口 `DUMATE_INFO_KEEPALIVE_GRACE_MS` 默认 **3000ms**），窗口内返回的请求**一个 1xx 都不发**，只有真慢的才收到 102；接入 4 处非流式分支（9084 OpenAI / Anthropic / Google，9080 `forwardWithFallback` 整段等待期）。流式调用点一行没动，102 不提交最终状态码，零字节收尾仍回 4xx/5xx 封套；
+  - P22-2（额度桶真漏扣）：扣减路径 `keys.validate → key-quota.check`（requests +1，无回滚）与 `reqlog.record → key-quota.addTokens`（tokens 只加不减，无回滚），所以多扣只能来自重复落行、漏扣只能来自没落行。实测发现**9080 真流式**在客户端中断时 `pipe` 只做 `unpipe + pause`：上游既不结束也不报错，`end` 永不到 → 这一发一行不落、token 桶漏扣（而上游按真实 usage 已扣费），连接还暂停到上游超时。修法：`res.once('close')` 且未 `writableEnded` 时 `unpipe` + `resume()` **继续把上游读干净**（只丢写入不丢解析），usage 照常解析 → 499 + `client_cancelled` + 真实 usage 入桶；上限 `DUMATE_CLIENT_GONE_DRAIN_MS`（默认 60000ms）到点 `destroy()`。实测 9080 流式/非流式中断各 **1 行、499、total_tokens=5、桶 tokens=5、桶 requests=1、上游未被掐断**：多扣 0、漏扣 0；9084 与 9080 非流式本来就「整包收完才记」，不受影响；
+  - P22-3（一处稳健性）：`src/key-usage.js` 的 `GET /v1/usage` 用 `status >= 400` 算 `failed`，把 **499（客户端主动中断）** 算成失败，与 `src/admin/routes/reqlogs.js` 的「499 单列、不进 ok 也不进 err」（P21）直接矛盾——同一条请求在请求日志页是「取消」、在 key 自查里是「失败」，失败率被按 Esc 次数虚高。改为 `failed` 排除 499 并新增 `cancelled` 计数（新增字段，其余字段不变），`requests` 仍含 499，三者自洽。
+  新增离线测试 3 个文件 / 11 项（`p22-nonstream-keepalive` 7、`p22-cancel-quota` 2、`unit/p22-key-usage-cancel` 2），逐项先红后绿（未修复代码下 7 项红）。详见 `docs/LANDING-2026-12-25-P22.md`。
+- **P21 批：1xx 保活推广 + 客户端中断口径 + 一处埋点归一（2026-12-25）**：
+  - P21-1（P20 判据推广）：把「首帧前零字节 + 客户端会因此超时 + 头未发仍能回 4xx/5xx」三条判据逐通路核过（8 条，见落地记录的对照表）：**补** 9080 `forwardWithFallback` 的**整段等待期**（桌面探测 → 网页回落 → 上游首字节，回调要等 ready 才被调用，期间零字节）与 9084 三个入口（`callWithFailover` 是整包缓冲式上游，首帧前静默 = 整个上游时长，timeout 300s/600s）；**不动** P20 已补的直连 Google、9080 直连 openai（5s 到期即发头 + `: ping`）、anthropic/responses 翻译器（头在 t≈0 就发，1xx 不再合法）、`traework` provider（不拥有 res）、`web-pool`（纯上游适配层）。新增共享 `startInfoKeepalive()`（`src/sse-write.js`，`DUMATE_INFO_KEEPALIVE_MS` 默认 5s；headersSent / 结束 / 销毁 / HTTP1.0 自停），**只对流式请求发 1xx**（非流式客户端对 1xx 的兼容性不赌），零字节收尾仍回 502 封套；
+  - P21-2：客户端主动中断此前**静默记成 200**（中断时没有任何路径写埋点，流式翻译器收尾带着 200 落行）。盘点口径后定为**单列**：入口置 `req._clientGone`，两个 `logRequest` 把「原本会记成功」的归一为 **499 + `client_cancelled`**（已是 4xx/5xx 的保留具体原因）；`admin/routes/reqlogs.js` 的 `type=err` 排除 499、新增 `type=cancel` 与会话 `cancelled` 计数；**计费不变**（照上游真实 usage 记全）；
+  - P21-3：9084 的 OpenAI / Anthropic 失败分支把池返回的 **status 0**（账号在途已满 / 出站代理配置错误）原样写进埋点，而 0 在本仓管理端的语义是「客户端中断」→ 同一类失败出现三种记法（响应 502 / Google 埋点 502 / 另两处 0）。改为统一算 `upStatus`（非法或 0 → 502），**响应与埋点同一判据**。
+  新增离线测试 2 个文件 / 10 项（`p21-info-keepalive` 7、`p21-keepalive-cancel-9080` 3），逐项先红后绿。详见 `docs/LANDING-2026-12-25-P21.md`。
+- **P20 批：并行 flaky 实测 + 直连 Google 首帧前保活（102）+ 一处流式伪成功（2026-12-25）**：
+  - P20-1：按**并行**口径（`node --test test/*.test.js`，不是 run-all 的串行）测 26 轮，再扩大面（+ `test/unit`，2557 用例）10 轮、两条套件同时跑 8×2 轮（人为加倍争用），共 **44 轮约 4.1 万用例 0 失败**；逐类审计端口/共享临时目录/全局状态/时钟/定时竞速**均不成立**（裸 `freePort()` 机制探针 3200 次分配 0 重复，6 路并发 60 次 0 失败），故**不产生测试端改动**，只在 TEST-INDEX 纠正「全量并发偶有失败」的旧口径并附本批测量；
+  - P20-2（P18 留下的取舍）：`: ping` 是 SSE 注释行、属**响应体**，首帧前发它等于首帧前就发 200，与「零字节收尾仍能回 4xx/5xx」在协议层**互斥**。改用 HTTP/1.1 唯一合法的替代——**1xx 过渡响应**：头发出前每 `DUMATE_GOOGLE_KEEPALIVE_MS`（默认 5s）发 `102 Processing`（不提交最终状态码，`headersSent` 仍为 false，零字节收尾照样能回 502）；**上游第一个字节到达即发头**（P18 注释里写明的判据）；头发出后改发 `: ping` 防帧间长沉默；停表挂在 `finish`/`failEmpty`/`res.once('close')`。`src/sse-write.js` 新增 `safeInfo()`（HTTP/1.0、已发头、已结束一律不发）。**零字节 502 封套不回归**；
+  - P20-3：9080 网页回落链路的**流式分支缺「零字节」判据**——上游回 HTTP 200 + 0 字节（`Content-Length: 0` / 中间层清空 / 200 空信封）时 `web-pool.streamOnce` 正常 end、一次 `onChunk` 都不发 → `ok: true` → 客户端拿到「200 + 0 字节」，埋点记成功；同一个失败在非流式分支（P17-2/P17-3）早已是 502。补 `!pushedAny → 502 + code upstream_error`，文案与状态码与非流式兄弟分支逐字一致。
+  新增离线测试 2 个文件 / 7 项（`p20-google-keepalive` 5、`p20-fallback-web-zero-stream` 2），先红后绿。详见 `docs/LANDING-2026-12-25-P20.md`。
+- **P19 批：9080 Anthropic 失败面封套 + traework lastErr 归因 + 一处流式误判（2026-12-25）**：
+  - P19-1（P18 遗留①）：把 9080 /v1/messages 的失败面逐一探针（请求侧 4 面 + 网关侧 2 面 + 上游 8 面 + 413 两类），修掉仍不一致的 8 格（6 类根因）：图片超限 413 从 **OpenAI 形状**改为 Anthropic 封套（type:error + invalid_request_error + code image_too_large + images 明细）；上游 200 空对象 / 只有元数据从 **200 伪成功**改为 502 upstream_error（文案 missing required fields，判据复用 src/upstream-shape.js，补 P18-3 只接了 Google 非流式的漏网格）；通道不可用 / 路由组全不可用 / 上游连接重置三处补稳定 code（channel_unavailable / route_group_unavailable / upstream_unavailable）；上游 401/403 的 code 从 upstream_error 改为 **auth_error**。顺带修掉同一函数里的可用性缺陷：enforceImageBudget 收尾 return sendJSON(...) 返回 undefined，调用方 if (...) return; 判假 → 413 发出后请求继续打到上游写第二次响应，在 /v1/messages 非流式路径上抛 ERR_HTTP_HEADERS_SENT 且无人接 → **网关进程退出**（探针实测子进程 exit 1）；改为协议封套 + 返回 true。**9080 chat 的上游错误体原样透传口径未动**；
+  - P19-2（P18 遗留②）：traework send() 末尾 if (lastErr) throw lastErr 把「凭证被吊销」与「上游真 5xx」压成同一信号（前者没有 statusCode → 502 + upstream_error）。新增 isAuthFailure 判据（refreshRejected / 401 / 403 且文案有凭证证据；429/5xx/超时一律不算）与 lastErrorOut 出口：鉴权类改判 **401 + code auth_error** 并提示重新登录，真 5xx 状态码原样上抛；
+  - P19-3：流式 /v1/messages 把上游 SSE 里的 error 帧与「零字节收尾」都收成**合法空回合**（message_start + 空 text 块 + message_stop，客户端不重试、埋点记成功）；改为在「一个块都没发出去」时发 Anthropic SSE 的 error 事件（error.type 按上游 code 映射），已出内容仍按原收尾。
+  新增离线测试 3 个文件 / 22 项（p19-anthropic-error-shapes 14、p19-anthropic-stream-failure 5、p19-traework-last-error 3）。详见 docs/LANDING-2026-12-25-P19.md。
+- **P18 批：traework 软/硬冷却区分 + 直连 Google 流式不再 200 空体 + 一处稳健性（2026-12-25）**：
+  - P18-1（P17 遗留①）：`traework` 的选号失败把「上游限流让我等 30 秒」和「禁用/熔断/在途满」压成同一句 503 → 收场时先问 `channelPool.availability`：软冷却（`softOnly && nextInMs>0`）回 **429 + `Retry-After`**（文案说明 N 秒后可重试），其余仍 503，口径与千问/Qoder/WorkBuddy 一致；`lastErr`（已选中账号后的真失败）与「一个账号都没有」两条出口刻意不动。`test/p17-direct-real-failures` 的 traework 期望同步改为 429。
+  - P18-2（P17 遗留②）：直连 `:streamGenerateContent` 在同一条失败下回 **200 + 0 字节**（非流式与 OpenAI 流式都是 4xx/5xx）→ 根因是 Google 翻译器一进来就 `writeHead(200)`，首帧前失败时头已发出且 Google SSE 没有 `event: error` 等价物，只能裸关流。改为**响应头推迟到第一帧**：上游零字节收尾回 502 Google 封套；首帧前失败改走 `directErrorResponse`（协议封套，429 带 `Retry-After`）而不是固定 OpenAI 形状。「零字节」按上游是否给过字节判（`sawBytes`），避免把「只发 usage / 只发 finish_reason」的合法回答误杀成 502。选择 (a) 而不是 (b)：转发与转流已实现且可用，501/400 会把真实可用路径一起打死。
+  - P18-3：P17 条目③ 只接了 web-pool 那条链；**搭子/桌面链路漏了** —— 上游 200 回 `{}` 时网关自造「200 + 空正文 + finishReason STOP」的伪成功（埋点记成功）。`handleGoogleGenerateContent` 非流式成功分支接入 `src/upstream-shape.js`，命中回 502 `upstream_error`（文案与 9084 同源）。搭子 `/v1/chat/completions` 与 `/v1/messages` 的透传口径按 P13-2 **未动**。
+  新增离线测试 3 个文件 / 7 项（`p18-traework-cooldown` 2、`p18-google-stream` 3、`p18-upstream-empty-body` 2）。详见 `docs/LANDING-2026-12-25-P18.md`。
+- **P17 批：直连真实失败路径 + 两端口五类失败对照 + 一处稳健性（2026-12-25）**：
+  - P17-1（P16 未闭环项）：不用失败注入钩子，用真实 HTTP 覆盖两类离线可构造的直连失败分支——「没有账号」走路由层就绪判定（四通道 × 三协议 503、封套按协议、不编 `Retry-After`）、「账号齐全但全部软冷却」真正进 provider 选号失败；据此抓到并修掉两个真缺陷：`src/qoder/index.js` 的 `noAccountError()` 读不在作用域的 `opts`（`ReferenceError` 被外层 catch 当 502，软冷却 429+RA 分支永远走不到）、`src/workbuddy/index.js` 全冷却时落到「没有可用账号」文案 + 默认 502；wasm 缺失 / COSY 签名 / OAuth 过期 / 真排队超时四项离线构造不出，落地记录里逐条写明原因与人工验证步骤；
+  - P17-2：9080 × 9084 × 三协议 × 五类上游失败 30 格对照（超时/重置/5xx/非 JSON/缺字段），修三处不一致——9080 OpenAI 非 JSON 从 `200 + HTML` 改为 502 `upstream_error`、9080 自拼失败体补稳定 `code`（429 `rate_limit_exceeded` / 其余 `upstream_error`）、9084 Google 对非法 `status`（0 / <400 / >599）一律 502（旧代码 `writeHead(0)` 抛 `ERR_HTTP_INVALID_STATUS_CODE`，客户端拿到空连接）；**9080 chat 上游错误体原样透传口径未动**并加守卫；
+  - P17-3：上游 2xx + 合法 JSON 但缺关键字段时两端口都回 200 空回答（一致地误判成功）→ 新增 `src/upstream-shape.js`（只判内容载体字段在不在，不判是否非空），9084 三个 handler 与 9080 非流式网页链路接入，命中 502 `upstream_error`。
+  新增离线测试 3 个文件 / 9 项。详见 `docs/LANDING-2026-12-25-P17.md`。
+- **P16 批：直连通道错误封套 + 两端口封套一致性 + 一处稳健性（2026-12-25）**：
+  - P16-1（P15 未闭环项）：`respondDirectError` 对 Anthropic / Google 路径固定回 OpenAI 形状、且无稳定 `code` → 新增 `src/direct-error.js`，封套委托 `protocol-error.upstreamErrorBody`（与其它上游失败出口同一份）、`Retry-After` 走 `retryAfterHeaders`；新增**仅测试可用**的失败注入 `src/direct-fail-inject.js`（env `DUMATE_DIRECT_FAIL_INJECT`，注入点 `handleDirectChannel` 的 try 内、走既有捕获接缝，未设时零行为变化）；先红：真实直连失败时 Anthropic 路径回 `{"error":{"message":"qianfan 没有可用账号","type":"api_error"}}`；
+  - P16-2：9080 三处「上游 200 非 JSON」手写体（OpenAI / Anthropic 无 `code`、Google `status:'INTERNAL'`）统一改调 `upstreamErrorBody`，与 9084 的 `sendUpstreamInvalidJson` 同文案同形状（Google 502 → `UNAVAILABLE`），Anthropic 分支补上 `parse_error` 埋点；9080 Google 上游 4xx/5xx 手写体同样收口；**chat 的 4xx/5xx 原样透传分支未动**；
+  - P16-3：`sendJSON` 在 `headersSent` 后抛 `ERR_HTTP_HEADERS_SENT`，而 `dispatchDirect` 注释误以为「由它内部吞」——多成员组「已发头后失败」会让异常逃出 async 链（Node 15+ 默认 throw → 进程退出）；新增 `safeSendErrorJSON`（已发头只 `end()` 收尾）。
+  新增离线测试 3 个文件 / 11 项：`p16-direct-error`（5）、`p16-upstream-envelope-parity`（4）、`p16-direct-inject`（2）。
+
+- **P15 批：413 关闭交接 + 测试端端口竞争/额度隔离 + 9084 上游非 JSON（2026-12-25）**：
+  - P15-1：9080 的 12 处 `sendBodyTooLarge(res)` 调用漏传 `req`（含 `handleOpenAIChat` / `handleOpenAIResponses` / 媒体与搜索端点），`waitForTooLargeDrain(undefined)` 立即放行导致「不等排空就 413 + 关连接」；全部改传 `req`，`sendBodyTooLarge` 增加 `res.req`/`req.url` 兜底，Google embed 的 413 走统一出口，`readBody`/`readBodyBuffer` 收尾清后台排空计时器；4 路并发 × 3 批 = 12 次矩阵 0 失败、413 格 72/72，24 路并发 1.1MB 全部 413；
+  - P15-2：查证 `key-quota.json` 实际就在 `DUMATE_ADMIN_DATA` 下（P14 假设不成立）；并行「今日请求数 2/1」真因是测试端 `freePort()` 端口竞争（8 路并发 3200 次分配 833 次重复，后起网关 EADDRINUSE 退出但旧 `waitUp` 命中先起网关）；新增 `test/helpers/start-gateway.js`（随机端口 + 子进程退出检测 + role 校验 + settle + 重试）并接入 `contract-matrix`，补并发双 9084 额度隔离回归测试；
+  - P15-3：9084 三个协议 handler 把「上游 HTTP 200 但响应体非 JSON 对象」当成功空回答（`sendJSON(200, null)` / `r.json || {}`）→ 改为 502 `protocolError.upstreamErrorBody` 统一封套（稳定 `code: upstream_error`），合法 JSON 不误伤。
+  新增离线单测：`p15-413-close`（3）、`p15-gateway-start-quota`（3）、`p15-invalid-upstream-json`（2）。详见 `docs/LANDING-2026-12-25-P15.md`。
+
+- **P14 批：备份原子化 + 413 被 RST 吞掉 + 临期快照缓存键（2026-12-25）**：
+  - P14-1：`agent-setup.backupConfig` 备份改 tmp + 原子 rename（与同文件 `writeIndex` 同口径），崩溃不再留下「名字合法、内容半截」的备份（`restore` 的回退源）；补陈旧 tmp 清理，「超出 10 份」兜底删除跳过 `.tmp`；
+  - P14-2：413 前的等待从固定 100ms 改为按 Content-Length 剩余量给预算（剩余 ≤8MB 等到请求体走完，上限 `min(DUMATE_BODY_DRAIN_MS, 2500ms)`；剩余大 / chunked 保持最小窗口）；9080 请求体与三个音频上限、9084 请求体与 `countTokens` 的 413 + `Connection: close` 出口全部接上，消除「关连接时入站缓冲未读 → RST 吞掉 413」的 ECONNRESET 抖动（4 路并发 6/12 → 0~1/16）；
+  - P14-3：`expiring.loadSnap` 缓存键改 `ino:mtimeMs:ctimeMs:size:birthtimeMs` 且改成单 fd `fstat`+读（键与内容同 inode，不再撕裂）；`update` 落盘后用真实读取结果刷新缓存，外部改写与删除重建都能看见。
+  新增离线单测：`agent-setup-backup-atomic`（4）、`body-limit-413-wait`（5）、`body-limit-413`（2）、`expiring-snapshot-cache`（4）。详见 `docs/LANDING-2026-12-25-P14.md`。
+
+- **P13 批：网关契约一致 + 错误/限流语义统一 + 临期快照账本一致性（2026-12-25）**：
+  - P13-1：9084 补 `GET /v1/usage`（共享 `src/key-usage.js`，与 9080 同一份聚合/额度视图；鉴权段加 `quotaExempt`，超限 key 仍可查且查询不烧配额）；
+  - P13-2：`/v1/responses` 路由组全不可用 503 改用服务端封套 `routeGroupErrorBody`（P9-A 补齐）；9084 OpenAI/Anthropic/Google 与 9080 Anthropic/Responses 上游失败统一封套：稳定 `code`（429 `rate_limit_exceeded` / 其余 `upstream_error`）、429 从 `retryAfterMs` 转 `Retry-After`、OpenAI 429 映射 `rate_limit_error`、Responses 提取上游 `error.message`；
+  - P13-3：`expiring.update` 写盘失败不再污染进程内缓存（锁内读盘、成功后才按真实 stat 刷新缓存），RMW 加 `filelock` + pid 唯一 tmp + 陈旧 tmp 清理 + `renameAtomic`。
+  新增离线单测：`web-gateway-usage`（2）、`upstream-failure-envelope`（3）、`expiring-update-isolation`（3）。详见 `docs/LANDING-2026-12-25-P13.md`。
+
+- **P12 批：P10 契约矩阵不一致修复 + 鲁棒性条目（2026-12-25）**：
+  - P10-1：9080 对仅配 region 的 key 误返 503 → 预读门控加 `hasRegionRule`，区域规则在鉴权段命中，与 9084 同口径返 403 `region_not_available`；
+  - P10-2：9084 补重复 `/v1` 前缀 404 的 `code`/`hint`，与 9080 同判据同文案；
+  - P12-A：`dumate-billing` 速率缓存 `saveRateEntry` 跨进程 RMW 加 `filelock` + `renameAtomic` + 唯一 tmp + 陈旧 tmp 清理，修跨进程丢更新；
+  - P12-B：`expiring` 快照 `update` 的 `renameSync` → `filelock.renameAtomic`，补 EPERM 退避重试。
+  详见 `docs/LANDING-2026-12-25-P12.md`。
+
+- **P9 批网关鲁棒性残余缺陷修复（2026-12-25）**：
+  - 路由组全部不可用（503 暂时性故障）的错误封套改用服务端错误类型（`src/protocol-error.js` 新增 `routeGroupErrorBody`）：OpenAI `api_error`、Google `UNAVAILABLE`、Anthropic `api_error`，不再误标为客户端 `invalid_request_error` / `INVALID_ARGUMENT`；未知通道等 400 类错误形状不变。
+  - `src/key-quota.js` 落盘前新增 `cleanupStaleTmp()`，清理崩溃/磁盘满残留的非本进程陈旧 tmp（pid 不存活或 mtime 过老），主账本原子替换口径不变。
+  - `src/google.js` / `src/responses.js` / `src/server.js`（Anthropic 流式）的 SSE 翻译器把行处理抽成 `handleLine`，`end` 回调对残留 buffer 再解析一次，上游末帧无尾换行时最后一个 `data:` 事件（content / usage）不再被静默丢弃。
+  - `src/body-limit.js` 的 `drainMs()` 改走 `env-num.intEnv` 严格解析，`DUMATE_BODY_DRAIN_MS=12abc`/`1.5` 等非法值回落默认，不再静默取错值。
+  新增离线单测：`route-group-unavailable-envelope`（3）、`key-quota-tmp-cleanup`（3）、`sse-tail-line`（5）、`body-limit-drain-strict`（4）。
+
+### Added
+
+- **路由组 × Key 约束同口径 + 换成员安全（P8 批 A 项）**：新增 `keys.keyAllowsTarget` / `keys.keyTargetsReason`（channel / model_allowlist / region 单一判据）；`router.resolveWithGroup(model,{key})` 在可用性判定前过滤不允许成员并记录 `key_*` 跳过原因，组名鉴权按成员联合判定（dumate key 不再被组带去 qwenwork、qoder key 走 qoder 成员的组不再误 403）；`buildModelRows` 路由组按 Key 收窄成员/空组不列；`dispatchDirect` 运行时换成员重过 Key 约束并跳过非直连成员（修掉 dumate 成员误交 `handleDirectChannel` 兜底成 qwenwork 的错通道路由）。
+- **account_allowlist 全通道生效（P8 批 C 项）**：此前 `keys.accountAllowed` 仅在 WorkBuddy 接线，搭子与千问/TRAE/Qoder 的 `account_allowlist` 被静默忽略。现 `channel-pool` 新增 `filterCandidatesByKey` / `accountAllowlistError`（pickCandidate / availability / 新重试选号共用），千问/Qoder/TRAE 传 `opts.key` 并在白名单挡空时抛 403；`web-pool` 的 `pick` 过滤、`callWithFailover/callStreamWithFailover` 入口挡空直接 403 不外呼，`fallback-web`/`server.js`/`web-gateway.js`（三处）透传 key。
+- **配额 429 附带 Retry-After 头（P8 批 D 项）**：9080/9084 的 Key 每日配额超限 429 按 `reset_at` 计算 `Retry-After`（秒，至少 1），body 保留 `reset_at`；`sendGatewayError`/`sendProtocolError` 支持 `opts.headers` 透传。
+- **9080 失败请求落日志（P7 批 A 项）**：鉴权失败（401/403）、配额 429、重复 `/v1` 404、未知/Google 404 与兜底 500 现在也落 `requests.jsonl`（`path` 去 query、`error` 记原因、`res._logged` 防重复，`?key=` 不落盘），与 9084 P6-E 同口径。
+- **网关 5xx/503 Google 封套 + 9084 全站暂停闸门（P7 批 D 项）**：`src/protocol-error.js` 新增 `gatewayErrorBody` 统一 9080/9084 网关自身错误封套——Google 路径的 500/503 改回 `{error:{code,message,status}}`，401/403/429 保持 P5 锁定的 OpenAI 形状；9084 接入 `traeRuntime.gatewayPaused` 全站暂停（/health 豁免、落 `service_paused` 日志）。
+- **9084 Key 约束与模型发现同口径（P7 批 F 项）**：9084 鉴权段接入 `channel` / `model_allowlist`（原始名或 `toCloudModel` 别名命中）/ `region` 三条约束，POST 模型端点归 `dumate` 通道；清单与单模型检索（OpenAI/Anthropic/Google）按同一份过滤（被禁单取 404），绑到别的通道的 key 不再能绕过 9084 消耗搭子额度。
+- **9084 遗留入口协议面补齐（P6 批 A/B/C 项）**：9084 现在支持带 `anthropic-version` 的 `GET /v1/models` 返回 Anthropic Models 形状与 `limit`/`after_id`/`before_id` 分页（与 9080 共用 `src/anthropic-models.js`；不带版本头的 OpenAI 形状逐字段不变），并新增 `GET /v1/models/{id}` 单模型检索（OpenAI/Anthropic 双形状、未知 404、坏百分号编码 400）；新增 Anthropic `/v1/messages/count_tokens`、`/messages/count_tokens`、`/api/v1/messages/count_tokens`（共享 `src/anthropic-count.js` 本地估算、零上游零计费）；新增 Google `GET /v1beta/models`、`GET /v1beta/models/{name}`、`POST /v1beta/models/{model}:countTokens`（`toGoogleModel` 抽到 `src/google.js` 单一来源，估算走 `estimateGoogleTokens`；坏百分号编码在 `:generateContent` / `:countTokens` / 单模型检索统一 400；未知 Google 路径 404 回 Google 封套）。新增共享模块 `src/anthropic-models.js`、`src/anthropic-count.js`、`src/protocol-error.js`。
+- **9084 失败请求落请求日志 + Google 流式标记 + readBody 收尾（P6 批 E 项）**：401/403/429/404/500 失败请求现在也落 `requests.jsonl`（`path` 去 query、`error` 记原因、`key_id`/`upstream`/`channel` 照常，密钥/query 不落盘）；Google `streamGenerateContent` 的请求日志 `stream` 标记修正为 `true`（与 9080 同口径）；`readBody` 在 `end`/`error`/`aborted` 三路统一 resolve，客户端中途断开不再悬挂 handler。
+- **Gemini 客户端鉴权兼容（P5 批 A 项）**：`keys.tokenFromHeaders` 新增 `x-goog-api-key`（Gemini SDK / Gemini CLI 默认头）；新增 `keys.tokenFromQuery` 解析 Google REST 的 `?key=` 查询参数。调用处 `tokenFromHeaders(...) || tokenFromQuery(req.url)`——头优先、坏头不回落 query；请求日志只记去 query 的 path，密钥不落盘；9080/9084 CORS 放行 `x-goog-api-key`。此前 Gemini 协议客户端配置 base_url 后第一发即 401（P1-4/P3 补的清单、`:generateContent`、`:countTokens` 全被挡在鉴权段外）。
+- **Google `:embedContent` / `:batchEmbedContents`（P5 批 B 项）**：桥接 WorkBuddy `bge-m3` 嵌入（与 `/v1/embeddings` 同一条上游链路，零新上游）。单条 `{embedding:{values}}`、批量 `{embeddings:[{values}]}`；模型名归一化（`models/`、`workbuddy/` 前缀剥掉，空→`bge-m3`）；`outputDimensionality` 与实际维度不符 400（上游固定 1024 维不降维）；batch 混合模型/维度不一致 400；上游错误沿用 `embeddings.js` 分诊并以 Google 错误封套返回；鉴权段通道归属 `workbuddy`（先于 body.model resolve，绑定通道的 key 不误杀）；`/v1beta/models` 清单不列 `bge-m3`（嵌入与对话两套注册表）。
+- **9084 遗留入口 Anthropic 错误封套（P5 批 C 项）**：`anthErrorType` / `wantsAnthropicErrorShape` 抽到 `src/anthropic-error.js` 两进程共用；9084 的 `/v1/messages*` 与带 `anthropic-version` 的 `/v1/models*` 上鉴权 401/403、配额 429、413、404、兜底 500 均为 Anthropic 形状，上游失败按状态码映射 `error.type`（429→`rate_limit_error`、排队/超时→`overloaded_error`）；OpenAI / Google 路径形状逐字段不变。
+- **Anthropic Models API 兼容（P4 批）**：带 `anthropic-version` 头的 `GET /v1/models` 与 `GET /v1/models/{id}` 现在返回 Anthropic 形状（`{ type:'model', id, display_name, created_at }`；清单带 `has_more`/`first_id`/`last_id`，支持 `limit` 默认 20/上限 1000 与 `after_id`/`before_id` 游标，非法参数 400）；Anthropic SDK 的 `models.list()` / `models.retrieve()` 可直接用。判据只认 `anthropic-version`（不认 `x-api-key`，后者本仓也给 OpenAI 客户端用），无该头的 OpenAI 形状逐字段不变。
+- **Key 约束下的模型发现同一口径（P4 批）**：`buildModelRows` 改为接收 `apiKey`，`/v1/models`、`/v1/models/{id}`、`/v1beta/models`、`/v1beta/models/{name}` 统一按 key 的通道绑定 / `model_allowlist`（复用 `keys.modelMatches` 的 `*`/`?` 与大小写语义）/ `region`（`channels.regionsOf`）过滤——受限 key 不再在清单里看到「选了必 403」的模型，单条检索同口径回 404；无约束 key 行为不变。
+- **Anthropic 协议错误封套统一（P4 批）**：鉴权段 401/403/429、全站暂停 503、未命中 404 与兜底 500 在 `/messages*`（含 `/v1`、`/api/v1`、`count_tokens`）与带 `anthropic-version` 的 `/v1/models*` 上返回 `{ type:'error', error:{ type, message } }`（`error.type` 走既有 `anthErrorType`，`code` 保留）；OpenAI / Google 路径仍保持 `{ error:{ message, type, code } }` 形状不变。新增三组离线单测（`anthropic-models` / `key-discovery-filter` / `anthropic-error-envelope`）。
+- **发版卫生断言（P0-2）**：新增 `test/verify-release-hygiene.js`（5 条静态规则 + 注入式自检）：`package.json` 版本 == CHANGELOG 最新发布小节；`[Unreleased]` 链接指向 `compare/v<最新发布>...HEAD`；最新小节与 2.x 各节都有底部链接定义；README 的 `dumate2api-v<版本>` 示例 == 当前版本。顺手修掉两处既有漂移：`[Unreleased]` 链接仍指 v2.4.0（v2.5.0 已发布）、缺 `[2.5.0]` / `[2.3.0]` 链接定义。规则先红后绿验证过（修前 4 条命中里正好是上述漂移）；以后再出现「发版后没把版本号带回 develop」直接红。CLAUDE.md 已写明「合并回 develop 后立刻带版本号」。
+- **live 真机冒烟 + `--live` 端口闸门（P2-5）**：新增 `test/verify-live-smoke.js`，**零计费**（只探 `/health` 身份、未鉴权必需 401、`/v1/models`、`/v1beta/models` 同源、本地 `count_tokens`、重复 `/v1` 前缀 404 提示；不调用任何转发上游的端点）；**端口未监听打印 `SKIP` 并 exit 0**，带 `DUMATE_LIVE_KEY` 才加验需鉴权的清单/估 token。`test/run-all.js --live` 改为先用 `test/helpers/live-gate.js` 探目标端口：未监听记 `skip` 不记 `fail`（原先 `--live` 下网关没起会直接失败），列表现有 `verify-ccswitch.js`（消费额度）与 `verify-live-smoke.js` 两项。真机临时网关上 9 项通过 1 项跳过；离线自测 `test/unit/live-smoke.test.js` 5 项（含清单写歪必须红）。
+- **待办池入库（P2-8）**：新增 `docs/BACKLOG.md`（`docs/*PLAN*.md` 被 gitignore，新克隆看不到待办），登记等用户拍板项（v2.5.1 发版决定、P2-6 交互窗口节流需真机探针授权）、能力扩展池与有证据的已知缺口，并给已收口条目留索引；CLAUDE.md / `docs/TEST-INDEX.md` 补入口。
+- **实测倍率自动重测 + 漂移超阈告警（P1-2，#32 从「事后排查」变「提前告警」）**：
+  新增 `src/dumate-rate-probe.js`（探针核心从 `/billing-check` 抽出，手点自检与自动
+  重测共用同一条链路）、`src/admin/routes/dumate-rate.js`（`GET/PUT/POST
+  /api/admin/dumate-rate-monitor`）与告警规则 `rate_drift`（阈值 `rateDriftPct=15`）。
+  **默认关闭**——本仓没有免费模型，探针每跑一次就是真金白银的计费调用，所以
+  `enabled` 出厂 false、**没有环境变量后门、没有首启动自开路径**，唯一开启入口是
+  管理端 PUT 且落审计；每账号每日上限（出厂 2 次）+ 单轮最多 4 个模型，独立计数落
+  `data/dumate-rate-caps.json` 按北京日界归零；**只重测新鲜度超期的模型**。出厂值下
+  最坏约 17 次调用/月、<2 积分。15% 阈值的依据：#32 真机那次调价是 +16.61%（必须落在
+  一次调价之内），又要高于探针噪声带（余额两位小数，10% 以内会误触）；只报涨价、
+  无 drift 数据不判、两种口径各自独立判绝不互比。管理端「倍率账本」页新增监控卡
+  （`RateMonitorCard.vue`）：花钱动作走显式确认并给出本轮上界与今日余量，三把开关
+  （自动重测 / 自动评估 / 推送）逐条显示缺哪步。自动口径是 `pts/1k_tok`，更准的
+  `pts/1k_out`（双点解斜率）**刻意没接进自动路径**——那要两次不同长度调用 = 双倍计费，
+  且算法必须与 `test/probe-dumate-rates.js` 同源。测试 46 项（全部注入假依赖与假时钟，
+  锁「未授权时零外呼」）。
+- **告警事件历史流水（P29，#32「事后能翻账」）**：P1-2 的 `rate_drift` 告警只存在
+  `alerts-state.json` 的**活跃快照**里——告警一旦恢复就从 active 里删掉，事后想翻
+  「那次倍率涨价什么时候触发、什么时候推送、什么时候恢复」翻不到。新增
+  `data/alert-events.jsonl`（只追加、带大小轮转的 JSONL，与 admin-audit / activity 同一套
+  `jsonl.append`）：`src/admin/alerts.js` 的 `assess()` 把三种结局都记下来——
+  **fired**（命中并进入活跃、可推送）、**silence**（命中但落在静默窗内、本轮不推，有这条
+  才分得清「命中了但没推」与「没命中」）、**resolved**（恢复），每条带 `rule`/`object`/
+  `level`/`message`/`ts` 与 `trigger`（自动排程为 `auto`、界面「立即评估」为 `manual`，
+  事后能区分责任来源）。`assess()` 的历史写入**缺省是 no-op**——记录是 I/O 关注点，生产上
+  只有路由层（`tick` / 手动评估）显式传入带 trigger 的 recorder，避免直接调用者（含未隔离
+  `DUMATE_ADMIN_DATA` 的既有测试）往真实 `data/` 落盘。`GET /api/admin/alerts` 新增只读
+  `history` 字段（倒序、上限 100，读不到给空数组不报错）；`storage.js` 分类表登记
+  `alert-events.jsonl` 为 logs（可删、有说明）。管理端「运维告警」页新增「告警事件流水」
+  面板（`OpsAlertsView.vue` + `api/alerts.ts` 的 `AlertEvent` 类型 + mock 假数据），
+  三种动作用红/橙/绿标签区分，事后可逐条翻账。**关闭状态行为不变**：P1-2 的自动重测
+  `enabled` 出厂 false、零外呼一字未改，本批只加只读历史与界面，不新增任何到计费探针的
+  网络请求、不改任何现有响应字段（`history` 是新增字段）。补离线测试
+  `test/unit/p29-alert-history.test.js` 8 项（三种结局都落历史、事件字段可翻账、注入假
+  写入器零写盘、显式落盘读回倒序、缺省 no-op 不污染、坏行跳过、未评估给空数组、存储
+  分类表登记）。详见 docs/LANDING-2026-12-27-P29.md。
+- **告警规则表补齐（顺带修一处既有缺口）**：后端 `RULES` 有 10 条，
+  `web/src/api/alerts.ts` 的 union 只有 7 条——`qoder_rejected` / `upstream_degraded` /
+  `catalog_changed` 早已落地却没进表，界面上这些活动告警只能显示原始规则名、阈值
+  也没有编辑入口。本次随 `rate_drift` 一并补齐；比例类字段（`errorRate` /
+  `upstreamTtfbRatio` / `upstream5xxRatio`）收进同一个 0–1 白名单——填成 30 的 0.3
+  会被服务端照单全收、规则从此永不触发。
+
+- **倍率账本视图（P1 成本可视化，#32 的「事后能翻账」）**：新增
+  `src/dumate-rate-ledger.js` 与 `GET /api/admin/points/rate-ledger`，把已落盘的
+  实测记录读成时间序列；管理端「积分明细」页新增第三个 tab「倍率账本 · 搭子」
+  （`DumateRateLedgerView.vue`，内联 SVG 趋势线，不引 ECharts）。此前 v2.5.0 只
+  在模型页透出「当前值 + 较上次变化」两个数，12 条历史样本只能手读
+  `data/dumate-rate-cache.json`——而 #32 用户问的是「十一月初 2w5 积分还有 8 亿
+  token」这种**跨周对比**。顶部横幅报「账本里累计涨幅最大的一条」：逐次环比都在
+  ±5% 噪声阈值内时界面不报漂移，但多次小调会累起来（每次涨 4%、三次就是 12%），
+  `driftOf` 只比上一条看不到这部分。三条纪律：纯只读**零上游调用零积分消耗**；
+  两种口径（`pts/1k_out` / `pts/1k_tok`）**永不混比不混排**；没测过就不出现
+  （单点样本的累计涨幅是 null，不编 0）。`sampleCount`（真实测量次数）与
+  `chartPoints`（同值裁剪后的画图点数）刻意分开——把「连着四次都是同一价」裁成
+  两点会抹掉「价格一直没动」这条证据。单测 `test/unit/dumate-rate-ledger.test.js`
+  11 项（含劫持 http/https 断言零外呼、经真实 `saveRateEntry` 落盘再读回的单位
+  一致性）；真机自测读本机账本跑出 3 条，`qwen38-flash` 0.0909 → 0.106 =
+  **+16.61%**，与 issue 里给用户报的数字一致。
+- **搭子纳入统一风控闸门（P1-1，#32 唯一可操作的节流面）**：`src/throttle.js`
+  的 `CHANNELS` 加入 `dumate`，管理端「通道风控」页出现搭子行，两个旋钮热改
+  **不重启即生效**（livecfg mtime 现读）：`inflightMax`（每账号在途并发帽，此前
+  写死 4）与 `minIntervalMs`（账号最小发射间隔，此前完全没有）。此前用户想调
+  节奏只能改代码。新增 `KNOBS_BY_CHANNEL` 声明「每通道可用哪些旋钮」——搭子
+  **不露 `retryMax`**：那是播报修复重试，只有走 channel-pool 的直连通道才有，
+  搭子走 web-pool 完全不经过它，露出来就是「界面能填、后端不消费」的假旋钮。
+  不支持的组合返回 `source:'unsupported'` 且 `effective:null`（不用 0 表达
+  「不支持」——0 在 minIntervalMs 上等于显式关断）。发射时刻复用池的 `markPick`
+  唯一写入点，`pool.status()` 新增只读 `last_pick_at`（瞬态、刻意不落盘）。
+  默认值与现网**逐字节等价**（inFlightMax=4 / minIntervalMs=0），由
+  `test/verify-dumate-throttle-parity.js`（18 项）钉住「不设 knob 时行为不变」
+  「面板优先 env」「间隔只延后选号、不产生 429 也不写惩罚」。
+  已知副作用（是取舍不是 bug）：间隔只约束新会话首轮，**只有一个搭子号的用户
+  该旋钮近乎无效**（全候选都在间隔内时放宽一次，否则等于直接拒服务）——真要
+  限速得靠请求排队（P2-6），不是这个闸门。`POST /pool-revive` 同步支持搭子
+  （其账号 uid 是裸数字、不带 `dumate:` 前缀，按「非已知直连前缀」匹配并在
+  响应 `scope` 里说明）。
+
+- **`/v1beta/models` 接真实清单（P1-4，回应 issue #32 的「可运维性」）**：Google
+  形态客户端（含 SDK 自动列模型）以前拿到的是硬编码 4 个名字——两个 proxy 别名
+  加两个搭子名，而 `generateContent` 早已支持五通道分流，实际可用的模型一个都不列。
+  现在两个入口共用同一个构建函数 `buildModelRows()`：五通道 + 桌面清单名 + 路由组
+  + 可用性探针判死 + `hiddenModels` + Key 通道绑定**只有一份判据**，不再各写一遍。
+  条目额外带出 `owned_by` 与 `model_call_name`（`models/qwen/pro` 这种带斜杠的名字
+  无法由客户端反推通道）。`dumate-points` 不在 Google 入口列——它只有 OpenAI /
+  Anthropic 两个入口有处理器，列出来等于给客户端一个「选了必失败」的名字。
+  实测该端点从 4 条变 36 条。验证：`node test/verify-google-models-catalog.js`
+  （23 项，起网关 + 打桩 fallback-web，零真实上游；含源码级守卫锁住「路径正则
+  不排除 `/`」这条——带斜杠调用名依赖它，改成 `[^/:?]` 会截断成 `qwen` 撞
+  `unknown_channel`）。
+
+- **`GET /v1/usage` 回填每日额度（P2-1）**：`daily_limit` 一直在 `keys.validate`
+  里**真的**执行（超限 429、本地零点重置），但这个自查端点恒回 `quota: null` +
+  一句「配额维度未实现」——被限流的人查不到原因，只能来开 issue。现在回
+  `{disabled, unlimited, resets_at, requests, tokens, blocked_by}`，每个维度带
+  `limit / used / remaining / blocked / blocked_by`；子 Key 另列 `family`
+  （「我自己没超但全家超了」必须能分开讲，blocked_by 区分 `self` / `family`）。
+  **判据只有一份**：新增 `key-quota.evaluate()`（只读、绝不改计数器），
+  `check()` 改为消费它——请求数原判据「自增后 > limit」等价于「自增前 >= limit」，
+  token 本就是 `>= limit`，两个维度在同一实现里收敛成同一个 blocked。写第二份的
+  后果是「界面说还剩 1 次、下一发吃 429」，正是要消灭的自相矛盾。三态守 null≠0
+  铁律：没设限额的维度是 `null`（不限），不是 0 也不是 Infinity；
+  `DUMATE_KEY_QUOTA=0` 时 `disabled: true` 且**不报 resets_at**（闸门没在跑，
+  说「零点重置」是假承诺，此刻的 used 停在关机时刻、不可用于判额）。
+  配套：**超限的 key 必须还能查**——`GET /v1/usage` 豁免配额判定
+  （`validate(..., {quotaExempt})`，只豁免这一条只读路径，数据面 429 语义一字未动）。
+  不豁免则自我拆台：最需要「我为什么被限流」的人被自己的 429 挡在唯一能给答案的
+  端点外，且每查一次占一发配额（反向验证时错误体正好显示「今日请求数 6/2」，
+  5 是注入的、6 就是那次自查自己烧的）。
+  验证：`test/unit/key-quota-evaluate.test.js`（13 项，含「evaluate 说还能用 →
+  check 必须放行；说 blocked → check 必须挡」的成对一致性断言、remaining 单调不增、
+  used + remaining == limit、连查 5 次计数器不动）与
+  `test/unit/key-usage-quota-exempt.test.js`（真起网关 + 真打 HTTP：数据面仍 429、
+  自查仍 200、resets_at 与 429 的 reset_at 同一时刻、连查 3 次配额不增）。
+  两项均按本仓「先红后绿」验过：把豁免改回 `false` / 把 `patch()` 去掉，断言即红。
+
+### Fixed
+
+- **key-quota 跨进程账本丢计数（P8 批 B 项）**：5 秒防抖落盘改为 `filelock.withLock` 锁内「读磁盘 + 本进程 pending 增量合并 + 唯一 tmp 原子替换」，成功后清空 pending（新增 `flushNow()`，跨天重置旧增量）；9080/9084 双进程并发写不再后写者整份覆盖先写者（实测两进程各 10 次落到磁盘只剩 10）。
+- **Key 过期时间形同虚设（P8 批 D 项）**：`expires_at` ISO/字符串值此前被 `Date.now() > expires_at` 静默判成永不过期；新增 `keys.normalizeExpiresAt`（ms / 数字串 / ISO 日期，非法值 create/update 抛错由管理端回 400）与 `isExpired`（存量非法值 fail-closed），validate、父子 Key 级联与 `admin/routes/keys.js` 的 `parent_revoked` 统一使用。
+- **Qoder 瞬时重试绕过池在途记账（P8 批 E 项）**：瞬时重试分支此前 `tried.clear()` 后手工构造 `sel={account,uid}`（不 `pool.acquire`/`markPicked`），`finally` 的 `release` 会误减并发名额；新增 `channel-pool.pickRetryCandidate`（保留在途帽/选号记账/粘性/账号白名单，只绕过冷却），Qoder 改为调用它。
+- **入站 JSON 顶层与协议字段类型校验（P7 批 B 项）**：`src/inbound-json.js` 要求顶层为非数组对象，`null`/数组/字符串/数字不再交给 handler 解引用成 500；新增共享 `src/inbound-shape.js` 校验 Anthropic/OpenAI/Responses/Google 的 `messages`/`system`/`contents`/`parts`/`tools`/`generationConfig` 等类型，9080/9084 统一按协议形状回 400（含 count_tokens、Google `:generateContent` / `:countTokens`）。
+- **数值上限配置校验 + 9084 body-limit 同源 + 413 稳定送达（P7 批 C 项）**：新增 `src/env-num.js` 的 `intEnv`，非法 `DUMATE_MAX_BODY_MB` / `DUMATE_MAX_UPSTREAM_MB` / `DUMATE_MIN_MAX_TOKENS` / `DUMATE_MAX_MAX_TOKENS` / `DUMATE_UPSTREAM_TIMEOUT_MS` / `DUMATE_LAG_WARN_MS` 回落默认而不是 NaN（此前 NaN 会让请求体/上游响应上限静默失效）；9084 改用共享 `src/body-limit.js`（删除本地 parseInt 实现，413 带 `Connection: close`、`error`/`aborted` 收尾）；`waitForBodyEnd` 在回 413 前最多等 100ms 排空，避免大包上传时内核 RST 吞掉 413。
+- **流式响应写入安全守卫（P7 批 E 项）**：新增 `src/sse-write.js`（`safeWriteHead`/`safeWrite`/`safeEnd`），9084 三路流式输出与 `sendJSON`、9080 `src/google.js` 的 `translateStreamToGoogle` 接入；客户端中途断开（`writableEnded`/`destroyed`）后收尾不再抛 `ERR_STREAM_WRITE_AFTER_END` 一类未捕获异常，`onDone`/埋点仍只收尾一次。
+- **413/502 与 Google 上游失败错误封套按协议统一（P6 批 D 项）**：9080 的 `sendBodyTooLarge` / `sendUpstreamTooLarge` 与 9084 的 `sendBodyTooLarge` 改为按协议形状出口——Anthropic 路径 `{type:'error',error:{type,message}}`、Google 路径 `{error:{code,message,status}}`、OpenAI 路径逐字段保持原样；9084 Google 上游失败按 `src/protocol-error.js` 的 `googleErrorStatus` 映射（429→`RESOURCE_EXHAUSTED`、400→`INVALID_ARGUMENT`、404→`NOT_FOUND`、5xx→`UNAVAILABLE`，不再恒 `UNAVAILABLE`）；9080/9084 未知 Google 路径 404 改 Google 封套。**Google 路径鉴权失败（401/403/429）的既有 OpenAI 形状保持不变**（P5 回归断言锁住）。
+- **9084 Google `:generateContent` 坏百分号编码 500→400（P6 批 C 项）**：路径模型名统一走 try/catch 解码，坏编码回 400 Google `INVALID_ARGUMENT`（与 9080 同口径）。
+- **千问凭证口径统一**（P1-3 立案裁决）：`CLAUDE.md` 的「登录态只读、管理端绝不写入」
+  是千问自持化（`0ebffbc`）之前的遗留描述，与 `7b672f7` 移植进来的官方登录态收编写回
+  互斥已有六周，且该写回从未进过文档与 CHANGELOG。裁决为**保留写回、收窄边界**：
+  收编换票成功后新增**写前重读守卫**——只有官方 `auth-v2.dat` 的 refreshToken 仍是
+  收编时读到那份才写回，被客户端改写或重读失败则放弃写回（原子写只保证不留半个文件，
+  保证不了 30s 换票窗口里没人动过，旧快照写回会把客户端的新值整份打回旧值）；写回
+  失败与放弃写回都不再静默吞异常，改为 `console.warn` 带原因；返回值形状不变。
+  文档四处（`CLAUDE.md` 千问凭证段与 `mode='single'`、`credentials.js` 文件头、
+  `docs/CREDENTIALS-ACCOUNTS.md`）收敛为指向 `docs/CHANNEL-QWENWORK.md`
+  「官方登录态收编与写回守卫」这一处事实源。顺手修掉 `test/unit/qwen-fusion.test.js`
+  一条未注入 `credentials` 的用例（它会真读 `%APPDATA%` 并起 PowerShell 子进程，
+  使 `npm test` 在装有千问客户端的机器上变慢且机器相关），补 4 项守卫与措辞覆盖单测。
+  **遗留需真机验证**：旧 refresh token 的失效宽限期未实测（决定将来能否直接删掉写回）；
+  `src/qwenwork/voice.js` 重试换票后不 `patch` 新 RT 的同类凭证泄漏另立条目
+  （**已在本批结案**，见下文「千问语音润色换票后新 refreshToken 不落盘」）。
+
+- **角色守卫极性反转——admin 被自己的守卫挡在写入口外（17 处，v2.5.0 带病发布）**：
+  `126b629`「viewer 只读角色写入口守卫补齐」与 `8136a12` 的扫尾，在
+  `WebAccountsView.vue`（14 处）与 `ModelsView.vue`（3 处）把入口守卫写成了
+  `if (!readonly.value) return`。这两个文件的 `readonly = computed(() => !isAdmin.value)`
+  （全仓 6 处定义同式），于是这句展开是「**是管理员就早退**」——真值表两头都错：
+  admin 点「跑任务 / 全部抽奖 / 签到 / 删除 / Cookie 保存 / 模型表保存 / 探测 / 复位」
+  等按钮（控件本身 `v-if="!readonly"`，看得见）函数直接 return、界面无反应；
+  viewer 反而一路放行到 `client.post`，只剩服务端 403 兜底。全程无报错无 500，
+  人工走查很难发现——这 17 处就是这样随 **v2.5.0 发出去的**。统一改为
+  `if (readonly.value) return`（与 QoderAccounts / WorkBuddyAccounts / UsersView
+  等既有 38 处正确写法同口径，改后全仓 55 处一致），并补静态不变量规则 E 守住极性
+  （见「前端静态不变量补 4 条」）。逐条核过 17 处的模板绑定确为 admin-only 写入口后才动手。
+
+- **千问语音润色换票后新 refreshToken 不落盘（P1-3 遗留项结案）**：
+  `src/qwenwork/voice.js` 的 401 换票重试调 `authStore.exchange()` 成功后只
+  `get()` 取现用凭证、从不 `patch()`——refresh token 是**轮换**的，那次刷新的
+  新 RT 直接丢弃：本次请求能成，但存档里那份已被上游作废。上游目前容忍旧 RT
+  所以不炸，`auth.js:318` 明写这不能当设计保证——容忍窗口一收，这个号就
+  「明明刚刷成功过却再也刷不动」，只能人工重登。补齐为与 `chat.js`
+  `ensureAccount` 同一口径：成功即 `patch({...ex.patch, refreshRetiredAt: null})`
+  （落盘失败软容忍——不影响本次重试），`deps` 注入仅供测试。
+  `test/unit/qwen-voice-polish.test.js` 追加 6 项（含「换票失败绝不写存档」
+  「无可用账号零外呼」）；去掉 `patch()` 该断言即红。
+
+- **已退役端口 9082/9083 的过时注释归位（P2-2，16 处）**：端口统一（2026-11）后
+  注释仍写旧端口。**分两类处理，不一律改数**：描述**当前进程拓扑**的是错的地图
+  （`system.js` / `models.js`「开发实例指向 9082」、两个 `autocheckin.js`
+  「进程归属：管理端（9083）」、`workbuddy/index.js` 三处「9083 跑 admin/server.js，
+  9082 才是网关」、`workbuddy/auth.js` 跨进程竞态、`qoder/runtime.js`「重启 9082」、
+  `modelmap.js`「四个 9082 provider」）→ 改成实际端口 9080/9081；带日期的
+  **历史事故叙述**（`server.js` 两处「9082 整个端口消失」、`responses.js`
+  「把网关进程打挂」、`admin/routes/keys.js`「曾恒显示鉴权关闭」、
+  `qoder/index.js` 2026-10-29 实测）保留原端口号——改数字等于伪造当时的现场，
+  只就近注明「旧开发端口，现统一 9080/9081」。纯注释改动，12 个文件逐个
+  `node --check`；由不变量规则 G 防回潮。
+
+### Changed / 测试护栏
+
+- **前端静态不变量补 4 条（P2-4，`test/verify-web-invariants.js`）**：12-23 一天
+  11 个巡检提交几乎全是同批模式，而 `068b13c` 只把其中两条写成了断言——于是
+  同一个补守卫的提交（`126b629`）把极性写反 17 处并发了出去。「人工轮次」止不住
+  这类回归。新增（每条配注入式自检，规则不能是空转的）：
+  **D** 发写请求的 UI 处理函数必须有角色守卫——判定只用两条可推导的硬事实
+  （函数体出现 `client.post/put/patch/delete`，或调用 api 层**被证明会发写请求**的
+  具名函数，名单扫 `web/src/api/*.ts` 推导、不写死，新增写接口自动纳入管辖）。
+  第一版用 `save|create|push|…` 动词表匹配 `x.verbY(` 命中 93 处、抽查全是误报
+  （`parts.push()` / `router.push()` / `clipboard.writeText()`）——误报多的规则
+  会被下个改它的人放宽到失效，宁可少判不可错判；
+  **E** 守卫极性（上面那条回归的守卫）；**F** `const seq = ++xxxSeq` 取号必须
+  在同函数内比较作废（丢了比较 = 慢的旧响应盖掉新结果）；**G** 9082/9083 不得
+  出现在可执行代码（硬失败）、出现在注释须就近注明旧端口（软失败），9084 明确
+  排除（遗留网关在服役）。现网命中 D/E/F/G 全 0，自检 8 项全过；D 与 G 另用
+  真实文件注入验证过捕获能力（注入即红、还原即绿）。
+
+- **README 三处反向核对（P2-3）**：按代码定案、不照抄计划——
+  ① 「图像输入……全链路保真」是半真表述：搭子 / TRAE 主链路 / WorkBuddy 走标准
+  `image_url` 透传（TRAE 真机纯红 PNG→答「红色」；WorkBuddy 的 `sanitizeContent`
+  对非 text 段原样返回，`src/workbuddy/sanitize.js:216`），**Qoder 走它自己的
+  `imageUrls` dataURL 数组**（`src/qoder/chat.js:449`，2026-10-30 实测：数组形状 200、
+  `{url}` 对象形状 429——计划里「Qoder 图像换占位文本」的说法已过时，system/文本槽
+  仍占位但图像本体是发的），千问办公才是真占位（`src/qwenwork/chat.js:222`
+  `imageUrls: null`）。另注明 TRAE 的 remote/solo 子链路仍是占位降级，话不说满。
+  ② 媒体端点表曾把 `/v1/audio/transcriptions` 整条归 WorkBuddy：P1-4 起是
+  **双通道**（model 以 `dumate-asr` / `dumate:` 开头走搭子，其余保持 WorkBuddy
+  兼容旧调用方）。③「媒体页为前三组提供试调入口」错两头：实际 6 张卡片
+  （生图 / TTS / ASR / 视频 + 联网搜索 / 图搜），而表里列的 `voice/polish` 与
+  `files/upload` **没有**卡片，原因写清（前者真机 401 按灰度开放、后者
+  `file_uuid` 需 ACP 会话下发闭环未成）。
+
 ## [2.5.0] - 2026-12-23
 
 > 自 2.4.0 起 17 个提交（53 文件、+3107/−455）：搭子积分消耗可观测化（#32）、
@@ -303,8 +649,11 @@
 五通道（搭子 / 千问办公 / TRAE Work / Qoder / WorkBuddy）+ 三协议网关，逐批落地记录见
 [docs/LANDING-ARCHIVE-2026-11.md](docs/LANDING-ARCHIVE-2026-11.md)。
 
-[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.1...HEAD
+[2.5.1]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.1
+[2.5.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.0
 [2.4.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.4.0
+[2.3.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.3.0
 [2.2.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.2.0
 [2.1.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.1.0
 [2.0.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.0.0

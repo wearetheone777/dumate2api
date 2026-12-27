@@ -3,10 +3,12 @@ const http = require('http');
 const discovery = require('../../discovery');
 const launcher = require('../../upstream-launcher');
 const livecfg = require('../../livecfg');
+const { safeDecode } = require('../qs');
 
-// 要观察的网关端口。默认 9080（稳定版），开发实例通过 DUMATE_ADMIN_GATEWAY_PORT
-// 指向 9082——管理端与网关是两个独立进程，各自监听不同端口，不能让管理端
-// 写死去看 9080，否则开发实例会显示稳定版的数字。
+// 要观察的网关端口。默认 9080（对外网关，2026-11 端口统一后只有这一套），
+// 并行跑第二个实例时通过 DUMATE_ADMIN_GATEWAY_PORT 指过去——管理端与网关是
+// 两个独立进程，各自监听不同端口，不能让管理端写死去看 9080，
+// 否则并行实例会显示另一套实例的数字。
 const PROXY_PORT = parseInt(
   process.env.DUMATE_ADMIN_GATEWAY_PORT || process.env.DUMATE2API_PORT || '9080',
   10,
@@ -60,7 +62,7 @@ async function discoveryTrail() {
 function regionOf(url) {
   const m = String(url || '').match(/[?&]region=([^&]*)/);
   if (!m) return '';
-  const raw = decodeURIComponent(m[1]).toLowerCase();
+  const raw = safeDecode(m[1]).toLowerCase();
   if (raw === 'cn') return 'cn';
   if (raw === 'intl' || raw === 'global') return 'intl';
   return '';
@@ -353,10 +355,15 @@ const routes = [
     },
   },
   {
-    // 通道级风控参数（P1-9）。返回**当前生效值 + 来源**，而不只是面板里填的
-    // 数字：同一个旋钮有 env、面板、内置默认三个来源，界面上看不到「到底谁
-    // 在生效」时，改面板没效果就无从归因（本项目一贯的判据：每个事实必须可
-    // 观测）。解析单一实现是 src/throttle.js。
+    // 通道级风控参数（P1-9，P1-1 起含搭子）。返回**当前生效值 + 来源**，而不只是
+    // 面板里填的数字：同一个旋钮有 env、面板、内置默认三个来源，界面上看不到
+    // 「到底谁在生效」时，改面板没效果就无从归因（本项目一贯的判据：每个事实
+    // 必须可观测）。解析单一实现是 src/throttle.js。
+    //
+    // 旋钮**按通道声明可用性**（throttle.KNOBS_BY_CHANNEL）：搭子没有 retryMax
+    // （链路里没有播报修复）。界面要照 `knobs[].supported` 渲染，不能自己写死
+    // 三列——否则「界面能填、后端不消费」的假旋钮又回来了。表头文案与通道
+    // 提示也从这里给（knobLabels / knobHint），别硬编码进 Vue。
     method: 'GET',
     path: '/throttle',
     handler: ({ res }) => {
@@ -370,6 +377,16 @@ const routes = [
         minIntervalMs: 0,
         retryMax: Number(repair.DEFAULT_REPAIR_MAX) || 0,
       };
+      // 文案的单一来源：表头与通道提示。前端只兜底，不在 Vue 里另写一份口径。
+      const KNOB_LABELS = {
+        inflightMax: '在途并发帽（每账号）',
+        minIntervalMs: '账号最小间隔（ms）',
+        retryMax: '短故障重试次数',
+      };
+      const KNOB_HINT = {
+        dumate: '搭子走网页凭证池：间隔只约束新会话首轮，换号重试不受限；'
+          + '本通道无短故障重试（链路里没有播报修复）',
+      };
       // 内联图片上限（P1-6）也放这个响应里：同一份 livecfg、同一个页面，
       // 多开一个端点只是多一次往返，而「风控」在界面上是一件事。
       const imageBudget = require('../../image-budget');
@@ -379,6 +396,9 @@ const routes = [
         throttleMaxMs: throttle.throttleMaxMs(),
         throttleMaxMsEnv: 'DUMATE_THROTTLE_MAX_MS',
         fallback: FALLBACK,
+        knobs: throttle.KNOBS,
+        knobLabels: KNOB_LABELS,
+        knobHint: KNOB_HINT,
         imageBudget: {
           ...imageBudget.limits(),
           panel: livecfg.Load().imageBudget || { maxBytes: 0, maxTotalBytes: 0, maxEdge: 0 },
@@ -392,11 +412,31 @@ const routes = [
           cache: imageBudget.cacheStats(),
         },
         channels: throttle.all().map((row) => {
-          const knobs = {};
-          for (const [k, v] of Object.entries(row.knobs)) {
-            knobs[k] = { ...v, fallback: FALLBACK[k], effective: v.value == null ? FALLBACK[k] : v.value };
-          }
-          return { channel: row.channel, label: channelsMod.label(row.channel), knobs };
+          // `knobs` 是**数组主形状**（前端照它渲染表头与 supported；顺序即
+          // throttle.KNOBS 顺序）。`byName` 是给只想按名取值的调用方的便捷映射，
+          // 与数组里是同一批对象，不会漂移。
+          const knobs = throttle.KNOBS.map((k) => {
+            const v = row.knobs[k];
+            const supported = v.supported !== false;
+            return {
+              ...v,
+              name: k,
+              supported,
+              fallback: FALLBACK[k],
+              // 不支持的旋钮**不报生效值**：给它一个数字（哪怕是 fallback）就等于
+              // 宣称「这个值在生效」，而消费点根本不存在——那正是本仓最忌的
+              // 静默不一致。界面按 supported 渲染成「—」。
+              effective: supported ? (v.value == null ? FALLBACK[k] : v.value) : null,
+            };
+          });
+          const byName = Object.fromEntries(knobs.map((it) => [it.name, it]));
+          return {
+            channel: row.channel,
+            label: channelsMod.label(row.channel),
+            knobs,
+            byName,
+            hint: KNOB_HINT[row.channel] || '',
+          };
         }),
       });
     },
@@ -416,11 +456,16 @@ const routes = [
     },
   },
   {
-    // 通道级人工恢复（P1-9 的「提供人工恢复入口」）：只 revive 该通道前缀的
-    // 账号，不动其它通道的状态。省略 channel = 全池（等价 /pool-revive-all）。
+    // 通道级人工恢复（P1-9 的「提供人工恢复入口」）：只 revive 该通道的账号，
+    // 不动其它通道的状态。省略 channel = 全池（等价 /pool-revive-all）。
     //
-    // 为什么按通道分：四通道共用一台池，但故障原因是各自上游给的——Qoder
+    // 为什么按通道分：五通道共用一台池，但故障原因是各自上游给的——Qoder
     // 排队被放大成熔断时，没有理由顺手把 TRAE 的凭证失效状态一起复位。
+    //
+    // uid 键位**两套**（见 src/channel-pool.js）：直连四通道是 `${channel}:${id}`，
+    // 网页池（搭子）账号是**裸数字 id**。所以 dumate 不能按 `${channel}:` 前缀
+    // 过滤（那样永远匹配 0 行、界面显示「已复位 0 个」而实际什么都没做）——
+    // 它按「不属于任何已知直连通道前缀」过滤，响应里的 scope 如实说明用了哪种匹配。
     method: 'POST',
     path: '/pool-revive',
     handler: ({ res, body }) => {
@@ -435,18 +480,22 @@ const routes = [
       }
       const { pool } = require('../../pool');
       const rows = pool.snapshot() || [];
-      // uid 键位见 src/channel-pool.js：直连通道是 `${channel}:${id}`，
-      // 网页池是裸数字。按前缀过滤就是按通道过滤。
-      const mine = raw ? rows.filter((r) => String(r.id || '').startsWith(`${raw}:`)) : rows;
+      // 网页池账号 = **裸数字 id**，所以「不属于任何已知直连通道前缀」即它。
+      // 已知前缀取自 throttle.CHANNELS（含本行以外的通道），加通道不会漏。
+      const otherPrefixes = throttle.CHANNELS.filter((c) => c !== raw).map((c) => `${c}:`);
+      const isWebPool = (r) => !otherPrefixes.some((p) => String(r.id || '').startsWith(p));
+      const mine = !raw ? rows : raw === 'dumate' ? rows.filter(isWebPool)
+        : rows.filter((r) => String(r.id || '').startsWith(`${raw}:`));
+      const scope = !raw ? 'all' : (raw === 'dumate' ? 'web-pool' : `prefix:${raw}:`);
       const sick = mine.filter((r) => r.state !== 'healthy');
       const revived = [];
       for (const r of sick) {
         try { pool.revive(String(r.id)); revived.push({ id: r.id, uid: r.uid || String(r.id) }); } catch (e) { /* 单个失败不影响其余 */ }
       }
-      const scope = raw || 'all';
-      require('../../admin/auth').audit('admin', 'pool_revive', scope, `${revived.length}/${sick.length} 复位`);
+      require('../../admin/auth').audit('admin', 'pool_revive', raw || 'all', `${revived.length}/${sick.length} 复位`);
       return require('../router').sendJSON(res, 200, {
         ok: true, channel: raw || '', label: raw ? channelsMod.label(raw) : '全部通道',
+        scope,
         revived: revived.length, sick: sick.length, total: mine.length, detail: revived,
       });
     },

@@ -917,6 +917,11 @@ function createPool(opts = {}) {
       err_total: e.err_total,
       last_used_at: e.last_used_at || null,
       last_success_at: e.last_success_at || null,
+      // 上次**被选中发射**的时刻（markPick 写）。节奏闸门（P1-1 搭子）判的是
+      // 发射间隔，不是请求时长，所以必须与 last_used_at（进 noteSuccess 才写）
+      // 分开。只读暴露，不落盘——运行态观测，重启后从 0 起算（等价于「刚发射过」
+      // 的窗口本来就短）。0 = 本进程从没选过它。
+      last_pick_at: e.last_pick_at || 0,
       last_error: e.last_error || '',
     };
   }
@@ -945,6 +950,19 @@ function createPool(opts = {}) {
     return isHealthy(ensure(id), nowMs());
   }
 
+  /**
+   * 只读：该账号上次**被选中发射**的时刻（0 = 从没选过 / 无记录）。
+   *
+   * 为什么单独开一个函数而不让调用方读 `status(id).last_pick_at`：`status` 走
+   * `ensure()`，会给一个本不存在的账号**凭空建出池内条目**，于是 `snapshot()`
+   * 与 `counts()` 多出幽灵行。节奏闸门是高频读（每次选号 × 每个候选），
+   * 这种副作用会被放大成可见的状态差异，所以这里刻意用 `states.get`。
+   */
+  function lastPickAt(id) {
+    const e = states.get(String(id));
+    return e ? (Number(e.last_pick_at) || 0) : 0;
+  }
+
   // 启动:读旧状态 → 起 flusher
   load();
   startFlusher();
@@ -957,7 +975,7 @@ function createPool(opts = {}) {
     // 在途
     acquire, release,
     // 选号与查询
-    pick, status, snapshot, counts, isHealthy: isHealthyId,
+    pick, status, snapshot, counts, isHealthy: isHealthyId, lastPickAt,
     // P1-2：纯判据导出供离线验证（floor 缺省时用本实例的 creditFloor）。
     internals: { floorBlockedFor },
     // 持久化

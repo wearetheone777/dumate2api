@@ -28,8 +28,10 @@
 //   预算 65536 → 同任务 reasoning 峰值实测约 22000（88% → 34%），留出余量
 // 上游硬上限是 131072（传 200000 会被拒：`max_tokens参数非法：限制数值范围[1,131072]`），
 // 所以 65536 只用掉一半空间，仍有向上调整余地。
-const FLOOR = parseInt(process.env.DUMATE_MIN_MAX_TOKENS || '65536', 10);
-const CEIL = parseInt(process.env.DUMATE_MAX_MAX_TOKENS || '131072', 10);
+const { intEnv } = require('./env-num');
+// P7-C：非法 env（如 'abc'）回落默认，不能变 NaN 让钳制整段失效；0 仍表示关闭。
+const FLOOR = intEnv('DUMATE_MIN_MAX_TOKENS', 65536, { min: 0 });
+const CEIL = intEnv('DUMATE_MAX_MAX_TOKENS', 131072, { min: 0 });
 
 // 千问办公的下限**远低于**搭子，这是实测得出的，不是为了省：
 //   千问的 reasoning 与正文分开流，但**它同样吃 max_tokens**，

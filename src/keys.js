@@ -175,11 +175,101 @@ function modelMatches(patterns, model) {
   });
 }
 
-function validate(key, ip, model, channel) {
+/**
+ * 校验入口。
+ *
+ * @param {object} key  resolve() 出来的 key（env 兜底 key 是合成对象）
+ * @param {string} ip   客户端 IP
+ * @param {string|null} model  请求的模型名（可为空）
+ * @param {string} channel     请求归属通道（可为空）
+ * @param {{quotaExempt?:boolean}} [opts]  P2-1：**只读自查路径豁免每日配额**。
+ *        `GET /v1/usage` 是「我被限流了吗、还剩多少」的唯一自助入口，如果不豁免：
+ *          1. 已经超限的 key 会被自己的 429 挡在门外——最需要它的人用不了它；
+ *          2. 每查一次还占一发配额，越查越紧，端点自我拆台。
+ *        豁免只跳过配额这一条规则（判定与计数都不做），其余规则照旧。
+ *        **只对只读端点开放**，数据面必须继续计数。
+ */
+/**
+ * 单目标的 Key 约束判据（P8-A，路由组 / 发现 / 重试共用）。
+ * 只管 channel / model_allowlist / region 三条「能不能走这个目标」，
+ * 不查启用/过期/IP/配额——那些是 validate 的职责。返回原因串，'' = 放行。
+ */
+function keyTargetReason(key, target) {
+  if (!key) return '';
+  const t = target || {};
+  const models = normalizeList(key.model_allowlist);
+  if (models.length && t.model && !modelMatches(models, t.model)) return 'model_not_allowed';
+  if (key.channel && t.channel && key.channel !== t.channel) return 'channel_not_allowed';
+  if (key.region && t.channel) {
+    if (key.region === 'intl' && CN_ONLY_CHANNELS.has(t.channel)) return 'region_not_available';
+  }
+  return '';
+}
+
+function keyAllowsTarget(key, target) {
+  return keyTargetReason(key, target) === '';
+}
+
+/**
+ * 多目标（路由组成员）聚合判据：任一目标三规则全过 → 放行；
+ * 全被挡时给出最可解释的原因（同通道成员失败时优先报它的 model/region 原因，
+ * 否则报 channel_not_allowed）。
+ */
+function keyTargetsReason(key, targets) {
+  if (!key) return '';
+  const list = (Array.isArray(targets) ? targets : []).filter(Boolean);
+  if (!list.length) return '';
+  for (const t of list) if (keyTargetReason(key, t) === '') return '';
+  if (key.channel) {
+    const same = list.filter((t) => t.channel === key.channel);
+    if (!same.length) return 'channel_not_allowed';
+    const m = same.find((t) => keyTargetReason(key, t) === 'model_not_allowed');
+    if (m) return 'model_not_allowed';
+    return keyTargetReason(key, same[0]) || 'channel_not_allowed';
+  }
+  const m = list.find((t) => keyTargetReason(key, t) === 'model_not_allowed');
+  if (m) return 'model_not_allowed';
+  const reg = list.find((t) => keyTargetReason(key, t) === 'region_not_available');
+  return reg ? 'region_not_available' : '';
+}
+
+/**
+ * 过期时间归一（P8-D）：null/'' → null；有限正数（number 或纯数字串）→ 毫秒；
+ * 可解析日期串（ISO）→ Date.parse 毫秒；其余抛错（管理端入口回 400）。
+ * 旧实现直接比较 Date.now() > "2020-01-01..."（恒 false），过期形同虚设。
+ */
+function normalizeExpiresAt(v) {
+  if (v === null || v === undefined || v === '') return null;
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v) || v <= 0) throw new Error('expires_at 必须是毫秒时间戳或可解析的日期');
+    return Math.floor(v);
+  }
+  const s = String(v).trim();
+  if (!s) return null;
+  if (/^\d+$/.test(s)) {
+    const n = Number(s);
+    if (Number.isFinite(n) && n > 0) return Math.floor(n);
+    throw new Error('expires_at 必须是毫秒时间戳或可解析的日期');
+  }
+  const t = Date.parse(s);
+  if (Number.isFinite(t) && t > 0) return t;
+  throw new Error('expires_at 必须是毫秒时间戳或可解析的日期');
+}
+
+/** 是否已过期（同一解析口径）；存量非法值 fail-closed 视为过期，不静默永不过期 */
+function isExpired(key, now = Date.now()) {
+  if (!key || key.expires_at === null || key.expires_at === undefined || key.expires_at === '') return false;
+  let ms;
+  try { ms = normalizeExpiresAt(key.expires_at); } catch (e) { return true; }
+  if (ms == null) return false;
+  return now > ms;
+}
+
+function validate(key, ip, model, channel, opts = {}) {
   if (!key) return { ok: false, reason: 'unknown_key' };
   if (key.enabled === false) return { ok: false, reason: 'disabled' };
 
-  if (key.expires_at && Date.now() > key.expires_at) {
+  if (isExpired(key)) {
     return { ok: false, reason: 'expired' };
   }
 
@@ -188,15 +278,24 @@ function validate(key, ip, model, channel) {
     return { ok: false, reason: 'ip_not_allowed' };
   }
 
-  const models = normalizeList(key.model_allowlist);
-  if (models.length && model && !modelMatches(models, model)) {
-    return { ok: false, reason: 'model_not_allowed' };
-  }
+  // 路由组（P8-A）：组名本身不是上游模型名，模型/通道/区域三条要对
+  // 「组成员目标集合」联合判定（任一成员全过即放行），否则 dumate key
+  // 走含 qwen 成员的组会绕过通道绑定，qoder key 走 qoder 成员的组会被误杀。
+  const targets = Array.isArray(opts.targets) && opts.targets.length ? opts.targets : null;
+  if (targets) {
+    const reason = keyTargetsReason(key, targets);
+    if (reason) return { ok: false, reason };
+  } else {
+    const models = normalizeList(key.model_allowlist);
+    if (models.length && model && !modelMatches(models, model)) {
+      return { ok: false, reason: 'model_not_allowed' };
+    }
 
-  // 通道绑定：设了就只允许走这条通道。不传 channel 时跳过（调用方没做
-  // 通道判定的老路径不该因此被拒）。
-  if (key.channel && channel && key.channel !== channel) {
-    return { ok: false, reason: 'channel_not_allowed' };
+    // 通道绑定：设了就只允许走这条通道。不传 channel 时跳过（调用方没做
+    // 通道判定的老路径不该因此被拒）。
+    if (key.channel && channel && key.channel !== channel) {
+      return { ok: false, reason: 'channel_not_allowed' };
+    }
   }
 
   // 账号白名单（2026-11-08，调研 P1-4）：account_allowlist 存**账号 id**
@@ -211,7 +310,7 @@ function validate(key, ip, model, channel) {
   // 国内通道天然通过；qoder/traework 的账号级过滤在 send 里做——
   // 请求的模型名不编码区域（qoder/xxx 两个区的账号都能接），区域约束
   // 只能落在账号池选择上。channel 未知时跳过（与通道绑定同一口径）。
-  if (key.region && channel) {
+  if (!targets && key.region && channel) {
     if (key.region === 'intl' && CN_ONLY_CHANNELS.has(channel)) {
       return { ok: false, reason: 'region_not_available' };
     }
@@ -223,8 +322,7 @@ function validate(key, ip, model, channel) {
   let parentKey = null;
   if (key.parent_id) {
     parentKey = load().keys.find((x) => x.id === Number(key.parent_id)) || null;
-    if (!parentKey || parentKey.enabled === false
-      || (parentKey.expires_at && Date.now() > parentKey.expires_at)) {
+    if (!parentKey || parentKey.enabled === false || isExpired(parentKey)) {
       return { ok: false, reason: 'parent_revoked' };
     }
   }
@@ -240,7 +338,7 @@ function validate(key, ip, model, channel) {
   // 语义就是「父 Key 这一份额度，无论被多少子 Key 瓜分」。
   const childLim = hasLimits(key.daily_limit) ? key.daily_limit : null;
   const parentLim = parentKey && hasLimits(parentKey.daily_limit) ? parentKey.daily_limit : null;
-  if (childLim || parentLim) {
+  if ((childLim || parentLim) && !(opts && opts.quotaExempt)) {
     try {
       const quota = require('./key-quota');
       const v = quota.check(
@@ -260,16 +358,30 @@ function hasLimits(lim) {
   return !!lim && (Number(lim.requests) > 0 || Number(lim.tokens) > 0);
 }
 
-// 从请求头里取 token。兼容三种客户端习惯：
-// Authorization: Bearer xxx / x-api-key: xxx / api-key: xxx
+// 从请求头里取 token。兼容各客户端习惯：
+// Authorization: Bearer xxx / x-api-key: xxx / api-key: xxx /
+// x-goog-api-key: xxx（Gemini SDK 与 Gemini CLI 默认头，P5 批 A 项）
 function tokenFromHeaders(headers) {
   const h = headers || {};
   const auth = h.authorization || h.Authorization || '';
   const m = /^Bearer\s+(.+)$/i.exec(String(auth).trim());
   if (m) return m[1].trim();
-  const x = h['x-api-key'] || h['api-key'] || h['apikey'];
+  const x = h['x-api-key'] || h['api-key'] || h['apikey'] || h['x-goog-api-key'];
   if (x) return String(x).trim();
   return '';
+}
+
+// 从 URL 查询串取 token：Google 官方 REST 文档与 curl 示例用 `?key=<API_KEY>`。
+// 与头不合并：调用处写成 `tokenFromHeaders(...) || tokenFromQuery(...)`，
+// 头优先；头给了但无效时不回落 query（避免「坏头 + 好 query」神秘通过）。
+// 请求日志只记去 query 的 path（req._logPath），密钥不会进 requests.jsonl。
+function tokenFromQuery(url) {
+  const s = String(url || '');
+  const m = /[?&]key=([^&#]*)/.exec(s);
+  if (!m) return '';
+  let v = m[1];
+  try { v = decodeURIComponent(v); } catch (e) { /* 坏编码按原串 */ }
+  return String(v || '').trim();
 }
 
 // 常时比较任意明文 token（DUMATE2API_KEY 环境变量兜底鉴权用）。
@@ -336,7 +448,7 @@ function create(opts = {}) {
       // 这些 key 如实显示「明文未存」。
       plain: token,
       created_at: now,
-      expires_at: opts.expires_at || null,
+      expires_at: normalizeExpiresAt(opts.expires_at),
       enabled: opts.enabled !== false,
       ip_allowlist: normalizeList(opts.ip_allowlist),
       model_allowlist: normalizeList(opts.model_allowlist),
@@ -452,7 +564,7 @@ function update(id, patch = {}) {
     if (!k) return null;
     if (patch.name !== undefined) k.name = String(patch.name).trim() || k.name;
     if (patch.enabled !== undefined) k.enabled = !!patch.enabled;
-    if (patch.expires_at !== undefined) k.expires_at = patch.expires_at || null;
+    if (patch.expires_at !== undefined) k.expires_at = normalizeExpiresAt(patch.expires_at);
     if (patch.ip_allowlist !== undefined) k.ip_allowlist = normalizeList(patch.ip_allowlist);
     if (patch.model_allowlist !== undefined) k.model_allowlist = normalizeList(patch.model_allowlist);
     if (patch.account_allowlist !== undefined) k.account_allowlist = normalizeAccountList(patch.account_allowlist);
@@ -496,6 +608,8 @@ module.exports = {
   CHANNELS,
   KEY_REGIONS,
   normalizeRegionKey,
+  normalizeExpiresAt,
+  isExpired,
   CN_ONLY_CHANNELS,
   filePath,
   load,
@@ -513,7 +627,11 @@ module.exports = {
   globToRegExp,
   normalizeAccountList,
   accountAllowed,
+  keyTargetReason,
+  keyAllowsTarget,
+  keyTargetsReason,
   tokenFromHeaders,
+  tokenFromQuery,
   tokenMatches,
   hash,
 };

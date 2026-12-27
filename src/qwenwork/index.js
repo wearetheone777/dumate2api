@@ -372,19 +372,23 @@ async function send(payload, onChunk, opts = {}) {
   // 会话粘性键：同一会话尽量落到同一账号（TRAE/长上下文场景省重放），
   // channel-pool 内部判定不健康即解绑换号
   const sessionKey = channelPool.sessionKeyFor(payload, opts);
-  const usable = authStore.findUsable();
-  if (!usable.length) throw new Error('千问办公没有可用账号，请先添加一个');
+  const usable = channelPool.filterCandidatesByKey(CHANNEL, authStore.findUsable(), opts.key);
+  if (!usable.length) {
+    // P8-C：Key 的账号白名单把所有候选挡空 → 403（权限约束），不伪装成「没有账号」503
+    if (channelPool.hasAccountAllowlist(opts.key)) throw channelPool.accountAllowlistError(CHANNEL, opts.key);
+    throw new Error('千问办公没有可用账号，请先添加一个');
+  }
 
   // 选号经池状态机：冷却/熔断/禁用/暂停/在途满的账号直接跳过（不再作为
   // 主账号去撞一次失败）；全池不可用时报 503 而不是拿冷却账号空转。
   // FEFO：集合非空时候选先限制在临期账号内（快照由管理端 /accounts 写）
   const fefo = fefoUidSet();
-  let sel = channelPool.pickCandidate(CHANNEL, usable, { exclude: tried, sessionKey, model, expiring: fefo });
+  let sel = channelPool.pickCandidate(CHANNEL, usable, { exclude: tried, sessionKey, model, expiring: fefo, key: opts.key });
   if (!sel) {
     // 归因四态 + 冷却概况（P0-2）：不压成一句「没有可用账号」，
     // 软冷却回 429（客户端自动退避重试），其余回 503 等人处理或等额度重置。
     throw cooldown.attributeNoAccount(
-      channelPool.availability(CHANNEL, usable, { model }),
+      channelPool.availability(CHANNEL, usable, { model, key: opts.key }),
       usable.length,
     );
   }
@@ -437,12 +441,12 @@ async function send(payload, onChunk, opts = {}) {
       if (e.sent) throw e;
       if (!retryable(code, e.message)) throw e;
       // 下一个候选仍经池选：刚失败的账号若进了冷却，这里自然跳过
-      sel = channelPool.pickCandidate(CHANNEL, usable, { exclude: tried, sessionKey, model, expiring: fefo });
+      sel = channelPool.pickCandidate(CHANNEL, usable, { exclude: tried, sessionKey, model, expiring: fefo, key: opts.key });
       if (!sel) {
         // 没有更多可重试的账号：记下归因与冷却概况，挂到最后的错误上（P0-2）。
         // 不改变 errors 的文案——已试账号的失败原因照实列，但恢复时间要让
         // 客户端看到（限流时尤其重要，否则客户端会盲退避或直接放弃）。
-        noAccountAv = channelPool.availability(CHANNEL, usable, { model });
+        noAccountAv = channelPool.availability(CHANNEL, usable, { model, key: opts.key });
         break;
       }
     } finally {
@@ -464,10 +468,12 @@ async function send(payload, onChunk, opts = {}) {
   if (errors.length && errors.every((x) => x.throttled)) {
     err.statusCode = 429;
     err.throttled = true;
+    // 429 的来源（issue #35）：上游回了限流（信封 10605），我们是翻译不是拦截 → 'upstream'。
+    err.rateLimitSource = 'upstream';
     // 带上最近一次限流的冷却时刻 → server.js 会翻译成 Retry-After 头，
     // 客户端退避时长才能对齐上游节奏，而不是盲退避。
     try {
-      const av = channelPool.availability(CHANNEL, usable, { model });
+      const av = channelPool.availability(CHANNEL, usable, { model, key: opts.key });
       if (av && av.softOnly && av.nextInMs > 0) err.retryAfterMs = av.nextInMs;
     } catch (e) { /* 取不到就不带头，429 语义本身仍然正确 */ }
   } else if (errors.length && errors.every((x) => x.quotaOrModel)) {
@@ -478,8 +484,10 @@ async function send(payload, onChunk, opts = {}) {
     // 而额度/模型条件是「换号/换模型/等重置」能解的，429 才让客户端退避重试。
     err.statusCode = 429;
     err.quotaOrModel = true;
+    // 来源同上：条件来自上游（额度/模型），我们是翻译 → 'upstream'。
+    err.rateLimitSource = 'upstream';
     try {
-      const av = channelPool.availability(CHANNEL, usable, { model });
+      const av = channelPool.availability(CHANNEL, usable, { model, key: opts.key });
       if (av && av.nextInMs > 0) err.retryAfterMs = av.nextInMs;
     } catch (e) { /* 取不到就不带头，429 语义本身仍然正确 */ }
   } else {

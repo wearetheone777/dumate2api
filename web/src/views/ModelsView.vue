@@ -2251,7 +2251,7 @@ function removeRow(index: number) {
 }
 
 async function save() {
-  if (!readonly.value) return
+  if (readonly.value) return
   if (saving.value) return
   const aliases: Record<string, string> = {}
   for (const r of rows.value) {
@@ -2292,7 +2292,7 @@ async function save() {
 }
 
 async function probeAll() {
-  if (!readonly.value) return
+  if (readonly.value) return
   if (probing.value) return
   const models = Array.from(new Set(upstreamModels.value.concat(rows.value.map((r) => r.name.trim()).filter(Boolean))))
   if (!models.length) return
@@ -2324,7 +2324,7 @@ async function probeAll() {
 }
 
 async function reset() {
-  if (!readonly.value) return
+  if (readonly.value) return
   if (saving.value) return
   saving.value = true
   try {

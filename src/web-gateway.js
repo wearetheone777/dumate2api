@@ -19,9 +19,22 @@ const reqlog = require('./reqlog');
 const pointsCursor = require('./points-cursor');
 const modelmap = require('./modelmap');
 const { anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = require('./anthropic');
+// Anthropic 错误封套判据与类型映射（与 9080 同一份，P5 批 C 项）
+const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error');
+const { isAnthropicModelsRequest, toAnthropicModel, anthropicModelErrorBody, sliceAnthropicModels } = require('./anthropic-models');
+const { estimateAnthropicTokens } = require('./anthropic-count');
+const { googleErrorBody, isGooglePath, gatewayErrorBody, upstreamErrorBody, retryAfterHeaders, rateLimitSourceHeaders } = require('./protocol-error');
+// P17-3：2xx 的 JSON 还得**带回答内容载体**才算成功（空对象不是空回答，是上游没给）。
+const upstreamShape = require('./upstream-shape');
+const traeRuntime = require('./trae-runtime');
+const { estimateGoogleTokens, toGoogleModel } = require('./google');
 const { resolveMaxTokens } = require('./budget');
 // 入站 JSON 统一解析（P1-2）：与 9080 同一份实现（src/inbound-json.js）。
 const { parseJsonBody, invalidJsonMessage } = require('./inbound-json');
+const { validateAnthropicBody, validateOpenAIBody, validateGoogleBody } = require('./inbound-shape');
+const bodyLimit = require('./body-limit');
+const { buildKeyUsage } = require('./key-usage');
+const { safeWriteHead, safeWrite, safeEnd, startInfoKeepalive, startDeferredInfoKeepalive } = require('./sse-write');
 
 const PORT = parseInt(process.env.DUMATE_WEB_GATEWAY_PORT || '9084', 10);
 const HOST = process.env.DUMATE_WEB_GATEWAY_HOST || '127.0.0.1';
@@ -34,48 +47,84 @@ function log(...args) {
   console.log(`[${new Date().toISOString()}]`, ...args);
 }
 
-function sendJSON(res, statusCode, data) {
+function sendJSON(res, statusCode, data, extraHeaders) {
   const body = JSON.stringify(data);
-  res.writeHead(statusCode, {
+  const headers = {
     'Content-Type': 'application/json',
     ...(res._cors || {}),
+    ...(extraHeaders || {}),
     'Content-Length': Buffer.byteLength(body),
-  });
-  res.end(body);
+  };
+  if (!safeWriteHead(res, statusCode, headers)) return;
+  safeEnd(res, body);
 }
 
-// 请求体上限（审计 P1-1a，与 server.js 同口径）：9084 同样是匿名可达的一侧，
-// 不设限等于让一次 POST 把内存吃满。DUMATE_MAX_BODY_MB 可调。
-const MAX_BODY_BYTES = Math.max(1, parseInt(process.env.DUMATE_MAX_BODY_MB || '32', 10)) * 1024 * 1024;
+// 请求体上限（P7-C）：与 9080 同一份实现 src/body-limit.js——非法 env 回落
+// 默认（不会 NaN 取消上限）、超限先回 413 再限时排空（DUMATE_BODY_DRAIN_MS）、
+// end/error/aborted 三路收尾。原先本地 parseInt 实现遇 'abc' 变 NaN → size > NaN
+// 恒 false，上限静默失效。
+const MAX_BODY_BYTES = bodyLimit.maxBodyBytes();
 
 function readBody(req) {
-  if (req._bodyTooLarge) return Promise.resolve(null);
-  if (typeof req._rawBody === 'string') return Promise.resolve(req._rawBody);
-  return new Promise((resolve) => {
-    const chunks = [];
-    let size = 0;
-    req.on('data', (c) => {
-      size += c.length;
-      if (size > MAX_BODY_BYTES) {
-        req._bodyTooLarge = true;
-        chunks.length = 0;
-        // 继续把剩余数据读干净，连接才能正常收尾；handler 统一回 413
-        req.resume();
-        return;
-      }
-      chunks.push(c);
-    });
-    req.on('end', () => resolve(req._bodyTooLarge ? null : Buffer.concat(chunks).toString('utf8')));
-  });
+  return bodyLimit.readBody(req, { maxBytes: MAX_BODY_BYTES });
 }
 
-function sendBodyTooLarge(res) {
-  return sendJSON(res, 413, { error: { message: 'Request body too large', type: 'invalid_request_error' } });
+async function sendBodyTooLarge(res, req, url) {
+  // P14-2：与 9080 同一份预算策略（按 Content-Length 剩余量等请求体走完）
+  await bodyLimit.waitForTooLargeDrain(req);
+  if (req && url && wantsAnthropicErrorShape(req, url)) {
+    return sendJSON(res, 413, {
+      type: 'error',
+      error: { type: anthErrorType(413, 'Request body too large'), message: 'Request body too large' },
+    }, { Connection: 'close' });
+  }
+  if (isGooglePath(url)) return sendJSON(res, 413, googleErrorBody(413, 'Request body too large'), { Connection: 'close' });
+  return sendJSON(res, 413, { error: { message: 'Request body too large', type: 'invalid_request_error' } }, { Connection: 'close' });
 }
 
+// 网关自身错误的协议封套（P5 批 C 项，与 9080 sendGatewayError 同判据/同形状）：
+//   - Anthropic 路径（/messages* 与带 anthropic-version 的 /v1/models*）→
+//     { type:'error', error:{ type, message, ...code/extra } }，error.type 走 anthErrorType
+//   - 其余路径 → 原 OpenAI 形状 { error:{ message, type, ...code/extra } }（逐字段不变）
+function sendProtocolError(req, res, url, status, opts = {}) {
+  // 封套判据单一来源：src/protocol-error.js 的 gatewayErrorBody（P7-D，与 9080 共用）。
+  const out = gatewayErrorBody(req, url, status, opts);
+  return sendJSON(res, out.status, out.body, opts.headers);
+}
+
+function sendGoogleError(res, status, message, extraHeaders) {
+  return sendJSON(res, status, googleErrorBody(status, message), extraHeaders);
+}
+
+// P15-3：上游 HTTP 200 但响应体不是合法 JSON 对象（HTML 拦截页 / 空体 / 截断 JSON）时，
+// 绝不能当成功空回答（r.json || {} / sendJSON(200, null)）——客户端会以为模型正常回了空内容。
+// 与 9080 非流式路径的 JSON.parse try/catch→502 同口径：统一按 502 上游错误封套（带稳定 code）。
+function hasUsableUpstreamJson(r) {
+  return !!(r && r.json && typeof r.json === 'object' && !Array.isArray(r.json));
+}
+function sendUpstreamInvalidJson(req, res, url, r, message) {
+  const out = upstreamErrorBody(req, url, 502, message || 'Upstream returned invalid JSON');
+  return sendJSON(res, out.status, out.body, retryAfterHeaders(r && r.retryAfterMs));
+}
+
+// P17-3：形状不足（2xx 但没有 choices/content/candidates…）单独一条判据——
+// 文案要区分「不是 JSON」与「是 JSON 但没有回答」，排障时这两件事完全不同。
+function sendUpstreamMissingFields(req, res, url, r) {
+  return sendUpstreamInvalidJson(req, res, url, r, upstreamShape.MISSING_FIELDS_MESSAGE);
+}
+
+function decodeModelPath(raw) {
+  try { return decodeURIComponent(raw); } catch (e) { return null; }
+}
 function logRequest(req, res, startedAt, info, status, usage, extra) {
   if (res._logged) return;
   res._logged = true;
+  // P21-2：客户端主动中断 → 499 + client_cancelled（与 9080 同口径）。
+  // 只改写「原本会被记成成功」的；已是 4xx/5xx 的失败保持原样。
+  if (req._clientGone && !(Number(status) >= 400)) {
+    status = 499;
+    extra = { ...(extra || {}), error: 'client_cancelled' };
+  }
   const u = usage || { input: 0, output: 0, total: 0 };
   const ts = Date.now();
   reqlog.record({
@@ -119,37 +168,125 @@ function pickUsage(u) {
 
 // ==================== OpenAI 兼容 ====================
 
-async function handleOpenAIModels(req, res) {
+// 9084 只打云端网关，模型列表用**云端名空间**（cloud_upstream，2026-11-06
+// 实测：本地名 glm-5 / model-artifact-validate 在云端一律 404，列出来只会
+// 让客户端选中一个必失败的模型）。owned_by 同口径。
+// P6-A：与 9080 P4 批同口径——带 anthropic-version 时回 Anthropic Models 形状
+// （分页/游标同 src/anthropic-models.js），不带时 OpenAI 形状逐字段不变。
+function cloudModelRows(apiKey) {
   const cfg = modelmap.load();
   const created = Math.floor(Date.now() / 1000);
-  // 9084 只打云端网关，模型列表用**云端名空间**（cloud_upstream，2026-11-06
-  // 实测：本地名 glm-5 / model-artifact-validate 在云端一律 404，列出来只会
-  // 让客户端选中一个必失败的模型）。owned_by 同口径。
   const upstream = new Set(cfg.cloud_upstream);
-  sendJSON(res, 200, {
-    object: 'list',
-    data: cfg.cloud_upstream.map((id) => ({
-      id,
-      object: 'model',
-      created,
-      owned_by: upstream.has(id) ? 'dumate-web' : 'dumate-web-proxy',
-    })),
-  });
+  let rows = cfg.cloud_upstream.map((id) => ({
+    id,
+    object: 'model',
+    created,
+    owned_by: upstream.has(id) ? 'dumate-web' : 'dumate-web-proxy',
+  }));
+  // P7-F：与 9080 buildModelRows 的 key 过滤同口径——通道绑定 / model_allowlist /
+  // region 三条约束都在清单与单取生效（被禁模型单取回 404，不泄露存在性）。
+  if (apiKey) {
+    const bound = apiKey.channel || '';
+    const allowlist = Array.isArray(apiKey.model_allowlist)
+      ? apiKey.model_allowlist.map((x) => String(x).trim()).filter(Boolean) : [];
+    const keyRegion = (apiKey.region === 'intl' || apiKey.region === 'cn') ? apiKey.region : '';
+    if (bound || allowlist.length || keyRegion) {
+      const exactAliases = allowlist.filter((x) => !/[*?]/.test(x));
+      rows = rows.filter((m) => {
+        if (bound && bound !== 'dumate') return false;
+        if (allowlist.length) {
+          const direct = keysvc.modelMatches(allowlist, m.id);
+          const aliasHit = !direct && exactAliases.some((x) => modelmap.toCloudModel(x) === m.id);
+          if (!direct && !aliasHit) return false;
+        }
+        if (keyRegion === 'intl') return false; // 搭子纯国内，intl key 不可用
+        return true;
+      });
+    }
+  }
+  return rows;
+}
+
+// P7-F：鉴权段取请求模型名（Google 在 URL 路径、其余在 body.model）。
+// 只有 key 配了 model_allowlist 时才预读 body 并缓存到 req._rawBody（handler 的
+// readBody 直接复用，不二次消费流）；坏 JSON / 过大体返回 null，交给 handler 回 400/413。
+async function authModelFor(key, url, req) {
+  const gm = url.match(/^\/v1beta\/models\/([^:?]+):/);
+  if (gm) {
+    try { return decodeURIComponent(gm[1]); } catch (e) { return null; }
+  }
+  const allow = Array.isArray(key && key.model_allowlist)
+    ? key.model_allowlist.map((x) => String(x).trim()).filter(Boolean) : [];
+  if (allow.length && req.method === 'POST') {
+    const raw = await readBody(req);
+    req._rawBody = raw;
+    if (raw == null) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      return (parsed && typeof parsed === 'object' && parsed.model != null) ? String(parsed.model) : null;
+    } catch (e) { return null; }
+  }
+  return null;
+}
+
+async function handleOpenAIModels(req, res) {
+  const rows = cloudModelRows(req._apiKey || null);
+  if (!isAnthropicModelsRequest(req)) {
+    return sendJSON(res, 200, { object: 'list', data: rows });
+  }
+  const sliced = sliceAnthropicModels(req, rows);
+  if (sliced.error) return sendJSON(res, 400, anthropicModelErrorBody(400, sliced.error));
+  return sendJSON(res, 200, sliced.page);
+}
+
+// P6-A：单模型检索（与 /v1/models 同一份 cloudModelRows；双形状同 9080）
+async function handleOpenAIRetrieveModel(req, res, rawId) {
+  const anth = isAnthropicModelsRequest(req);
+  let id;
+  try { id = decodeURIComponent(rawId); } catch (e) {
+    if (anth) return sendJSON(res, 400, anthropicModelErrorBody(400, '模型 id 的百分号编码不合法'));
+    return sendJSON(res, 400, {
+      error: { message: '模型 id 的百分号编码不合法', type: 'invalid_request_error', code: 'invalid_model_id' },
+    });
+  }
+  const hit = cloudModelRows(req._apiKey || null).find((m) => String(m.id) === id);
+  if (!hit) {
+    if (anth) return sendJSON(res, 404, anthropicModelErrorBody(404, 'model: ' + id));
+    return sendJSON(res, 404, {
+      error: {
+        message: "The model '" + id + "' does not exist",
+        type: 'invalid_request_error',
+        param: 'model',
+        code: 'model_not_found',
+      },
+    });
+  }
+  return sendJSON(res, 200, anth ? toAnthropicModel(hit) : hit);
 }
 
 async function handleOpenAIChat(req, res) {
   const startedAt = Date.now();
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req, '/v1/chat/completions');
   let reqBody;
   const pj = parseJsonBody(bodyStr);
   if (pj.err) {
     return sendJSON(res, 400, { error: { message: invalidJsonMessage(pj), type: 'invalid_request_error' } });
   }
   reqBody = pj.value;
+  const oaiShapeErr = validateOpenAIBody(reqBody);
+  if (oaiShapeErr) {
+    return sendJSON(res, 400, { error: { message: oaiShapeErr, type: 'invalid_request_error' } });
+  }
 
   const info = reqlog.describeRequest(reqBody);
   req._logPath = '/v1/chat/completions';
+  // P21-1：callWithFailover 是**整包缓冲**式上游（timeout 600s），响应头要等上游
+  // 返回才发——等待期本可零字节。首帧前用 102 填住（不提交状态码，失败仍回封套）。
+  // P22-1：非流式同样整包等待（timeout 300s），静默时长一样长，所以也补 1xx——
+  // 走**延迟启动**（默认 3s），快请求一个 1xx 都不发，只有真慢的才吃到保活。
+  if (reqBody.stream) startInfoKeepalive(res);
+  else startDeferredInfoKeepalive(res);
 
   // 云端名空间归一（toCloudModel，2026-11-06）：云端只认 cloud_upstream 六个
   // 路由名——glm-5 等本地名在这里会 404，必须先归一。
@@ -158,17 +295,36 @@ async function handleOpenAIChat(req, res) {
 
   const r = await pool.callWithFailover('/chat/completions', 'POST', reqBody, {
     timeout: reqBody.stream ? 600000 : 300000,
+    key: req._apiKey || null,
   });
 
   if (!r.ok) {
-    logRequest(req, res, startedAt, info, r.status, null, { error: r.error });
-    return sendJSON(res, r.status, {
-      error: {
-        message: r.error,
-        type: 'api_error',
-        details: r.errors || undefined,
-      },
+    // P21-3：埋点状态与响应体同一判据（与 Google 分支 P17-2 同口径）。
+    // 池层「账号在途已满 / 出站代理配置错误」会回 status 0，而 0 在本仓管理端
+    // 的语义是**客户端中断**（reqlogs 的 err 判据写着 4xx/5xx/0=中断）——照原样
+    // 记会让这类上游失败在请求日志里被读成用户取消，同一类失败三种记法。
+    const upStatus = Number(r.status) >= 400 && Number(r.status) <= 599 ? Number(r.status) : 502;
+    // 429 的来源（issue #35）：池的 failoverSummary 已区分「全池软冷却短路（网关挡的）」
+    // 与「所有尝试都吃上游 429」。透传给封套与埋点，客户端与日志能区分是谁限的。
+    const rls = (upStatus === 429 && r.rateLimitSource) ? r.rateLimitSource : '';
+    logRequest(req, res, startedAt, info, upStatus, null, {
+      error: r.error,
+      ...(rls ? { rate_limit_source: rls } : {}),
     });
+    // P13-2：上游失败封套与 9080 同口径——稳定 code + 429 映射 rate_limit_error
+    // 并转出 Retry-After（callWithFailover 已给出 retryAfterMs）。
+    const out = upstreamErrorBody(req, req.url, upStatus, r.error, { source: rls });
+    if (r.errors) out.body.error.details = r.errors;
+    return sendJSON(res, out.status, out.body, { ...retryAfterHeaders(r.retryAfterMs), ...rateLimitSourceHeaders(rls) });
+  }
+
+  if (!hasUsableUpstreamJson(r)) {
+    logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_invalid_json' });
+    return sendUpstreamInvalidJson(req, res, req.url || '/v1/chat/completions', r);
+  }
+  if (!upstreamShape.usable(r.json)) {
+    logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_missing_fields' });
+    return sendUpstreamMissingFields(req, res, req.url || '/v1/chat/completions', r);
   }
 
   if (reqBody.stream) {
@@ -188,7 +344,7 @@ function streamOpenAI(r, req, res, startedAt, info) {
   const choice = (j.choices || [])[0] || {};
   const msg = choice.message || {};
 
-  res.writeHead(200, {
+  safeWriteHead(res, 200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
     Connection: 'keep-alive',
@@ -200,7 +356,7 @@ function streamOpenAI(r, req, res, startedAt, info) {
   const base = { id, object: 'chat.completion.chunk', created, model: j.model || '' };
 
   const write = (delta, finish = null) => {
-    res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+    safeWrite(res, `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
   };
 
   write({ role: 'assistant' });
@@ -208,10 +364,10 @@ function streamOpenAI(r, req, res, startedAt, info) {
   if (msg.content) write({ content: msg.content });
   write({}, choice.finish_reason || 'stop');
   if (j.usage) {
-    res.write(`data: ${JSON.stringify({ ...base, choices: [], usage: j.usage })}\n\n`);
+    safeWrite(res, `data: ${JSON.stringify({ ...base, choices: [], usage: j.usage })}\n\n`);
   }
-  res.write('data: [DONE]\n\n');
-  res.end();
+  safeWrite(res, 'data: [DONE]\n\n');
+  safeEnd(res);
   logRequest(req, res, startedAt, info, 200, pickUsage(j.usage), { account: accounts.displayName(r.account) });
 }
 
@@ -220,16 +376,24 @@ function streamOpenAI(r, req, res, startedAt, info) {
 async function handleAnthropicMessages(req, res) {
   const startedAt = Date.now();
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req, '/v1/messages');
   let anthropicReq;
   const pan = parseJsonBody(bodyStr);
   if (pan.err) {
     return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: invalidJsonMessage(pan) } });
   }
   anthropicReq = pan.value;
+  const anthShapeErr = validateAnthropicBody(anthropicReq);
+  if (anthShapeErr) {
+    return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: anthShapeErr } });
+  }
 
   const info = reqlog.describeRequest(anthropicReq);
   req._logPath = '/v1/messages';
+  // P21-1：同上（整包缓冲式上游，首帧前静默 = 整个上游时长）
+  // P22-1：同 OpenAI 入口——非流式（timeout 300s）也补，延迟窗口起保活。
+  if (anthropicReq.stream) startInfoKeepalive(res);
+  else startDeferredInfoKeepalive(res);
 
   // nativeTools: true 必填——缺省 false 会把 tools 丢掉、tool_use/tool_result
   // 降级成 [Tool Use: …] 文本（2026-11-04 只补了响应侧翻译器，请求侧漏了这个参数，
@@ -244,14 +408,32 @@ async function handleAnthropicMessages(req, res) {
 
   const r = await pool.callWithFailover('/chat/completions', 'POST', openaiReq, {
     timeout: anthropicReq.stream ? 600000 : 300000,
+    key: req._apiKey || null,
   });
 
   if (!r.ok) {
-    logRequest(req, res, startedAt, info, r.status, null, { error: r.error });
-    return sendJSON(res, r.status, {
-      type: 'error',
-      error: { type: 'api_error', message: r.error },
+    // P21-3：同 OpenAI 入口——status 0 归一到 502 再写埋点（0 的语义是客户端中断）
+    const upStatus = Number(r.status) >= 400 && Number(r.status) <= 599 ? Number(r.status) : 502;
+    // 429 的来源（issue #35）：池的 failoverSummary 已区分来源，透传给封套与埋点。
+    const rls = (upStatus === 429 && r.rateLimitSource) ? r.rateLimitSource : '';
+    logRequest(req, res, startedAt, info, upStatus, null, {
+      error: r.error,
+      ...(rls ? { rate_limit_source: rls } : {}),
     });
+    // 上游失败按状态码映射 error.type（429→rate_limit_error、排队/超时→overloaded_error…），
+    // 不再一律 api_error：客户端靠它决定要不要退避重试。P13-2：补稳定 code 与 Retry-After。
+    // req.url 在单测直调 handler 时可能缺省，这里按本 handler 的协议兜底。
+    const out = upstreamErrorBody(req, req.url || '/v1/messages', upStatus, r.error, { source: rls });
+    return sendJSON(res, out.status, out.body, { ...retryAfterHeaders(r.retryAfterMs), ...rateLimitSourceHeaders(rls) });
+  }
+
+  if (!hasUsableUpstreamJson(r)) {
+    logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_invalid_json' });
+    return sendUpstreamInvalidJson(req, res, req.url || '/v1/messages', r);
+  }
+  if (!upstreamShape.usable(r.json)) {
+    logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_missing_fields' });
+    return sendUpstreamMissingFields(req, res, req.url || '/v1/messages', r);
   }
 
   if (anthropicReq.stream) {
@@ -271,13 +453,13 @@ function translateStreamToAnthropic(r, req, res, startedAt, info, originalModel)
   const msgId = 'msg_' + crypto.randomUUID().replace(/-/g, '').slice(0, 24);
   const usage = pickUsage(j.usage);
 
-  res.writeHead(200, {
+  safeWriteHead(res, 200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
     Connection: 'keep-alive',
     ...(res._cors || {}),
   });
-  const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const send = (event, data) => safeWrite(res, `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 
   send('message_start', {
     type: 'message_start',
@@ -354,13 +536,58 @@ function translateStreamToAnthropic(r, req, res, startedAt, info, originalModel)
     usage: { input_tokens: usage.input, output_tokens: usage.output },
   });
   send('message_stop', { type: 'message_stop' });
-  res.end();
+  safeEnd(res);
 
   logRequest(req, res, startedAt, info, 200, usage, { account: accounts.displayName(r.account) });
 }
 
+// P6-B：Anthropic count_tokens 本地估算（与 9080 同一份公式，零上游零计费）
+async function handleAnthropicCountTokens(req, res) {
+  const bodyStr = await readBody(req);
+  if (bodyStr == null) return sendBodyTooLarge(res, req, '/v1/messages/count_tokens');
+  const pc = parseJsonBody(bodyStr);
+  if (pc.err) {
+    return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: invalidJsonMessage(pc) } });
+  }
+  const ctShapeErr = validateAnthropicBody(pc.value);
+  if (ctShapeErr) {
+    return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: ctShapeErr } });
+  }
+  return sendJSON(res, 200, { type: 'count_tokens_result', input_tokens: estimateAnthropicTokens(pc.value) });
+}
+
 // ==================== Google 兼容 ====================
 
+// P6-C：9084 Google 协议面补齐——清单 / 单模型检索 / :countTokens（本地估算零计费）
+async function handleGoogleModels(req, res) {
+  const rows = cloudModelRows(req._apiKey || null);
+  return sendJSON(res, 200, { models: rows.map(toGoogleModel) });
+}
+
+async function handleGoogleRetrieveModel(req, res, rawName) {
+  const id = decodeModelPath(rawName);
+  if (id == null) return sendGoogleError(res, 400, '模型名百分号编码不合法');
+  const hit = cloudModelRows(req._apiKey || null).find((m) => String(m.id) === id);
+  if (!hit) {
+    return sendGoogleError(res, 404, 'models/' + id + ' is not found for API version v1beta, or is not supported for generateContent.');
+  }
+  return sendJSON(res, 200, toGoogleModel(hit));
+}
+
+async function handleGoogleCountTokens(req, res) {
+  const bodyStr = await readBody(req);
+  if (bodyStr == null) {
+    // P14-2：413 + Connection: close 一律先等请求体走完（有预算），否则关连接时
+    // 入站缓冲还有未读字节 → 内核 RST → 客户端只看到 ECONNRESET
+    await bodyLimit.waitForTooLargeDrain(req);
+    return sendGoogleError(res, 413, 'Request body too large', { Connection: 'close' });
+  }
+  const pg = parseJsonBody(bodyStr, { allowEmpty: true });
+  if (pg.err) return sendGoogleError(res, 400, invalidJsonMessage(pg));
+  const gctShapeErr = validateGoogleBody(pg.value);
+  if (gctShapeErr) return sendGoogleError(res, 400, gctShapeErr);
+  return sendJSON(res, 200, { totalTokens: estimateGoogleTokens(pg.value) });
+}
 function openAIToGoogle(openaiResp, model) {
   const choice = (openaiResp.choices || [])[0] || {};
   const msg = choice.message || {};
@@ -406,41 +633,68 @@ function googleToOpenAI(googleReq) {
 async function handleGoogleGenerate(req, res, pathModel, isStream) {
   const startedAt = Date.now();
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req, '/v1beta:generateContent');
   let googleReq;
   const pgg = parseJsonBody(bodyStr);
   if (pgg.err) {
     return sendJSON(res, 400, { error: { code: 400, message: invalidJsonMessage(pgg), status: 'INVALID_ARGUMENT' } });
   }
   googleReq = pgg.value;
+  const gShapeErr = validateGoogleBody(googleReq);
+  if (gShapeErr) return sendGoogleError(res, 400, gShapeErr);
   googleReq.model = pathModel;
+  googleReq.stream = isStream;
 
   const info = reqlog.describeRequest(googleReq, pathModel);
   req._logPath = '/v1beta:generateContent';
+  // P21-1：同上（Google 流式在 9084 也是「上游整包回来后改写成 SSE」）
+  // P22-1：非流式同样整包等待（timeout 300s），延迟窗口起保活。
+  if (isStream) startInfoKeepalive(res);
+  else startDeferredInfoKeepalive(res);
 
   const r = await pool.callWithFailover('/chat/completions', 'POST', googleToOpenAI(googleReq), {
     timeout: 300000,
+    key: req._apiKey || null,
   });
 
   if (!r.ok) {
-    logRequest(req, res, startedAt, info, r.status, null, { error: r.error });
-    return sendJSON(res, r.status, {
-      error: { code: r.status, message: r.error, status: 'UNAVAILABLE' },
+    // P17-2：池的 status 理论上恒为 4xx/5xx（网络层失败已映射成 502），但
+    // 「上游层给了 0」这种输入不许变成 writeHead(0) —— 那会抛
+    // ERR_HTTP_INVALID_STATUS_CODE，响应永远发不出去，客户端拿到空连接
+    // （P17 探针实测 8s 超时、0 字节）。0/非法一律按 502 处理。
+    const upStatus = Number(r.status) >= 400 && Number(r.status) <= 599 ? Number(r.status) : 502;
+    // 429 的来源（issue #35）：池的 failoverSummary 已区分来源，透传给封套与埋点。
+    const rls = (upStatus === 429 && r.rateLimitSource) ? r.rateLimitSource : '';
+    logRequest(req, res, startedAt, info, upStatus, null, {
+      error: r.error,
+      ...(rls ? { rate_limit_source: rls } : {}),
     });
+    // P13-2：Google 形状不变（error.code 是 HTTP 数值），补 429 的 Retry-After。
+    return sendJSON(res, upStatus, googleErrorBody(upStatus, r.error, rls),
+      { ...retryAfterHeaders(r.retryAfterMs), ...rateLimitSourceHeaders(rls) });
+  }
+
+  if (!hasUsableUpstreamJson(r)) {
+    logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_invalid_json' });
+    return sendUpstreamInvalidJson(req, res, req.url || '/v1beta/models/m:generateContent', r);
+  }
+  if (!upstreamShape.usable(r.json)) {
+    logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_missing_fields' });
+    return sendUpstreamMissingFields(req, res, req.url || '/v1beta/models/m:generateContent', r);
   }
 
   const j = r.json || {};
   const out = openAIToGoogle(j, pathModel);
 
   if (isStream) {
-    res.writeHead(200, {
+    safeWriteHead(res, 200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
       Connection: 'keep-alive',
       ...(res._cors || {}),
     });
-    res.write(`data: ${JSON.stringify(out)}\n\n`);
-    res.end();
+    safeWrite(res, `data: ${JSON.stringify(out)}\n\n`);
+    safeEnd(res);
   } else {
     sendJSON(res, 200, out);
   }
@@ -452,21 +706,31 @@ async function handleGoogleGenerate(req, res, pathModel, isStream) {
 const server = http.createServer(async (req, res) => {
   // CORS 白名单判定（fail-closed，见 cors.js）：与 9080 同款
   res._cors = cors.headersFor(req);
+  // P21-2：客户端主动断开的判据（口径与 9080 同一份，见 server.js logRequest）
+  res.once('close', () => { if (!res.writableEnded) req._clientGone = true; });
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       ...res._cors,
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-api-key, anthropic-version, anthropic-beta',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-api-key, anthropic-version, anthropic-beta, x-goog-api-key',
     });
-    return res.end();
+    return safeEnd(res);
   }
 
   const url = req.url.split('?')[0];
+  const startedAt = Date.now();
+  const logReject = (status, error) => {
+    try {
+      req._logPath = url;
+      logRequest(req, res, startedAt, { model: '', stream: false, messages: 0 }, status, null, { error });
+    } catch (e) { /* 埋点失败不影响响应 */ }
+  };
 
   const fail = (err) => {
     log('Error:', err.message);
-    if (!res.headersSent) sendJSON(res, 500, { error: { message: err.message, type: 'api_error' } });
-    else res.end();
+    logReject(500, 'internal_error');
+    if (!res.headersSent) sendProtocolError(req, res, url, 500, { message: err.message });
+    else safeEnd(res);
   };
 
   try {
@@ -491,50 +755,133 @@ const server = http.createServer(async (req, res) => {
       }, { 'X-Service': identity.service });
     }
 
+    // 全站暂停闸门（P7-D，与 9080 同源）：/health /ping 已在上方早返回；暂停时
+    // 在鉴权之前拦下，连 key 都不该被消费/计数。
+    if (traeRuntime.Load().gatewayPaused) {
+      logReject(503, 'service_paused');
+      return sendProtocolError(req, res, url, 503, {
+        message: '服务已暂停（管理端 → 运行时开关解除）',
+        code: 'service_paused',
+      });
+    }
+
     if (REQUIRE_KEY) {
-      const token = keysvc.tokenFromHeaders(req.headers);
+      // 头优先于 query（?key= 是 Google REST 传法）；坏头不回落 query。
+      const token = keysvc.tokenFromHeaders(req.headers) || keysvc.tokenFromQuery(req.url);
       let key = keysvc.resolve(token);
       // env 密钥兜底（P0-1）：与登记 key 并联，常时比较
       if (!key && ENV_API_KEY && keysvc.tokenMatches(token, ENV_API_KEY)) {
         key = { id: 0, name: 'env:DUMATE2API_KEY', enabled: true };
       }
-      const verdict = keysvc.validate(key, reqlog.clientIP(req), null);
+      // P7-F：把 9080 的三条 key 约束接进 9084——模型白名单（原始名或别名映射命中）、
+      // 通道绑定（9084 只服务搭子通道：POST 模型端点恒 dumate）、区域绑定（intl 不能打
+      // 纯国内搭子；GET 清单不传 channel，约束由 cloudModelRows 过滤表达）。
+      const authModel = await authModelFor(key, url, req);
+      let validateModel = authModel;
+      if (authModel && key && Array.isArray(key.model_allowlist) && key.model_allowlist.length) {
+        const allow = key.model_allowlist.map((x) => String(x).trim()).filter(Boolean);
+        if (allow.length && !keysvc.modelMatches(allow, authModel)) {
+          const cm = modelmap.toCloudModel(authModel);
+          if (cm && keysvc.modelMatches(allow, cm)) validateModel = cm;
+        }
+      }
+      const isModelPost = req.method === 'POST' && (
+        url === '/v1/chat/completions'
+        || url === '/v1/messages' || url === '/messages' || url === '/api/v1/messages'
+        || url === '/v1/messages/count_tokens' || url === '/messages/count_tokens' || url === '/api/v1/messages/count_tokens'
+        || /^\/v1beta\/models\/[^:?]+:(?:generateContent|streamGenerateContent|countTokens)$/.test(url)
+      );
+      const reqChannel = isModelPost ? 'dumate' : '';
+      // P13-1：GET /v1/usage 豁免每日配额（与 9080 P2-1 同口径）——超限的 key
+      // 必须还能查「为什么被限流」，且查询本身不占配额。
+      const quotaExempt = url === '/v1/usage' && req.method === 'GET';
+      const verdict = keysvc.validate(key, reqlog.clientIP(req), validateModel, reqChannel, { quotaExempt });
       if (!verdict.ok) {
         // 配额超限 429 化（与 9080 同口径）：客户端对 429 自动退避重试
+        // 来源标记（issue #35）：本网关 Key 配额闸门主动挡的 → 'gateway'。
         if (verdict.reason === 'quota_exceeded') {
-          return sendJSON(res, 429, {
-            error: {
-              message: `Daily quota exceeded: ${verdict.detail}`,
-              type: 'rate_limit_error',
-              code: 'quota_exceeded',
-              reset_at: verdict.reset_at,
+          logReject(429, 'quota_exceeded');
+          return sendProtocolError(req, res, url, 429, {
+            message: `Daily quota exceeded: ${verdict.detail}`,
+            code: 'quota_exceeded',
+            source: 'gateway',
+            extra: { reset_at: verdict.reset_at },
+            headers: {
+              'Retry-After': String(Math.max(1, Math.ceil((Number(verdict.reset_at) - Date.now()) / 1000))),
+              ...rateLimitSourceHeaders('gateway'),
             },
           });
         }
-        return sendJSON(res, key ? 403 : 401, {
-          error: {
-            message: verdict.reason === 'unknown_key' ? 'Invalid or missing API key' : `API key rejected: ${verdict.reason}`,
-            type: 'authentication_error',
-            code: verdict.reason,
-          },
+        const authStatus = key ? 403 : 401;
+        logReject(authStatus, verdict.reason);
+        return sendProtocolError(req, res, url, authStatus, {
+          message: verdict.reason === 'unknown_key' ? 'Invalid or missing API key' : `API key rejected: ${verdict.reason}`,
+          code: verdict.reason,
         });
       }
       req._apiKey = key;
     }
 
+    // P13-1：Key 自查用量（与 9080 同一份 buildKeyUsage；README 声明同名端点同口径）
+    if (url === '/v1/usage' && req.method === 'GET') {
+      const out = await buildKeyUsage(req);
+      return sendJSON(res, out.status, out.body);
+    }
+
     if (url === '/v1/models' && req.method === 'GET') return await handleOpenAIModels(req, res);
+    const openAIModel = url.match(/^\/v1\/models\/(.+)$/);
+    if (openAIModel && req.method === 'GET') return await handleOpenAIRetrieveModel(req, res, openAIModel[1]);
     if (url === '/v1/chat/completions' && req.method === 'POST') return await handleOpenAIChat(req, res);
 
-    const gm = url.match(/^\/v1beta\/models\/([^:/?]+):(generateContent|streamGenerateContent)$/);
+    if (url === '/v1beta/models' && req.method === 'GET') {
+      return await handleGoogleModels(req, res);
+    }
+    const gm = url.match(/^\/v1beta\/models\/([^:?]+):(generateContent|streamGenerateContent)$/);
     if (gm && req.method === 'POST') {
-      return await handleGoogleGenerate(req, res, decodeURIComponent(gm[1]), gm[2] === 'streamGenerateContent');
+      const genModel = decodeModelPath(gm[1]);
+      if (genModel == null) return sendGoogleError(res, 400, '模型名百分号编码不合法');
+      return await handleGoogleGenerate(req, res, genModel, gm[2] === 'streamGenerateContent');
+    }
+    const googleCountTokens = url.match(/^\/v1beta\/models\/([^:?]+):countTokens$/);
+    if (googleCountTokens && req.method === 'POST') {
+      if (decodeModelPath(googleCountTokens[1]) == null) return sendGoogleError(res, 400, '模型名百分号编码不合法');
+      return await handleGoogleCountTokens(req, res);
+    }
+    const googleRetrieve = url.match(/^\/v1beta\/models\/([^:?]+)$/);
+    if (googleRetrieve && req.method === 'GET') {
+      return await handleGoogleRetrieveModel(req, res, googleRetrieve[1]);
+    }
+
+    if ((url === '/v1/messages/count_tokens' || url === '/messages/count_tokens' || url === '/api/v1/messages/count_tokens') && req.method === 'POST') {
+      return await handleAnthropicCountTokens(req, res);
     }
 
     if ((url === '/v1/messages' || url === '/messages' || url === '/api/v1/messages') && req.method === 'POST') {
       return await handleAnthropicMessages(req, res);
     }
 
-    sendJSON(res, 404, { error: { message: `Not found: ${url}`, type: 'invalid_request_error' } });
+    // 重复 /v1 前缀提示（P10-2）：与 9080 同判据、同文案。base URL 已带 /v1
+    // 时客户端又拼一次，打过来是 /v1/v1/xxx。不静默重写，直接给可执行的提示。
+    const dupV1 = url.match(/^\/v1(\/v1)+(\/.*)?$/);
+    if (dupV1) {
+      const cleanUrl = `/v1${dupV1[2] || ''}`;
+      logReject(404, 'duplicated_v1_prefix');
+      sendJSON(res, 404, {
+        error: {
+          message: `路径里 /v1 重复了（收到 ${url}）。base URL 已包含 /v1 时不要再拼一次——`
+            + `把 base URL 设为 http://<host>:<port>/v1 后，请求路径直接写 ${cleanUrl.replace(/^\/v1/, '') || '/'}；`
+            + `或把 base URL 改为 http://<host>:<port>，请求路径写 ${cleanUrl}。`,
+          type: 'invalid_request_error',
+          code: 'duplicated_v1_prefix',
+          hint: { received: url, expected: cleanUrl },
+        },
+      });
+      return;
+    }
+
+    logReject(404, 'not_found');
+    if (isGooglePath(url)) return sendGoogleError(res, 404, 'Not found: ' + url);
+    sendProtocolError(req, res, url, 404, { message: 'Not found: ' + url, oaiType: 'invalid_request_error' });
   } catch (err) {
     fail(err);
   }
@@ -570,4 +917,4 @@ function start() {
 
 if (require.main === module) start();
 
-module.exports = { server, start, translateStreamToAnthropic, handleAnthropicMessages };
+module.exports = { server, start, translateStreamToAnthropic, handleAnthropicMessages, handleOpenAIChat, handleGoogleGenerate, readBody };

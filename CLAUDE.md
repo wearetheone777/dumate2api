@@ -41,11 +41,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 `keys.js`（网关鉴权）、`admin/routes/keys.js`（校验）、`usage.js` / `reqlogs.js`
 （筛选参数）四处都 require 同一份——加一条通道只改这一个文件。
 
-**千问与 TRAE 都是直连通道，但彼此也不同**：千问是单账号只读（登录态在客户端
-`auth-v2.dat`）、三个积分池；TRAE 是多账号自持凭证、单一 credits + 签到体系。
+**千问与 TRAE 都是直连通道，且都是多账号自持凭证**（千问自 `0ebffbc`，2026-09-27）：
+千问登录态由本项目走 device flow 自取、存 `data/qwenwork-accounts.json`，三个积分池；
+TRAE 单一 credits + 签到体系。两者差别不在「能不能加账号」，在池子结构与签到。
 前端 `isDirectChannel()` 只分「搭子 vs 直连」，页面内部还要用 `isTraework()` /
-`isQwenwork()` 再分一次——共用一套模板会把「能不能加账号」「能不能自动续期」
-这类问题说反。
+`isQwenwork()` 再分一次——共用一套模板会把「额度分几池」「有没有签到」
+这类问题说反。千问凭证与官方客户端 `auth-v2.dat` 的关系见下文「千问凭证：自持为主」一节。
 
 ### 通道详细文档（按需查阅）
 
@@ -67,6 +68,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | 完整使用说明（面向使用者，非开发向） | `docs/USER_MANUAL.md` |
 | **2026-11 各落地批次全文**（实测依据、验证命令、踩坑细节；2026-11-23 从 CLAUDE.md 逐字归档） | `docs/LANDING-ARCHIVE-2026-11.md`。**查某项行为「为什么是这样」先看它** |
 | **离线验证脚本索引**（改完哪块该单点跑哪个脚本、它锁哪条不变量、两个共同坑） | `docs/TEST-INDEX.md`。全部 `test/verify-*.js` 由 `npm run verify` 自动发现，**不用照它手抄整套回归** |
+| **未完成待办池**（入库，新克隆可见；计划底稿 `docs/*PLAN*.md` 不入库） | `docs/BACKLOG.md` |
 | 新上游接入模板（通道七件套骨架 + 五步清单） | `templates/channel-skel/README.md`（底本 `src/qoder/`） |
 
 ### 改动前必读的五条
@@ -117,7 +119,8 @@ npm run admin              # 启动管理端（默认 9081）
 npm test                   # 全量单测（test/*.test.js + test/unit/*.test.js）——**离线**，不需要任何运行中的服务
 npm run test:smoke         # 旧 smoke 断言套件（node test/smoke.js），直接打 9080，需先起网关
 npm run verify             # 全量回归聚合器（node test/run-all.js）：unit + 顶层 test/*.test.js + 全部离线 verify 脚本，全绿才算过
-node test/run-all.js --live        # verify 追加需要运行中服务的用例（verify-ccswitch 打 9080）
+node test/run-all.js --live        # 追加 live 脚本：先探目标端口，未监听记 skip（不 fail）
+node test/verify-live-smoke.js     # 真机冒烟（零计费只读；无网关自动 SKIP；DUMATE_LIVE_KEY 可加验清单/鉴权）
 node test/run-all.js --only qoder  # 只跑名字含 qoder 的 verify 脚本
 npm run mcp                # MCP stdio 模式（挂进 Claude Desktop 等 MCP 宿主）
 npm run cli "问题"         # CLI 单次问答 / 交互 REPL（进程内走 web-pool，不经 HTTP 鉴权）
@@ -133,6 +136,8 @@ cd web && npm run build    # 前端构建（vue-tsc 类型检查 + vite build �
 ```
 
 **单测与 verify 全部离线**：每个用例自带 `DUMATE_POOL_STATE` 临时文件隔离（读 livecfg 的模块在测试里必须钉住 `DUMATE_ADMIN_DATA`，否则本机面板配置会让断言机器相关）。**覆盖面**：`npm test` = 顶层 `test/*.test.js` + `test/unit/*.test.js`；`npm run verify`（`node test/run-all.js`）现包含同一批单测 + 顶层测试 + 全部 `verify-*.js`（2026-12-17 前漏了顶层约 17 个，只有 `npm test` 跑它们；PR/push CI `.github/workflows/ci.yml` 与 release 共用这条命令，并在 UTC / Asia/Shanghai 双时区各跑一遍）。全量跑偶有因并发负载/环境串扰失败的，**单跑复核——单跑绿就不是回归**（多次验证过的模式）。
+
+**发版卫生由 `test/verify-release-hygiene.js` 守门**（`run-all` 自动发现，5 条规则 + 注入式自检）：`package.json` 版本 == CHANGELOG 最新发布小节；`[Unreleased]` 链接指向 `compare/v<最新发布>...HEAD`；最新发布小节（及 2.x 各节）有底部链接定义；README 的 `dumate2api-v<版本>` 示例 == 当前版本。**合并回 develop 后立刻把版本号 / CHANGELOG / README 带回**——v2.3.0 与 v2.4.0 两次发版都没带，这就是它存在的原因。live 脚本（`verify-ccswitch.js` / `verify-live-smoke.js`）默认不进离线回归；`--live` 时先在 `test/helpers/live-gate.js` 探端口，未监听记 skip。**未完成的待办池在 `docs/BACKLOG.md`（入库，新克隆可见）**，`docs/*PLAN*.md` 是本地底稿、不入库。
 
 **`test/traework-login.js` 是不开管理端也能验证 TRAE 通道的入口**：`login` 生成授权链接（粘回调落盘）→ `checkin` 签到并查额度 → `chat "你好"` 发一条对话。凭证由它自己走 OAuth 换取，不依赖 TRAE 客户端。排查「TRAE 到底通不通」时比在界面里点更快。
 
@@ -244,7 +249,7 @@ Claude Code ── Anthropic ───────┼──→ 网关 :9080 ─�
 | 路径 | 处理方式 |
 |---|---|
 | `/health` `/ping` | 内联，返回 `{upstream_port, upstream_managed}` |
-| `GET /v1/models` | 从 `modelmap.load()` 读 `exposed`，`owned_by` 区分上游真实模型（`dumate`）与别名（`dumate-proxy`） |
+| `GET /v1/models` / `GET /v1/models/{id}` | 清单/单模型检索（P3/P4）：两者都走同一个 `buildModelRows`（hiddenModels / 可用性判死 / key 约束同口径——通道绑定、`model_allowlist`（复用 `keys.modelMatches` 通配语义）、`region` 三条都与 `keys.validate` 同源，受限的模型在清单里看不到、单取 404）。清单从 `modelmap.load()` 读 `exposed`，`owned_by` 区分上游真实模型（`dumate`）与别名（`dumate-proxy`）；单条返回清单里的同一条，未知 id 404（OpenAI `model_not_found` / Anthropic `not_found_error`），`qwen/pro` 原样或 `%2F` 编码都认。**带 `anthropic-version` 请求头时返回 Anthropic Models API 形状**（`{type:'model',id,display_name,created_at}`；清单 `{data,has_more,first_id,last_id}`，支持 `limit` 默认 20/上限 1000、`after_id`/`before_id`，非法参数 400）；判据只认 `anthropic-version`，不认 `x-api-key`（后者本仓也给 OpenAI 客户端用） |
 | `POST /v1/chat/completions` | **最小干预透传**：只改 `model` 和 `max_tokens`，响应不重打包 |
 | `POST /v1/images/generations` | 搭子生图（`src/media.js`）：标准 OpenAI 形状 → 上游异步提交 + 轮询；凭证走网页池 |
 | `POST /v1/audio/speech` | 搭子 TTS（`t2a_v2/sync`）：回二进制音频，不回转链接 |
@@ -254,10 +259,16 @@ Claude Code ── Anthropic ───────┼──→ 网关 :9080 ─�
 | `POST /v1/voice/polish` | 千问语音润色（`{text}` → `{text}`）：把 ASR 转写润色成可直接发送的话。**真机 401（端点疑似按账号/灰度开放）**，协议取证自解包（纯 Bearer、`<transcription>` 包裹、响应十个文本候选位），上游开放即用 |
 | `POST /v1/responses` 或 `/responses` | 全量翻译（Responses ↔ Chat），Codex CLI 0.155+ 只认 `wire_api="responses"` |
 | `POST /v1/messages` 或 `/messages` 或 `/api/v1/messages` | 全量翻译 Anthropic ↔ OpenAI |
-| `POST .../count_tokens` | `字符数/4` 估算（`String.length`，汉字与 ASCII 同等计 1），仅供客户端算上下文预算 |
-| `GET/POST /v1beta/models/...` | Google Generative Language 翻译 |
+| `POST .../count_tokens` | `字符数/4` 估算（`String.length`，汉字与 ASCII 同等计 1），仅供客户端算上下文预算。含 Google 形态 `POST /v1beta/models/{model}:countTokens`（P3，Gemini SDK `count_tokens()`）：估算逻辑在 `src/google.js` 的 `estimateGoogleTokens`（纯函数、零上游调用），响应 `{ totalTokens }` |
+| `GET/POST /v1beta/models/...` | Google Generative Language 翻译。四个 GET/POST 子路径：清单 `GET /v1beta/models`、单条 `GET /v1beta/models/{name}`（P3，与清单同一个 `toGoogleModel` 形状函数；未知 404 `NOT_FOUND`）、生成 `:generateContent` / `:streamGenerateContent`（`:countTokens` 见上一行）。**清单与 `/v1/models` 同一个构建函数**（`buildModelRows`，P1-4）：五通道 + 路由组 + 清单名 + 可用性探针判死 + hiddenModels + key 约束（通道绑定 / model_allowlist / region）全部共用一份判据，不再各写一份。带通道前缀的调用名含 `/`（`models/qwen/pro`），路径正则刻意用 `([^:?]+)` 而不是 `([^/:?]+)`——排掉斜杠会把名字截断成 `qwen` 撞 `unknown_channel`。`dumate-points` 伪模型不在这里列（只有 OpenAI / Anthropic 入口有 `handlePointsModel`），列出来等于给客户端一个选了必失败的名字。**P5 批 B 项**：`POST /v1beta/models/{model}:embedContent` / `:batchEmbedContents` 桥接 WorkBuddy `bge-m3` 嵌入（`src/google.js` 的 `parseGoogleEmbedRequest` / `openAIEmbedToGoogle` 纯函数；模型名归一去 `models/`、`workbuddy/` 前缀，空→`bge-m3`；`outputDimensionality` 与实际维度不符 400；batch 混合模型/维度不一致 400）；鉴权段通道归属 `workbuddy` 且先于 body.model resolve；`/v1beta/models` 清单**不**列 `bge-m3`（嵌入与对话两套注册表） |
 
 **裸路径 `/messages` 必须保留**：Claude Code 打的是不带 `/v1` 的路径，只认带前缀的版本会直接 404。
+
+**Anthropic 错误封套（P4）**：统一鉴权段的 401/403/429、全站暂停 503、未命中 404 与兜底 500 在 `/messages*`（含 `/v1`、`/api/v1`、`/messages/count_tokens`）及带 `anthropic-version` 的 `/v1/models*` 上回 Anthropic 形状 `{type:'error', error:{type, message}}`（`error.type` 走 `anthErrorType`：401 `authentication_error` / 403 `permission_error` / 429 `rate_limit_error` / 404 `not_found_error` / 503 `api_error`，`code` 保留便于程序判据）；OpenAI / Google 路径仍保持 `{error:{message,type,code}}` 形状不变（单测回归锁定）。**9084 遗留入口同口径（P5 批 C 项）**：判据与映射抽到 `src/anthropic-error.js` 两进程共用；9084 的 `/v1/messages*` 与带 `anthropic-version` 的 `/v1/models*` 上鉴权 401/403、配额 429、413、404、兜底 500 均为 Anthropic 封套，上游失败按状态码映射 `error.type`（429→`rate_limit_error`、排队/超时→`overloaded_error`），OpenAI / Google 路径形状不变。
+
+**9084 协议面补齐与两进程错误封套（P6 批）**：9084 与 9080 共用 `src/anthropic-models.js`（Anthropic Models 形状/分页）、`src/anthropic-count.js`（Anthropic `count_tokens` 本地估算）、`src/google.js` 的 `toGoogleModel`（Google 清单/单模型形状）与 `src/protocol-error.js`（`googleErrorStatus` / `googleErrorBody` / `isGooglePath`）。9084 新增 Anthropic Models API 形状/分页与单模型检索、Anthropic 三条 `count_tokens` 路径、Google `GET /v1beta/models` / `GET /v1beta/models/{name}` / `:countTokens`；413/502 在两进程都按协议形状出口（OpenAI 路径逐字段不变）。9084 的 401/403/429/404/500 失败请求也落 `requests.jsonl`（`path` 去 query、`error` 记原因），Google 流式 `stream:true` 标记修正，`readBody` 在 `end`/`error`/`aborted` 三路统一 resolve。Google 路径的**鉴权失败**（401/403/429）仍保持原 OpenAI 形状（P5 回归锁住，不要顺手改）。
+
+**网关边界加固与 9084 行为同口径（P7 批）**：9080 的鉴权失败/配额 429/重复 `/v1` 404/未知 404/暂停 503/兜底 500 也落 `requests.jsonl`（`path` 去 query、`error` 记原因，与 9084 P6-E 同口径）；入站 JSON 要求顶层为非数组对象并由 `src/inbound-shape.js` 校验协议核心字段类型（错类型回 400 各协议形状，不再 500）；`src/env-num.js` 统一数值 env 校验（非法值回落默认，不再 NaN 取消上限/超时），9084 复用 `src/body-limit.js`（413 带 `Connection: close`，`waitForBodyEnd` 最多等 100ms 排空避免 RST 吞 413）；`src/protocol-error.js` 的 `gatewayErrorBody` 统一两进程网关错误封套（Google 5xx/503 用 Google 封套，401/403/429 保持 P5 的 OpenAI 形状），9084 也受 `gatewayPaused` 全站暂停控制；`src/sse-write.js` 守住流式/响应写入（客户端断开不抛异常）；9084 鉴权与清单/单取接入 `channel` / `model_allowlist`（别名映射可命中）/ `region` 约束，与 9080 同口径。
 
 ### 协议翻译层
 
@@ -523,6 +534,8 @@ discovery；鉴权固定 `Bearer nokey`。排障第一入口是
 
 **`DUMATE2API_KEY` 与 `DUMATE_REQUIRE_KEY` 的现状（2026-11-01）**：`DUMATE2API_KEY` 已接线（命中 env 密钥或任一登记 key 即放行）；`DUMATE_REQUIRE_KEY` 则**因鉴权强制而废除**——「不鉴权」形态已删除，模型端点一律要求 key，设 0/1 都不改变行为（显式设 0 时启动日志告警）。启动脚本里的设置保留（对新代码无害）。
 
+**鉴权 token 来源（P5 批 A 项）**：`keys.tokenFromHeaders` 依次认 `Authorization: Bearer`、`x-api-key` / `api-key` / `apikey`、`x-goog-api-key`（Gemini SDK / Gemini CLI 默认头）；查询串 `?key=` 由 `keys.tokenFromQuery` 解析（Google 官方 REST 传法）。调用处是 `tokenFromHeaders(...) || tokenFromQuery(req.url)`——**头优先，头给了但无效不回落 query**；请求日志只记去 query 的 `req._logPath`，密钥不落盘。9080/9084 的 CORS `Access-Control-Allow-Headers` 都已放行 `x-goog-api-key`。
+
 **`model_allowlist` 只在配了白名单时才读请求体。** 网关鉴权段先判断 `key.model_allowlist` 非空才预读 body 取 `model`——否则给默认路径凭空加一次完整读取。结果存 `req._rawBody`，`readBody` 直接复用，**流只能读一次，重复读会拿到空串**。Google 路径的模型名在 URL 里，走正则从路径提取。
 
 **引用代码位置时不要写行号。** 本文件历史上写过 `src/server.js:14` / `:709` 这类行号，改动几次后全部失效——后来者照着行号去看会读到无关代码。写函数名或常量名（`API_KEY`、`model_allowlist`），它们靠 grep 就能定位且不会漂移。
@@ -723,7 +736,7 @@ per-key 限流（低价值场景）。
 | `admin/store.js` | JSON / JSONL 原子持久化（先写 `.tmp` 再 `rename`）。管理端的配置写盘都走它 |
 | `admin/iputil.js` | 客户端来源 IP。管理端只监听 127.0.0.1，所以直接取 TCP 对端；**没有 TRUST_PROXY 判定**——挂反代前必须先补，否则限流/锁定会按代理 IP 统计 |
 | `admin/routes/traework.js` | TRAE Work 通道的管理接口：`/status` 通道健康+账号列表（mode=multi，可增删）、`/models` 模型表（只读）、`/credits` 各账号额度与签到状态、`/checkin` 手动签到（幂等）、`/billing-check` 计费自检探针、**`/login/url` + `/login/callback` 两步 OAuth 登录**、`DELETE/PATCH /accounts/:id` |
-| `admin/routes/qwenwork.js` | 千问办公通道的管理接口：`/status` 通道健康、`/credits` 三个池、`/credits/daily` 按天聚合、`/credits/records` 逐笔明细、`/billing-check` 计费自检探针、`/models` 模型表、**`/account` 登录态详情（只读）**、**`/accounts` 账号（`mode='single'` 表示单账号直连，不可增删）** |
+| `admin/routes/qwenwork.js` | 千问办公通道的管理接口：`/status` 通道健康、`/credits` 三个池、`/credits/daily` 按天聚合、`/credits/records` 逐笔明细、`/billing-check` 计费自检探针、`/models` 模型表、`/account` 当前登录态详情（只读视图）、**`/accounts` 账号（`mode='multi'`：自持凭证多账号池，可增删、可导入，换账号不需要打开客户端）** |
 | `admin/routes/accounts.js` | 搭子网页账号的管理接口（签到/抽奖/积分/记录）。**回填与显示名的逻辑都在这里**（`backfillNickname` / `backfillAll`），属于管理端 |
 | `admin/routes/backup.js` | 备份分区表（批次十四，qoder-trae-workbuddy-switch 移植）：`GET /sections` + `/export` `/preview` `/import`。**SECTION_TABLE 是唯一分区清单**（5 账号分区按身份键合并、其余按顶层键合并），新增可备份类型 = 加一行；预览零写盘；导出默认脱敏（sensitive 分区必须显式含凭据+confirm）；**脱敏记录覆盖本地时保留本地凭据字段**。细节见 `docs/PLAN-WORKBUDDY-GITHUB-MERGE-2026-11-28.md` 批次十四行 |
 | `admin/routes/storage.js` | 存储管理（批次十七）：data/ 四类视图 + 先预览再确认的清理 + 60s 快照。**白名单根只收裸文件名**（分隔符/`..` 参数形状上就拒）；**未识别文件一律 other/protected**——分类表（KNOWN）只登记认识的文件名，新增可清理文件 = 在 KNOWN 加一行标 `deletable:true`，绝不给未知文件放行；可删的只有 logs/cache 两类，checkin-ledger/qoder-grants/usage-agg/pool-state/admin-audit 这类「删了有行为后果或不可再生」的刻意归 config 保护。preview 响应不下发 fullPath。新增 data/ 文件后**它默认是保护的**——想让存储页能清理它必须显式登记 |
@@ -731,7 +744,12 @@ per-key 限流（低价值场景）。
 | `admin/logbuffer.js` / `admin/logarchive.js` | 运行日志（调研 P1-9 + 批次十八）：内存环按行首特征分 **chat/task/sys 三频道**（每频道独立 500 行；`[chat]` 等显式标签直接命中、`[keepalive]` 等巡检前缀归 task、其余 sys；剥 ISO 时间戳前缀后再判，未知频道返回空不回落）。**脱敏在入缓冲之前、中文标签也要认**（密码/口令/密钥/秘钥/令牌/凭据 + 显式分隔符——`--reset-admin` 横幅打「密码:  值」，只认 ASCII 键名时整行漏过，2026-11-28 实测）；敏感行整行丢弃、不进环不落盘。归档走 **sink 管道**（`addSink`，不占 SSE 4 路订阅名额）→ `logarchive.js` 每日一份 JSONL + 30 天清理 + 零依赖 ZIP 导出（手拼 CRC32/本地头/EOCD，`unzip -t` 交叉验证过） |
 | `admin/routes/*.js` | 其余管理 API，按 `mount()` 挂载到 `/api/admin/<前缀>` |
 
-**千问登录态只读，管理端绝不写入。** 它存在官方客户端的 `auth-v2.dat` 里（Electron safeStorage：DPAPI 解 `Local State` 的 `encrypted_key` → 32B AES key → AES-256-GCM 解密）。官方客户端和我们各写一次会互相把对方的登录态刷掉，所以换账号必须开客户端操作。**不复制这个文件到 `data/`**——它会过期，复制一份立刻失效。`refresh_token` 过期（`refreshExpired`）要提前告警：access token 到期后无法自动续期。
+**千问凭证：自持为主，`auth-v2.dat` 只有一条收编兜底路径会写它。**（口径统一于 2026-12-24，此前本节写的是「只读、管理端绝不写入」——那是千问自持化（`0ebffbc`，2026-09-27）之前的遗留描述，与代码矛盾已有一个多季度。裁决全文与理由在 `docs/CHANNEL-QWENWORK.md`「官方登录态收编与写回守卫」一节，本节只给结论。）
+
+- **主凭证源是 `data/qwenwork-accounts.json`**：本项目自己走 OAuth device flow 换取 access/refresh token，多账号并存、可增删，换账号不需要打开千问客户端（管理端 `/api/admin/qwenwork/accounts`，`/accounts` 返回 `mode='multi'`）。日常换票链路的落盘走 `auth.patch`，**不碰官方文件**。
+- **唯一写方**是 `src/qwenwork/auth.js` 的 `adoptOfficialAndRefresh()`：refresh 被上游明确判死、且本机官方客户端恰好重新登录过（它的 `auth-v2.dat` 里有一份我们没有的新 refreshToken）时，收编那份凭证再刷一次，省掉人工重登。换票成功后它会**原子写回一次**官方文件，且必须先通过「写前重读守卫」（只在官方文件仍是收编时那份 refreshToken 时才写）。可执行判据写在 `auth.js` 该函数头注释，**为什么这样裁决的唯一陈述**在 `docs/CHANNEL-QWENWORK.md`「官方登录态收编与写回守卫」一节，本节只给结论。
+- **`auth-v2.dat` 仍是官方客户端的文件，不是我们的**：Electron safeStorage 加密（DPAPI 解 `Local State` 的 `encrypted_key` → 32B AES key → AES-256-GCM）。**不复制这个文件到 `data/`**——它会过期，复制一份立刻失效。除 `credentials.js` 的 `machineId()` 与上面那条收编路径外，不给它加新的调用方。
+- `refresh_token` 过期（`refreshExpired`）要提前告警：这条仍然成立，但**主体是自持存档**——refresh 过期后自持链路也无法自动续期，只能重新走一次 device flow 登录。`refreshExpired` 由管理端按账号的 `refreshExpiresAt` 现算（`/api/admin/qwenwork/accounts` 与 `/status` 的账号行、`admin/routes/system.js` 的通道汇总），`src/keepalive.js` 的 `warn_hours` 窗口管的是**另一件事**（access 到期前主动续期，防的是「到期那一刻恰好没流量」），两者不要混成一个告警。
 
 **API Key 区域绑定（2026-11-01 落地；2026-11-03/04 随 TRAE 国际版与 WorkBuddy 补全，
 五通道 × 国内/国际）**：`keys.js` 的 `region`

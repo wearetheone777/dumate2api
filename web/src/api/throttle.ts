@@ -6,30 +6,37 @@ import client from './client'
 
 /** 单个旋钮：面板值 + 环境变量值 + 生效值与来源 */
 export interface ThrottleKnob {
+  /** 旋钮名（数组主形状里自带，前端按它渲染列，不再写死三键） */
+  name?: string
+  /** 该通道**是否有这个旋钮**。false = 后端没有消费点（如搭子无 retryMax：
+   *  它的链路里没有播报修复），界面必须渲染成「—」而不是输入框——给一个能填
+   *  却不生效的框，就是本仓最忌的「界面能填、后端不消费」。 */
+  supported?: boolean
   /** 面板值（null = 未设，回落 env → 兜底） */
   panel: number | null
   /** 环境变量值（null = 未设） */
   envValue: number | null
   /** 该旋钮对应的环境变量名（界面要能告诉用户「改这个 env 也行」） */
   env: string
-  /** 生效值来源 */
-  source: 'panel' | 'env' | 'default'
+  /** 生效值来源（'unsupported' = 本通道无此旋钮，**不是**「没设」也不是「已关断」） */
+  source: 'panel' | 'env' | 'default' | 'unsupported'
   /** 解析出的值；null = 交给兜底（此时看 fallback/effective） */
   value: number | null
   /** 兜底值（池默认 4 / 0 / repair 默认 1） */
   fallback: number
-  /** 界面真正该显示的生效值 = value ?? fallback */
-  effective: number
+  /** 界面真正该显示的生效值；不支持时为 null（别显示兜底数字——那是假事实） */
+  effective: number | null
 }
 
 export interface ThrottleChannel {
   channel: string
   label: string
-  knobs: {
-    inflightMax: ThrottleKnob
-    minIntervalMs: ThrottleKnob
-    retryMax: ThrottleKnob
-  }
+  /** **数组主形状**：顺序即后端 throttle.KNOBS，前端照它渲染表头与单元格 */
+  knobs: ThrottleKnob[]
+  /** 同一批对象的按名映射（便捷取值用，不与数组漂移） */
+  byName?: Record<string, ThrottleKnob>
+  /** 该通道的特别说明（后端 knobHint 的行内副本，无则为空串） */
+  hint?: string
 }
 
 /** 内联图片上限与压缩（P1-6）：字节上限 0 = 不限；maxEdge 是长边像素，0 = 不缩。 */
@@ -54,6 +61,13 @@ export interface ThrottleSnapshot {
   throttleMaxMs: { value: number; source: 'panel' | 'env' | 'default'; panel: number; envValue: number | null }
   throttleMaxMsEnv: string
   fallback: { inflightMax: number; minIntervalMs: number; retryMax: number }
+  /** 全部旋钮名与顺序（后端 throttle.KNOBS）——表头按每行 supported 取，不按它硬排 */
+  knobs?: string[]
+  /** 旋钮表头文案。**由后端下发**：文案与「后端到底消费不消费」是同一件事，
+   *  写死在 Vue 里就会在通道增删旋钮时留下过时说法。前端只留兜底。 */
+  knobLabels?: Record<string, string>
+  /** 通道级说明（如搭子：间隔只约束新会话首轮、无短故障重试） */
+  knobHint?: Record<string, string>
   channels: ThrottleChannel[]
   imageBudget: ImageBudget
 }
@@ -77,12 +91,16 @@ export const throttleApi = {
   async clearImageCache() {
     return client.post<{ ok: boolean; cleared: number }>('/system/image-cache/clear', {})
   },
-  /** 通道级人工恢复：只复位 ${channel}: 前缀的账号 */
+  /**
+   * 通道级人工恢复。uid 键位**两套**：直连通道是 `${channel}:${id}`，网页池
+   * （搭子）账号是裸数字 id——后端对 dumate 按「非直连前缀」匹配，返回的 scope
+   * 如实说明用了哪种匹配（'web-pool' / 'prefix:<ch>:' / 'all'）。
+   */
   async revive(channel: string) {
-    return client.post<{ ok: boolean; channel: string; label: string; revived: number; sick: number; total: number }>(
-      '/system/pool-revive',
-      { channel },
-    )
+    return client.post<{
+      ok: boolean; channel: string; label: string; scope: string;
+      revived: number; sick: number; total: number
+    }>('/system/pool-revive', { channel })
   },
 }
 

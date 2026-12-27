@@ -92,4 +92,26 @@ test('claimLoginBonus：410105 业务码原样浮出为失败原因（不静默�
   const r = await web.api.claimLoginBonus(COOKIE, {});
   assert.strictEqual(r.ok, false);
   assert.ok(/无法参加此活动/.test(r.error || ''), `原因保留 → ${r.error}`);
+  // issue #34：码与「该升级的是本网关」提示都要浮出来，不能只剩一句上游文案。
+  // 410105 是实测的客户端版本闸门（web 头拒绝、桌面头通过，见 probe-dumate-checkin-30）。
+  assert.strictEqual(r.code, 410105);
+  assert.ok(/v2\.4\.0|DUMATE_DESKTOP_VERSION/.test(r.hint || ''), `提示 → ${r.hint}`);
+});
+
+test('claimLoginBonus：未登记的失败码只带 code，不编提示', async () => {
+  reset();
+  script.push(json({ code: 12345, message: 'some biz error', success: false }));
+  const r = await web.api.claimLoginBonus(COOKIE, {});
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.code, 12345);
+  assert.strictEqual(r.hint, '', '没实测过的码不替上游编解释');
+});
+
+test('claimLoginBonus：transport 失败没有信封 → code 为 null（不写成 0）', async () => {
+  reset();
+  script.push({ status: 599, headers: {}, body: '' });
+  const r = await web.api.claimLoginBonus(COOKIE, {});
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.code, null);
+  assert.strictEqual(r.hint, '');
 });

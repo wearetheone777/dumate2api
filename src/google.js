@@ -17,6 +17,9 @@ const modelmap = require('./modelmap');
 const { markFirstToken } = require('./reqlog');
 const images = require('./images');
 const { cachedTokensOf } = require('./usage-norm');
+const { safeWriteHead, safeWrite, safeEnd, safeInfo } = require('./sse-write');
+// 嵌入默认模型（bge-m3）单一来源在 workbuddy/embeddings.js——不要在这里再写一遍字面量
+const { DEFAULT_MODEL: EMBED_DEFAULT_MODEL } = require('./workbuddy/embeddings');
 
 // 回落名由 modelmap 决定，不再在本模块另立一个常量——两处常量必然漂移
 const DEFAULT_MODEL = modelmap.DEFAULTS.fallback;
@@ -66,6 +69,160 @@ function partsToImageParts(parts) {
     }
   }
   return out;
+}
+
+/**
+ * 本地估算 Google countTokens 的输入 token 数（零上游调用，只供客户端做上下文预算）。
+ *
+ * 口径与 Anthropic `/v1/messages/count_tokens` 对齐：**字符数/4**（UTF-16 码元数，
+ * 不是字节数；中文真实分词约 1 字 1 token，所以中文场景偏小——只做预算参考）。
+ * Gemini SDK 的 `model.count_tokens()` 会打 `POST /v1beta/models/{model}:countTokens`，
+ * 这条路径此前直接 404，本函数是它唯一的估算实现。
+ *
+ * 体形状兼容 `{contents,...}` 与 `{generateContentRequest:{...}}`（SDK/REST 两种都发）。
+ * 公式（改这里必须同步 test/unit/google-count-tokens.test.js）：
+ *   - part: text → ceil(length/4)
+ *           functionCall.args / functionResponse.response → ceil(JSON.stringify(x).length/4)
+ *           inlineData 图片 → 258（Gemini 文档口径）；其它 inlineData → ceil(data.length/4)
+ *   - 每条 content +4（与 Anthropic count_tokens 相同的轮次开销）
+ *   - systemInstruction 按 parts 估算（不加 +4）
+ *   - tools 每个 → ceil(JSON.stringify(tool).length/4)
+ *   - generationConfig 等其余字段不计
+ */
+function estimateGoogleTokens(body) {
+  if (!body || typeof body !== 'object') return 0;
+  const g = (body.generateContentRequest && typeof body.generateContentRequest === 'object')
+    ? body.generateContentRequest
+    : ((body.generate_content_request && typeof body.generate_content_request === 'object')
+      ? body.generate_content_request
+      : body);
+  const t4 = (s) => (s == null ? 0 : Math.ceil(String(s).length / 4));
+
+  const partTokens = (p) => {
+    if (typeof p === 'string') return t4(p);
+    if (!p || typeof p !== 'object') return 0;
+    let n = 0;
+    if (typeof p.text === 'string') n += t4(p.text);
+    const fc = p.functionCall || p.function_call;
+    if (fc && typeof fc === 'object') n += t4(JSON.stringify(fc.args == null ? {} : fc.args));
+    const fr = p.functionResponse || p.function_response;
+    if (fr && typeof fr === 'object') n += t4(JSON.stringify(fr.response == null ? {} : fr.response));
+    const id = p.inlineData || p.inline_data;
+    if (id && typeof id === 'object') {
+      const mime = String(id.mimeType || id.mime_type || '').toLowerCase();
+      if (mime.startsWith('image/')) n += 258;
+      else if (typeof id.data === 'string') n += t4(id.data);
+    }
+    return n;
+  };
+
+  const partsTokens = (parts) => (Array.isArray(parts) ? parts.reduce((a, p) => a + partTokens(p), 0) : 0);
+
+  let total = 0;
+  for (const c of (Array.isArray(g.contents) ? g.contents : [])) {
+    total += 4 + (c && typeof c === 'object' ? partsTokens(c.parts) : 0);
+  }
+  const sys = g.systemInstruction || g.system_instruction;
+  if (sys) total += typeof sys === 'string' ? t4(sys) : partsTokens(sys.parts);
+  for (const tool of (Array.isArray(g.tools) ? g.tools : [])) {
+    total += t4(JSON.stringify(tool));
+  }
+  return total;
+}
+
+// ==================== Google Embeddings（P5 批 B 项）====================
+// Gemini SDK 的 models.embedContent() / embedContentBatch() 打
+//   POST /v1beta/models/{model}:embedContent       → { embedding: { values } }
+//   POST /v1beta/models/{model}:batchEmbedContents → { embeddings: [{ values }...] }
+// 上游只有 WorkBuddy 的 bge-m3 嵌入（src/workbuddy/embeddings.js，/v1/embeddings
+// 已接）。本模块只做协议形状翻译；上游调用与错误分诊在 embeddings.js。
+//
+// 三条边界：
+//   1. 模型名归一化：`models/`、`workbuddy/` 前缀剥掉，空 → bge-m3；其它名字原样传，
+//      由 sendEmbeddings 的 11351 分诊回 400「实测可用：bge-m3」。
+//   2. `outputDimensionality`：上游 bge-m3 固定 1024 维、无降维参数——给了且与
+//      实际维度不符回 400（不静默返回被忽略的维度）。`taskType` / `title` 上游无
+//      对应检索参数，忽略（不能让 SDK 的默认配置报错）。
+//   3. batch：上游单模型调用，混合模型 / 维度不一致回 400；输入保持请求顺序。
+
+/** 归一化嵌入模型名：去 `models/`、`workbuddy/` 前缀，空 → bge-m3 */
+function normalizeEmbedModel(raw) {
+  let s = String(raw == null ? '' : raw).trim();
+  s = s.replace(/^models\//, '');
+  s = s.replace(/^workbuddy\//, '');
+  return s || EMBED_DEFAULT_MODEL;
+}
+
+/** Google content（{parts:[{text}|字符串]}）→ 文本（多 part 用换行连接）；没有非空 text → null */
+function googleEmbedText(content) {
+  if (!content || typeof content !== 'object') return null;
+  const parts = content.parts;
+  if (!Array.isArray(parts)) return null;
+  const texts = parts
+    .map((p) => (typeof p === 'string' ? p : (p && typeof p.text === 'string' ? p.text : '')))
+    .filter((t) => String(t).trim() !== '');
+  if (!texts.length) return null;
+  return texts.join('\n');
+}
+
+/**
+ * 解析 embedContent（isBatch=false）/ batchEmbedContents（isBatch=true）请求体。
+ * @returns {{error:string}|{model:string,inputs:string[],outputDimensionality:number|null}}
+ */
+function parseGoogleEmbedRequest(body, pathModel, isBatch) {
+  const b = (body && typeof body === 'object') ? body : {};
+  const topDim = b.outputDimensionality;
+  let dim = null;
+  if (topDim != null) {
+    if (!Number.isInteger(topDim) || topDim < 1) return { error: 'outputDimensionality 必须是正整数' };
+    dim = topDim;
+  }
+  if (!isBatch) {
+    const text = googleEmbedText(b.content);
+    if (!text) return { error: 'content.parts 需要至少一个 text' };
+    return { model: normalizeEmbedModel(pathModel || b.model), inputs: [text], outputDimensionality: dim };
+  }
+  const reqs = b.requests;
+  if (!Array.isArray(reqs) || !reqs.length) return { error: 'requests 必须是非空数组' };
+  const inputs = [];
+  const models = new Set();
+  const dims = new Set();
+  for (let i = 0; i < reqs.length; i++) {
+    const r = (reqs[i] && typeof reqs[i] === 'object') ? reqs[i] : {};
+    const text = googleEmbedText(r.content);
+    if (!text) return { error: `requests[${i}].content.parts 需要至少一个 text` };
+    inputs.push(text);
+    models.add(normalizeEmbedModel(r.model || pathModel));
+    const d = r.outputDimensionality;
+    if (d != null) {
+      if (!Number.isInteger(d) || d < 1) return { error: `requests[${i}].outputDimensionality 必须是正整数` };
+      dims.add(d);
+    }
+  }
+  if (models.size > 1) return { error: `batchEmbedContents 不支持混合模型：${[...models].join(', ')}` };
+  if (dim != null) dims.add(dim);
+  const dimList = [...dims];
+  if (dimList.length > 1) return { error: `outputDimensionality 不一致：${dimList.join(', ')}` };
+  return { model: [...models][0], inputs, outputDimensionality: dimList.length ? dimList[0] : null };
+}
+
+/**
+ * WorkBuddy 嵌入结果（OpenAI 形状 {data:[{embedding}]}）→ Google 形状。
+ * single: { embedding: { values } }；batch: { embeddings: [{ values }...] }
+ * 维度与请求的 outputDimensionality 不符 / 缺 embedding → { error }（不静默错位）。
+ */
+function openAIEmbedToGoogle(result, opts = {}) {
+  const data = (result && Array.isArray(result.data)) ? result.data : [];
+  const vectors = data.map((d) => (d && Array.isArray(d.embedding)) ? d.embedding : null);
+  if (!vectors.length || vectors.some((v) => !v)) return { error: '上游嵌入响应缺少 embedding 数组' };
+  const len = vectors[0].length;
+  if (opts.outputDimensionality != null && len !== opts.outputDimensionality) {
+    return {
+      error: `outputDimensionality=${opts.outputDimensionality} 不受支持：上游模型 ${(result && result.model) || EMBED_DEFAULT_MODEL} 固定 ${len} 维`,
+    };
+  }
+  if (opts.batch) return { response: { embeddings: vectors.map((v) => ({ values: v })) } };
+  return { response: { embedding: { values: vectors[0] } } };
 }
 
 // Google request -> OpenAI chat request
@@ -234,15 +391,76 @@ function openAIToGoogle(openaiResp, originalModel) {
 
 // Translate OpenAI SSE stream into Google streamGenerateContent SSE events.
 function translateStreamToGoogle(upstreamRes, res, originalModel, onDone) {
-  res.writeHead(200, {
-    'Content-Type': 'text/event-stream',
-    'Cache-Control': 'no-cache',
-    'Connection': 'keep-alive',
-    ...(res._cors || {}),
-  });
+  // P18-2：**响应头推迟到第一帧**。
+  // 原来一进来就 safeWriteHead(200)：provider 在首帧前失败（选号失败/全冷却/上游连不上）时
+  // 头已经发出，而 Google SSE 没有 event:error 这种等价物，只能裸关流 —— 客户端拿到
+  // **200 + 0 字节**（看起来像「模型什么都没说」），埋点还记一条成功。同一条失败在
+  // 非流式与 OpenAI 流式上都是 4xx/5xx，只有 Google 流式是空的，就是这个原因。
+  // 推迟后：首帧前失败由调用方回正经的 4xx/5xx 封套；零帧收尾（见 end 处理）回 502，
+  // 绝不会再出现「200 空体」。
+  let headSent = false;
 
-  const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+  // P20-2：**首帧前的保活**（P18 留下的取舍）。
+  // `: ping` 是 SSE 注释，属于响应体，没有 200 头就写不出去；而 P18 的全部价值就是
+  // 「头推迟到上游真给字节之后」——两者在「推迟发头」上互斥，所以首帧前发 `: ping`
+  // 与「失败仍可回 4xx/5xx」不可能同时成立。协议层唯一合法的替代手段是 **1xx 过渡响应**：
+  // 头发出前每 keepaliveMs 发一个 102 Processing，它不提交状态码（零字节收尾照样能
+  // 回 502 封套），但连接上确实有字节在走，按空闲超时判死的客户端/中间代理就不会断。
+  // 头一旦发出，改发 `: ping`（此时 200 已定，注释帧安全），按「距上次写」判空闲。
+  const keepaliveMs = Math.max(10, Number(process.env.DUMATE_GOOGLE_KEEPALIVE_MS || 5000) || 5000);
+  let lastWriteAt = Date.now();
+  let kaTimer = null;
+  const stopKeepalive = () => { if (kaTimer) { clearInterval(kaTimer); kaTimer = null; } };
+  const keepaliveTick = () => {
+    if (finished || res.writableEnded || res.destroyed) return stopKeepalive();
+    if (Date.now() - lastWriteAt < keepaliveMs) return;
+    if (!headSent) {
+      // 还没资格发头：只发 1xx。发不出去（HTTP/1.0、连接已收）就别再空转。
+      if (!safeInfo(res, 102)) stopKeepalive();
+      return;
+    }
+    if (safeWrite(res, ': ping\n\n')) lastWriteAt = Date.now();
+    else stopKeepalive();
+  };
+  kaTimer = setInterval(keepaliveTick, Math.max(5, Math.floor(keepaliveMs / 2)));
+  if (kaTimer.unref) kaTimer.unref();
+  if (typeof res.once === 'function') res.once('close', stopKeepalive);
+
+  const writeHead = () => {
+    if (headSent) return;
+    headSent = true;
+    lastWriteAt = Date.now();
+    safeWriteHead(res, 200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      'Connection': 'keep-alive',
+      ...(res._cors || {}),
+    });
+  };
+  // 零帧收尾：上游一个字节的流数据都没给，不许把它当成功空回答。
+  const failEmpty = (message) => {
+    stopKeepalive();
+    if (!headSent) {
+      headSent = true;
+      safeWriteHead(res, 502, { 'Content-Type': 'application/json', ...(res._cors || {}) });
+      let body;
+      try { body = JSON.stringify(require('./protocol-error').googleErrorBody(502, message)); }
+      catch (e) { body = JSON.stringify({ error: { code: 502, message, status: 'UNAVAILABLE' } }); }
+      safeWrite(res, body);
+    }
+    safeEnd(res);
+    finish(502);
+  };
+
+  const send = (obj) => {
+    writeHead();
+    if (safeWrite(res, `data: ${JSON.stringify(obj)}\n\n`)) lastWriteAt = Date.now();
+  };
   let buffer = '';
+  // 上游是否给过任何字节：判「零帧」用它，而不是用「有没有发出过帧」。
+  // 上游只发 usage / 只有 finish_reason 而没有正文（delta:{}）是合法的真实回答，
+  // 那时一帧正文都没发出去（头也因此还没发），不能当成「上游什么都没给」。
+  let sawBytes = false;
   // StringDecoder：TCP chunk 不按字符边界切，直接 toString('utf8') 会让
   // 跨 chunk 的汉字变成 U+FFFD（流式输出里随机出现「�」）
   const { StringDecoder } = require('string_decoder');
@@ -257,67 +475,81 @@ function translateStreamToGoogle(upstreamRes, res, originalModel, onDone) {
   const finish = (status) => {
     if (finished) return;
     finished = true;
+    stopKeepalive();
     if (onDone) {
       onDone({ input: inputTokens, output: outputTokens, total: inputTokens + outputTokens }, status);
     }
   };
 
   upstreamRes.on('data', (chunk) => {
+    sawBytes = true;
+    // P20-2：上游**第一个字节**到达就发头——这正是 P18 注释里写明的判据（上游已给过
+    // 字节，说明 2xx 已成立，「200」是安全承诺）。此前要等到第一条完整帧才发头，首块
+    // 若只有一个不完整的行，客户端还在等头，而且这段时间里连 `: ping` 都发不出去。
+    writeHead();
     // 首个上游字节到达即记首字（口径同 Responses / Anthropic 两个翻译器）。
     markFirstToken(res);
     buffer += decoder.write(chunk);
     const lines = buffer.split('\n');
     buffer = lines.pop();
 
-    for (const line of lines) {
-      if (!line.startsWith('data: ')) continue;
-      const dataStr = line.substring(6).trim();
-      if (dataStr === '[DONE]') continue;
-      let chunkJson;
-      try { chunkJson = JSON.parse(dataStr); } catch { continue; }
+    for (const line of lines) handleLine(line);
+  });
 
-      if (chunkJson.usage) {
-        if (chunkJson.usage.prompt_tokens != null) inputTokens = chunkJson.usage.prompt_tokens;
-        if (chunkJson.usage.completion_tokens != null) outputTokens = chunkJson.usage.completion_tokens;
-        const c = cachedTokensOf(chunkJson.usage);
-        if (c > 0) cachedTokens = c;
-      }
-      const delta = chunkJson.choices && chunkJson.choices[0] && chunkJson.choices[0].delta;
-      if (!delta) continue;
-      if (chunkJson.choices && chunkJson.choices[0].finish_reason) {
-        finishReason = chunkJson.choices[0].finish_reason;
-      }
+  // P9-C：单行处理抽成函数，end 时对残留 buffer 再跑一次——上游末帧无尾换行时
+  // 最后一行此前被 buffer 留下、收尾时被静默丢弃（content / usage 帧丢失）。
+  function handleLine(line) {
+    if (!line.startsWith('data: ')) return;
+    const dataStr = line.substring(6).trim();
+    if (dataStr === '[DONE]') return;
+    let chunkJson;
+    try { chunkJson = JSON.parse(dataStr); } catch { return; }
 
-      const parts = [];
-      if (delta.reasoning_content) parts.push({ text: delta.reasoning_content, thought: true });
-      if (delta.tool_calls && delta.tool_calls.length) {
-        for (const tc of delta.tool_calls) {
-          parts.push({
-            functionCall: {
-              id: tc.id,
-              name: tc.function && tc.function.name,
-              args: (() => {
-                try { return JSON.parse((tc.function && tc.function.arguments) || '{}'); } catch { return {}; }
-              })(),
-            },
-          });
-        }
-      }
-      if (delta.content) parts.push({ text: delta.content });
+    if (chunkJson.usage) {
+      if (chunkJson.usage.prompt_tokens != null) inputTokens = chunkJson.usage.prompt_tokens;
+      if (chunkJson.usage.completion_tokens != null) outputTokens = chunkJson.usage.completion_tokens;
+      const c = cachedTokensOf(chunkJson.usage);
+      if (c > 0) cachedTokens = c;
+    }
+    const delta = chunkJson.choices && chunkJson.choices[0] && chunkJson.choices[0].delta;
+    if (!delta) return;
+    if (chunkJson.choices && chunkJson.choices[0].finish_reason) {
+      finishReason = chunkJson.choices[0].finish_reason;
+    }
 
-      if (parts.length) {
-        send({
-          candidates: [{
-            content: { role: 'model', parts },
-            finishReason: null,
-            index: 0,
-          }],
+    const parts = [];
+    if (delta.reasoning_content) parts.push({ text: delta.reasoning_content, thought: true });
+    if (delta.tool_calls && delta.tool_calls.length) {
+      for (const tc of delta.tool_calls) {
+        parts.push({
+          functionCall: {
+            id: tc.id,
+            name: tc.function && tc.function.name,
+            args: (() => {
+              try { return JSON.parse((tc.function && tc.function.arguments) || '{}'); } catch { return {}; }
+            })(),
+          },
         });
       }
     }
-  });
+    if (delta.content) parts.push({ text: delta.content });
+
+    if (parts.length) {
+      send({
+        candidates: [{
+          content: { role: 'model', parts },
+          finishReason: null,
+          index: 0,
+        }],
+      });
+    }
+  }
+
 
   upstreamRes.on('end', () => {
+    buffer += decoder.end();
+    if (buffer.trim()) { handleLine(buffer); buffer = ''; }
+    if (!sawBytes) return failEmpty('Upstream returned no stream data');
     send({ candidates: [{ content: { role: 'model', parts: [] }, finishReason: finishReasonMap(finishReason), index: 0 }] });
     if (inputTokens || outputTokens) {
       send({
@@ -331,14 +563,39 @@ function translateStreamToGoogle(upstreamRes, res, originalModel, onDone) {
     }
     // Google's streaming protocol ends by closing the connection; no [DONE]
     // sentinel (that is an OpenAI SSE convention and breaks GoogleGenAI).
-    res.end();
+    safeEnd(res);
     finish(200);
   });
 
   upstreamRes.on('error', () => {
-    res.end();
+    // 首帧前断流：与「零帧」同一处置（502 封套而不是 200 空体）；
+    // 已经吐过帧则维持原语义（Google 流靠关连接收尾，状态码改不了）。
+    if (!headSent) return failEmpty('Upstream stream errored before first frame');
+    safeEnd(res);
     finish(502);
   });
 }
 
-module.exports = { DEFAULT_MODEL, mapModel, googleToOpenAI, openAIToGoogle, translateStreamToGoogle };
+/**
+ * 列表与单模型检索共用的 Google Model 资源形状（P3 批 B 项，P6-C 抽到本模块）。
+ * 两条路径必须是**同一个对象**：各写一份形状迟早出现「列表里有、取单条字段少了」。
+ */
+function toGoogleModel(m) {
+  return {
+    // Google 的模型名必须是 models/<id> 形状。带通道前缀的名字（qwen/pro）
+    // 会含 / → models/qwen/pro；路径解析的正则是 ([^:?]+)（不排除 /），
+    // 所以能整段取回，见 handleGoogleGenerateContent 的调用点注释。
+    name: 'models/' + m.id,
+    displayName: m.name || m.id,
+    supportedGenerationMethods: ['generateContent', 'streamGenerateContent'],
+    // 通道归属与调用名**显式带出**：客户端按 models/<x> 反推通道会把
+    // models/qwen/pro 读成通道 models。owned_by 是 OpenAI 侧字段名，
+    // 这里保留同名是为了让两个入口的调试输出能直接对照。
+    owned_by: m.owned_by,
+    model_call_name: m.id,
+  };
+}
+module.exports = {
+  DEFAULT_MODEL, mapModel, googleToOpenAI, openAIToGoogle, translateStreamToGoogle, estimateGoogleTokens,
+  normalizeEmbedModel, parseGoogleEmbedRequest, openAIEmbedToGoogle, toGoogleModel,
+};

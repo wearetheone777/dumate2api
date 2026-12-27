@@ -11,6 +11,7 @@ import type { ServerLogChannel, ServerLogRow } from '@/api/traeruntime'
 
 const NOW = Date.now()
 const MIN = 60_000
+const DAY = 24 * 60 * MIN
 
 /** 告警配置默认值（与 src/admin/alerts.js 的 defaults 同口径） */
 const ALERT_DEFAULTS: Record<string, number> = {
@@ -70,6 +71,50 @@ const active = [
     message: '非工作时段（01:00–06:00）有请求（2 条）',
     at: NOW - 2 * MIN,
     notified_at: null,
+  },
+]
+
+// ---- 告警事件流水（GET /alerts 的 history，P29 / #32「事后能翻账」）----
+// 假数据刻意放真实账本不会给的形态：一次倍率涨价的完整生命周期（触发→静默→恢复），
+// 含 CJK 对象名与长文案，验证面板在真实形状下的渲染。
+const alertHistory = [
+  {
+    ts: NOW - 26 * DAY,
+    action: 'fired',
+    id: 'rate_drift:qwen3.8-flash:pts/1k_out',
+    rule: 'rate_drift',
+    object: 'qwen3.8-flash:pts/1k_out',
+    level: 'warn',
+    message: 'qwen3.8-flash 实测倍率 0.106 积分/千out，较上次 0.0909 涨 16.61%（测于 13 天前）——疑似上游调价，建议去模型页核对；本模块无法阻止上游改价',
+    trigger: 'auto',
+  },
+  {
+    ts: NOW - 12 * DAY,
+    action: 'silence',
+    id: 'rate_drift:qwen3.8-flash:pts/1k_out',
+    rule: 'rate_drift',
+    object: 'qwen3.8-flash:pts/1k_out',
+    level: 'warn',
+    message: 'qwen3.8-flash 实测倍率 0.106 积分/千out，较上次 0.0909 涨 16.61%（测于 13 天前）——疑似上游调价，建议去模型页核对；本模块无法阻止上游改价',
+    trigger: 'auto',
+  },
+  {
+    ts: NOW - 20 * MIN,
+    action: 'resolved',
+    id: 'rate_drift:qwen3.8-flash:pts/1k_out',
+    rule: 'rate_drift',
+    object: 'qwen3.8-flash:pts/1k_out',
+    trigger: 'manual',
+  },
+  {
+    ts: NOW - 12 * MIN,
+    action: 'fired',
+    id: 'mock-alert-1',
+    rule: 'pool_empty',
+    object: 'qoder · cn',
+    level: 'warn',
+    message: 'Qoder 国内区可用账号低于阈值（当前 1 个，阈值 1）',
+    trigger: 'auto',
   },
 ]
 
@@ -140,10 +185,11 @@ export default [
       active,
       actionable: active.filter((a) => a.level !== 'info'),
       hints: active.filter((a) => a.level === 'info'),
+      history: alertHistory,
       notify_enabled: false,
       schedule_minutes: 0,
       schedule_active: false,
-      note: '规则只读本地事实；余额/状态未知不猜 0。',
+      note: '规则只读本地事实；余额/状态未知不猜 0。history 是告警事件流水（fired/silence/resolved），恢复后仍可回看。',
     }),
   },
   {

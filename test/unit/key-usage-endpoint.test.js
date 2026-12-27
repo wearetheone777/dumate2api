@@ -1,11 +1,15 @@
 // test/unit/key-usage-endpoint.test.js - GET /v1/usage 下游自查端点（M3）
 //
 // 子进程起临时网关（随机端口 + 临时 data 目录），真实 HTTP 打端点：
-//   - env key 鉴权：200 + 窗口聚合形状 + quota=null + 无 key 本体泄漏
+//   - env key 鉴权：200 + 窗口聚合形状 + quota 三态 + 无 key 本体泄漏
 //   - 无 key：401
 //   - 错 key：401
 // 聚合正确性用「注入已知行」验证：预先往临时 data/requests.jsonl 写
 // 可控行，断言聚合数字与注入一致。
+//
+// P2-1（2026-12-24）新增两个进程内用例：设了 daily_limit 的 key 要能在自查里
+// 看到「用了多少 / 还剩多少 / 是否已被挡」，并且**已超限的 key 依然查得动**、
+// 查询本身不再消耗配额（否则这个端点对最需要它的人不可用）。
 // 运行：node --test test/unit/key-usage-endpoint.test.js
 const test = require('node:test');
 const assert = require('node:assert');
@@ -98,8 +102,15 @@ test('GET /v1/usage：聚合只算本 key 的行、窗口边界正确、不泄�
     assert.strictEqual(doc.usage.today.requests, 2);
     assert.strictEqual(doc.usage['7d'].requests, 3);
     assert.ok(doc.usage['30d'].last_request_at > 0, 'last_request_at 应有值');
-    assert.strictEqual(doc.quota, null);
-    assert.ok(doc.quota_note, 'quota=null 必须带口径说明');
+    // P2-1：env 兜底 key 没有 daily_limit 字段 → 如实「未设限额」，
+    // 两个维度是 null（不是 0、不是 Infinity）
+    assert.ok(doc.quota && typeof doc.quota === 'object', 'quota 应为对象（不再恒 null）');
+    assert.strictEqual(doc.quota.unlimited, true);
+    assert.strictEqual(doc.quota.disabled, false);
+    assert.strictEqual(doc.quota.requests, null);
+    assert.strictEqual(doc.quota.tokens, null);
+    assert.ok(doc.quota_note, 'quota 必须带口径说明');
+    assert.ok(!blob.includes('"plain"') && !blob.includes('"hash"'), '响应不得含 plain/hash 字段');
   } finally {
     child.kill();
   }

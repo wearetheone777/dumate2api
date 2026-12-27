@@ -257,6 +257,8 @@ router.mount(PREFIX + '/account-transfer', accountTransferRoutes);
 router.mount(PREFIX + '/checkin', checkinRoutes);
 router.mount(PREFIX + '/dumate', dumateRoutes);
 router.mount(PREFIX + '/auto-checkin', autotask.routes);
+// 实测倍率自动重测（P1-2 / #32）：本体 src/dumate-rate-probe.js，这里只挂端点
+router.mount(PREFIX + '/dumate-rate-monitor', require('./routes/dumate-rate').routes);
 
 const server = http.createServer((req, res) => {
   // 整个回调包一层：静态分支与同步抛错都不在 router.handle 的 catch 之内，
@@ -265,7 +267,8 @@ const server = http.createServer((req, res) => {
     handleRequest(req, res);
   } catch (err) {
     log('request error:', err.message);
-    if (!res.headersSent) sendJSON(res, 500, { error: 'internal_error' });
+    // P26-2：分类出口在 router.sendError（请求错 4xx + code；未知异常仍是 500 internal_error）
+    if (!res.headersSent) router.sendError(res, err);
     else res.end();
   }
 });
@@ -311,7 +314,7 @@ function handleRequest(req, res) {
     // 会 reject，不加 catch 就是 unhandledRejection → 进程退出
     return router.handle(req, res, url).catch((err) => {
       log('route error:', err.message);
-      if (!res.headersSent) sendJSON(res, 500, { error: 'internal_error' });
+      if (!res.headersSent) router.sendError(res, err);
       else res.end();
     });
   }
@@ -336,6 +339,10 @@ function start() {
   try { require('../balance-refresh').schedule(); } catch (e) { log(`⚠ 余额刷新排程异常（不阻断启动）: ${e.message}`); }
   // 运维告警规则评估（2026-11-08 调研 P1-6）：默认关闭，环境变量显式开启
   try { require('./routes/alerts').schedule(); } catch (e) { log(`⚠ 告警排程异常（不阻断启动）: ${e.message}`); }
+  // 实测倍率自动重测（2026-12-24 P1-2 / #32）：**只在管理端进程排这一份**——
+  // 探针是计费请求，网关进程再排一份等于把上游请求（和积分消耗）翻倍。
+  // 开关出厂为关，配置落盘后重启自恢复；开启只能走 PUT /dumate-rate-monitor/config。
+  try { require('../dumate-rate-probe').schedule(); } catch (e) { log(`⚠ 倍率重测排程异常（不阻断启动）: ${e.message}`); }
   // 账号回收站留存清扫（批次十六）：boot 一轮 + 每小时。删除/恢复/清空全部只发生在
   // 管理端进程，网关进程从不写回收站文件——单进程写就单进程清，不引入跨进程写竞争
   try { require('./trash').startSweep(); } catch (e) { log(`⚠ 回收站清扫异常（不阻断启动）: ${e.message}`); }

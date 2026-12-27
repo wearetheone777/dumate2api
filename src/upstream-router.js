@@ -279,11 +279,19 @@ function resolveWithGroup(model, opts = {}) {
   const plan = require('./route-groups').plan(model);
   if (!plan) return resolve(model);
   const avail = opts.availability || availability;
+  const key = opts.key || null;
+  const keysvc = key ? require('./keys') : null;
   const skipped = [];
   for (let i = 0; i < plan.members.length; i++) {
     const member = plan.members[i];
     const r = resolve(member);
     if (r.error) { skipped.push({ member, index: i + 1, reason: r.error }); continue; }
+    // P8-A：Key 约束（channel / model_allowlist / region）先于可用性判——
+    // 绑了 dumate 的 key 不能因为组里第一个成员是 qwen 就被带去别的通道。
+    if (key) {
+      const why = keysvc.keyTargetReason(key, { model: member, channel: r.channel });
+      if (why) { skipped.push({ member, index: i + 1, reason: `key_${why}` }); continue; }
+    }
     let av = null;
     try { av = avail(r.channel); } catch (e) { av = { ok: false, reason: `availability 抛错: ${e.message}` }; }
     if (av && av.ok === false) { skipped.push({ member, index: i + 1, reason: av.reason || '不可用' }); continue; }
@@ -297,6 +305,44 @@ function resolveWithGroup(model, opts = {}) {
     errorStatus: 503,
     group: { name: plan.name, index: 0, total: plan.members.length, member: '', members: [...plan.members], skipped },
   };
+}
+
+/**
+ * 路由组的成员目标（P8-A）：把成员解析成 `{ model, channel }` 供鉴权与发现
+ * 按 Key 约束联合判定。非组名 / 组内成员全解析失败返回 null / 空数组。
+ */
+function groupTargets(model) {
+  const plan = require('./route-groups').plan(model);
+  if (!plan) return null;
+  const out = [];
+  for (const member of plan.members) {
+    const r = resolve(member);
+    if (r.error) continue;
+    out.push({ model: member, channel: r.channel || '' });
+  }
+  return out;
+}
+
+/**
+ * 组名的鉴权通道（P8-A）：返回首个满足 Key 约束的成员通道；全被约束挡住时返回
+ * `{ error, reason, errorStatus:403 }`；非组名返回 null（交回旧路径）。
+ */
+function authChannelForGroup(model, key) {
+  const plan = require('./route-groups').plan(model);
+  if (!plan) return null;
+  const keysvc = require('./keys');
+  const targets = [];
+  for (const member of plan.members) {
+    const r = resolve(member);
+    if (r.error) continue;
+    targets.push({ model: member, channel: r.channel || '' });
+    if (keysvc.keyAllowsTarget(key, { model: member, channel: r.channel || '' })) {
+      return { channel: r.channel || '' };
+    }
+  }
+  if (!key) return null;                       // 无 Key 约束时保持旧行为
+  const reason = keysvc.keyTargetsReason(key, targets) || 'channel_not_allowed';
+  return { error: `key_constraint_failed: ${reason}`, reason, errorStatus: 403 };
 }
 
 /**
@@ -396,6 +442,8 @@ function exposedFor(channel, models) {
 
 module.exports = {
   resolveWithGroup,
+  groupTargets,
+  authChannelForGroup,
   QWEN_PREFIX,
   TRAEWORK_PREFIX,
   QODER_PREFIX,

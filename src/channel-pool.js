@@ -29,6 +29,31 @@ function uidOf(channel, id) {
   return `${channel}:${id}`;
 }
 
+/** Key 是否配了 account_allowlist（空数组 = 不限，与 keys 同口径） */
+function hasAccountAllowlist(key) {
+  return !!(key && Array.isArray(key.account_allowlist)
+    && key.account_allowlist.some((x) => String(x == null ? '' : x).trim()));
+}
+
+/**
+ * 按 Key 的 account_allowlist 过滤候选（P8-C，四直连通道共用）。
+ * 没有白名单时返回原数组副本（行为逐字节不变）。
+ */
+function filterCandidatesByKey(channel, candidates, key) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  if (!hasAccountAllowlist(key)) return list.slice();
+  const keysvc = require('./keys');
+  return list.filter((a) => a && a.id !== undefined && keysvc.accountAllowed(key, channel, a.id));
+}
+
+/** 白名单把所有候选挡空时的统一 403 错误（与 WorkBuddy 同口径） */
+function accountAllowlistError(channel, key) {
+  const e = new Error(`该 API Key 的账号白名单（account_allowlist）里没有可用的 ${channel} 账号——名单里配的账号不存在、被停用或不在本区域`);
+  e.statusCode = 403;
+  e.code = 'account_not_allowed';
+  return e;
+}
+
 /**
  * 取「文本」：字符串直接用，parts 数组**按原顺序直接拼接**所有 text 片段。
  *
@@ -321,7 +346,8 @@ function credentialDead(a) {
  * @returns {{account:object, uid:string, sessionKey:string}|null} null = 没有可用账号
  */
 function pickCandidate(channel, candidates, opts = {}) {
-  const list = (candidates || []).filter((a) => a && a.id !== undefined && !credentialDead(a));
+  const list = filterCandidatesByKey(channel,
+    (candidates || []).filter((a) => a && a.id !== undefined && !credentialDead(a)), opts.key);
   if (!list.length) return null;
   const byUid = new Map(list.map((a) => [uidOf(channel, a.id), a]));
   const uids = [...byUid.keys()];
@@ -425,6 +451,39 @@ function pickCandidate(channel, candidates, opts = {}) {
   }
 }
 
+/**
+ * 瞬时重试选号（P8-E）：Qoder 排队轮询在「全部账号都瞬时失败」后等一个短间隔
+ * 再试，刻意**绕过冷却过滤**（上游排队是请求级随机，冷却只是本地观测），但
+ * 必须保留在途帽与选号记账（pool.acquire / markPicked / sticky）——旧实现手工
+ * 构造 sel 不 acquire，finally 的 release 会把别的并发请求的名额误减掉。
+ *
+ * @param {string} channel
+ * @param {Array} candidates
+ * @param {{startIndex?:number, sessionKey?:string, key?:object}} [opts]
+ * @returns {{account:object, uid:string, sessionKey:string}|null}
+ */
+function pickRetryCandidate(channel, candidates, opts = {}) {
+  const list = filterCandidatesByKey(channel,
+    (candidates || []).filter((a) => a && a.id !== undefined && !credentialDead(a)), opts.key);
+  if (!list.length) return null;
+  const n = list.length;
+  const startRaw = Number.isInteger(opts.startIndex) ? opts.startIndex : 0;
+  const start = ((startRaw % n) + n) % n;
+  const sessionKey = opts.sessionKey || '';
+  const inFlightMax = inflightMaxOf(channel);
+  const now = Date.now();
+  for (let i = 0; i < n; i++) {
+    const account = list[(start + i) % n];
+    const uid = uidOf(channel, account.id);
+    if (pool.acquire(uid, inFlightMax ? { inFlightMax } : undefined)) {
+      markPicked(uid, now);
+      if (sessionKey) sticky.bind(sessionKey, uid);
+      return { account, uid, sessionKey };
+    }
+  }
+  return null;
+}
+
 /** 释放一次请求占用的在途名额（调用方 finally 里调；uid 无效时静默） */
 function release(uid) {
   try { pool.release(uid); } catch (e) { /* 释放失败不影响请求结果 */ }
@@ -443,7 +502,8 @@ function release(uid) {
  *   nextInMs 最早恢复的冷却剩余毫秒（没有可恢复的冷却时为 0）
  */
 function availability(channel, candidates, opts = {}) {
-  const list = (candidates || []).filter((a) => a && a.id !== undefined);
+  const list = filterCandidatesByKey(channel,
+    (candidates || []).filter((a) => a && a.id !== undefined), opts.key);
   const maxInFlight = Number(opts.inFlightMax) > 0 ? Number(opts.inFlightMax)
     : (inflightMaxOf(channel) || DEFAULTS.inFlightMax);
   const minMs = minIntervalMsOf(channel);
@@ -655,6 +715,7 @@ function fallbackLowestFloor(channel, candidates, opts = {}) {
 
 module.exports = {
   uidOf, sessionKeyOf, sessionKeyFor, systemTextOf, pickCandidate, availability, release, noteSuccess, noteError,
+  hasAccountAllowlist, filterCandidatesByKey, accountAllowlistError, pickRetryCandidate,
   clearModelBlock,
   noteCredits, creditsOf,
   // 策略读取器（离线验证与 /config 端点报当前生效策略用）

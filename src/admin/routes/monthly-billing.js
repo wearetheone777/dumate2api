@@ -12,6 +12,7 @@
 const { sendJSON } = require('../router');
 const reqlog = require('../../reqlog');
 const { CHANNELS } = require('../../channels');
+const { safeDecode } = require('../qs');
 
 function monthKey(ts) {
   const d = new Date(Number(ts) || 0);
@@ -72,7 +73,7 @@ function toCsv(rows) {
 
 function query(req) {
   const raw = String(req.url || '');
-  const q = (k) => decodeURIComponent((raw.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
+  const q = (k) => safeDecode((raw.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
   return {
     month: /^\d{4}-\d{2}$/.test(q('month')) ? q('month') : '',
     channel: CHANNELS.includes(q('channel')) ? q('channel') : '',

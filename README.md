@@ -24,7 +24,7 @@ Claude Code ──── Anthropic ────────┼──→ DuMate2A
 
 ## 特性
 
-- **三协议 + Responses** —— OpenAI / Anthropic / Google 全覆盖，含 Codex CLI 0.155+ 只认的 `responses` 线格式；流式输出、原生工具调用、图像输入、缓存命中用量全链路保真
+- **三协议 + Responses** —— OpenAI / Anthropic / Google 全覆盖，含 Codex CLI 0.155+ 只认的 `responses` 线格式；流式输出、原生工具调用、缓存命中用量全链路保真。图像输入**按通道不同**（一句「全链路保真」概括不住）：搭子 / TRAE 主链路 / WorkBuddy 走标准 `image_url` 透传，Qoder 转成它自己的 `imageUrls` dataURL 数组，千问办公只落到文本占位（上游 text 槽不收图）
 - **五通道前缀分流** —— 靠模型名前缀显式路由，未知前缀直接 400，不静默回落；另有 `qianfan/` 千帆原生透传（唯一支持 JSON mode 的端点）、`qwen-acp/` 千问 ACP 会话、`traebao/` TRAE 宝链路、`dm-auto-model/` 搭子自动三档
 - **零客户端依赖** —— 五条通道凭证均自持；千问与 Qoder 的签名是纯本地算法，WorkBuddy 的浏览器只是授权面，都不需要官方客户端常驻
 - **网关零第三方依赖** —— 只用 Node 内置模块（`playwright-core` 仅管理端浏览器登录器使用）
@@ -37,7 +37,7 @@ Claude Code ──── Anthropic ────────┼──→ DuMate2A
 **方式一：下载发行包（推荐）**——[Releases](https://github.com/wearetheone777/dumate2api/releases) 里的 `dumate2api-v<版本>.zip` 解压即跑，只需本机有 **Node 18+**（前端已构建、唯一运行期依赖 `playwright-core` 已打进包，不需要 git / pnpm）：
 
 ```bash
-unzip dumate2api-v2.5.0.zip && cd dumate2api-v2.5.0
+unzip dumate2api-v2.5.1.zip && cd dumate2api-v2.5.1
 ./start.sh              # macOS / Linux（Windows 双击 start.bat）
 ```
 
@@ -116,7 +116,7 @@ docker compose logs | grep -A3 "初始管理员"   # 首次启动的管理员口
 | 9081 | 管理端网页控制台 |
 | 18080 | TRAE OAuth 回环回调（compose 里默认注释：宿主端口空闲且浏览器与 Docker 同机时取消注释才有自动回调，否则登录时手动粘贴） |
 
-端口默认只绑宿主回环（`127.0.0.1:` 前缀），要局域网/公网访问改映射地址或上反向代理。鉴权强制开启——启动后在管理端「API Key」页签发，或设 `DUMATE2API_KEY`。
+端口默认只绑宿主回环（`127.0.0.1:` 前缀），要局域网/公网访问改映射地址或上反向代理。鉴权强制开启——启动后在管理端「API Key」页签发，或设 `DUMATE2API_KEY`。客户端用 `Authorization: Bearer`、`x-api-key` 或 Gemini SDK 默认的 `x-goog-api-key` 头都认（Google 官方 REST 的 `?key=` 查询参数也认；头优先）。
 
 - 数据（凭证、埋点、密钥）在 named volume `dumate2api-data`，升级镜像不丢；**凭证敏感，不要导出、不要打进镜像**
 - 容器内可用：五条通道全部功能 + 管理端。搭子走网页凭证；千问 / TRAE / Qoder / WorkBuddy 走 OAuth（WorkBuddy 是打开授权链接 + 服务端轮询，容器内照常可用）
@@ -187,9 +187,11 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 | `POST /v1/chat/completions` | 聊天补全（OpenAI） |
 | `POST /v1/responses` 或 `/responses` | Responses（Codex CLI） |
 | `POST /v1/messages` 或 `/messages` 或 `/api/v1/messages` | Anthropic Messages |
-| `POST .../count_tokens` | Anthropic token 估算（字符数 / 4，仅够客户端算预算） |
-| `GET /v1beta/models` / `POST .../generateContent` | Google Generative Language |
-| `GET /v1/models` / `GET /health` / `GET /v1/usage` | 模型列表 / 健康检查 / key 用量 |
+| `POST .../count_tokens` / `POST /v1beta/models/{model}:countTokens` | Anthropic / Google token 估算（字符数 / 4，本地计算、零计费，仅够客户端算预算） |
+| `GET /v1beta/models` / `GET /v1beta/models/{name}` / `POST ...:generateContent` / `POST ...:embedContent` / `POST ...:batchEmbedContents` | Google Generative Language（清单 / 单条 / 生成 / 嵌入——嵌入走 WorkBuddy `bge-m3`） |
+| `GET /v1/models` / `GET /v1/models/{id}` / `GET /health` / `GET /v1/usage` | 模型列表 / 单模型检索（带 `anthropic-version` 时返回 Anthropic Models 形状与分页）/ 健康检查 / key 用量 |
+
+> **9084 遗留入口（网页凭证独立网关）**：同名 OpenAI / Anthropic / Google 端点保持同口径——含 Anthropic Models API（`/v1/models` 带 `anthropic-version` 形状/分页与单模型检索）、Anthropic `count_tokens`、Google 清单/单模型/`:countTokens`、413/502 按协议错误封套、全站暂停与失败请求日志；Key 自查 `GET /v1/usage`（与 9080 同一份聚合与额度视图）；鉴权与模型清单/单取按 key 的 `channel` / `model_allowlist` / `region` 同口径过滤；它只打云端搭子通道（`cloud_upstream`），不含 Responses / 媒体 / 语音端点。
 
 **媒体与工具**（通道专属，语义互不抢）：
 
@@ -197,9 +199,10 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 |---|---|
 | `POST /v1/images/generations` · `/v1/audio/speech` · `/v1/videos/generations` | 搭子（生图 / TTS / 视频，异步任务自动轮询） |
 | `POST /v1/search/web` · `/v1/search/images` · `/v1/voice/polish` · `/v1/files/upload` | 千问（联网搜索 / 图搜 / 语音润色 / 附件上传） |
-| `POST /v1/search/agenttool` · `/v1/webfetch` · `/v1/embeddings` · `/v1/audio/transcriptions` | WorkBuddy（工具面） |
+| `POST /v1/search/agenttool` · `/v1/webfetch` · `/v1/embeddings` | WorkBuddy（工具面） |
+| `POST /v1/audio/transcriptions` | **双通道**：`model` 以 `dumate-asr` / `dumate:` 开头走搭子 ASR，其余（缺省、`whisper-1`）仍走 WorkBuddy——保持既有调用方零改动 |
 
-管理端「媒体与搜索」页为前三组提供免 key 试调入口（与聊天测试台同定位，消耗真实额度）。
+管理端「媒体与搜索」页为**生图 / TTS / 视频 / ASR（搭子）+ 联网搜索 / 图搜（千问）** 这六个卡片提供免 key 试调入口（与聊天测试台同定位，走管理端登录态、真实消耗积分）；语音润色与附件上传目前没有卡片——前者真机 401（上游按账号/灰度开放），后者的 `file_uuid` 需 ACP 会话下发，闭环未成。
 
 ## 管理端
 

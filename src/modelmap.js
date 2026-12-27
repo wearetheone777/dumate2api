@@ -232,7 +232,7 @@ function reset() {
 // direct_inference_model_specs 拒绝非 claude-* 名，真实模型只出现在 label 里）。
 // 按 **key 的通道** 把路由名解析成带前缀的网关模型名——一个 profile 配一把
 // 通道 key，同样的 claude-sonnet-5 在 qoder key 下落 Qwen3.8-Flash、在搭子
-// key 下落 L0。映射表与 cc-switch 四个 9082 provider 的 env 档位一一对应。
+// key 下落 L0。映射表与 cc-switch 四个网关 provider（均指 9080）的 env 档位一一对应。
 // key 没绑通道时不解析（返回 null 走原 fallback）——不限通道的 key 配哪个
 // profile 都可能，替它选通道等于编造。
 const CLAUDE_ROUTES = {

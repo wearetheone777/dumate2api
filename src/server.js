@@ -2,8 +2,16 @@
 const http = require('http');
 const { discoverPort, verifyPort } = require('./discovery');
 const { mapModel, anthropicToOpenAI, openAIToAnthropic, mapFinishReason } = require('./anthropic');
-const { googleToOpenAI, openAIToGoogle, translateStreamToGoogle } = require('./google');
+const { anthErrorType, wantsAnthropicErrorShape } = require('./anthropic-error');
+const { isAnthropicModelsRequest, toAnthropicModel, anthropicModelErrorBody, sliceAnthropicModels } = require('./anthropic-models');
+const { estimateTokens, estimateAnthropicTokens } = require('./anthropic-count');
+const { googleErrorBody, googleErrorStatus, isGooglePath, gatewayErrorBody, routeGroupErrorBody, upstreamErrorBody, rateLimitSourceHeaders } = require('./protocol-error');
+const { buildKeyUsage } = require('./key-usage');
+const { googleToOpenAI, openAIToGoogle, translateStreamToGoogle, estimateGoogleTokens,
+  normalizeEmbedModel, parseGoogleEmbedRequest, openAIEmbedToGoogle, toGoogleModel } = require('./google');
 const { responsesToOpenAI, openAIToResponse, translateStreamToResponses } = require('./responses');
+// P21-1：首帧前的 1xx 保活（与 P20 在 google.js 的实现同一判据，共享 safeInfo）
+const { startInfoKeepalive, startDeferredInfoKeepalive } = require('./sse-write');
 const images = require('./images');
 const dumateCaps = require('./dumate-caps');
 // 搭子思考档位归一化（2026-11-15 融合 P0-2）：把 2026-10-30 起被剥掉的
@@ -22,6 +30,14 @@ const dumatePoints = require('./dumate-points');
 const serviceIdentity = require('./service-identity');
 // 上游限流等待头（2026-12-17 P0-1）：guard-retry-after-ms / retry-after 单一解析
 const { retryHeadersFromResponse } = require('./retry-after');
+// 直连通道失败的协议封套与安全发送（P16）：Anthropic/Google 各回自己的形状，
+// 且已发头时不再 writeHead（旧的 sendJSON 会抛 ERR_HTTP_HEADERS_SENT）。
+const { directErrorResponse, safeSendErrorJSON } = require('./direct-error');
+// P18-3：上游 2xx + 合法 JSON 但没有内容载体字段的判据（P17 建，9084 与 fallback-web 已接）
+const upstreamShape = require('./upstream-shape');
+// 仅测试可用的直连失败注入（env 未设时零行为变化），见 src/direct-fail-inject.js
+const directFailInject = require('./direct-fail-inject');
+const { intEnv } = require('./env-num');
 
 // 按通道选用预算策略。收敛在这里而不是在四个调用点各写一遍 if——
 // 分开写必然漂移（曾经就漏了千问，导致小预算直接截断正文）。
@@ -147,7 +163,7 @@ function regionParamOf(req) {
 function startLagMonitor() {
   if (process.env.DUMATE_LAG_MONITOR === '0') return;
   const EXPECTED = 1000;
-  const WARN_MS = parseInt(process.env.DUMATE_LAG_WARN_MS || '2000', 10);
+  const WARN_MS = intEnv('DUMATE_LAG_WARN_MS', 2000, { min: 1 });
   let last = Date.now();
   const timer = setInterval(() => {
     const now = Date.now();
@@ -166,7 +182,8 @@ function startLagMonitor() {
  * **存在的理由**：客户端中途断连、或上游出错后收尾逻辑仍想补发事件时，
  * `res.write()` 会抛 ERR_STREAM_WRITE_AFTER_END / ERR_STREAM_DESTROYED。
  * 流式 res 的 'error' 事件若没有监听者就是**未捕获异常，直接把网关进程打挂**
- * （9082 整个退出，不是单个请求失败）——这是踩过的坑，见 CLAUDE.md。
+ * （9082 整个退出，不是单个请求失败；9082 为旧开发端口，2026-11 起统一
+ * 9080/9081，下同不再标注）——这是踩过的坑，见 CLAUDE.md。
  * 所以所有写入都必须先查 `writableEnded/destroyed`。
  */
 function makeSSEWriter(res) {
@@ -350,6 +367,9 @@ async function handleDirectChannel(req, res, payload, route, ctx) {
   };
 
   try {
+    // P16-1：仅测试可用的失败注入（env 未设时立即返回，生产行为不变）。
+    // 必须在 provider 选号之前抛——测的是分发后的收尾，不是某个 provider 的凭证状态。
+    directFailInject.maybeThrow(route, payload);
     // TRAE 宝身份标记（2026-11-03）：resolve() 把 `traebao/` 前缀剥掉后才到
     // provider 手里，send() 靠 payload.model 认不出身份——显式经 opts 传。
     if (route.personalAssistant) req._personalAssistant = true;
@@ -559,8 +579,13 @@ async function handleDirectChannel(req, res, payload, route, ctx) {
           // 按 res._logged 去重——先 done 再单独调一次带 error 的 logRequest
           // 会被静默丢掉，于是所有直连通道的错误在埋点里都是 err 为空。
           done(null, status, { error: e.message });
+          // P18-2：封套必须跟请求协议走。旧实现固定回 OpenAI 的 {error:{message,type}}，
+          // Google 客户端拿不到数字 code / status（会当成不可重试），Anthropic 也少了
+          // type:'error'。与 respondDirectError 同源（directErrorResponse 是唯一实现），
+          // 顺带把 429 的 Retry-After 一起带上。
           try {
-            sendJSON(res, status, { error: { message: e.message, type: 'api_error' } });
+            const out = directErrorResponse(req, status, e.message, e.retryAfterMs);
+            safeSendErrorJSON(res, out, sendJSON);
           } catch (e2) { /* 已结束 */ }
           return;
         }
@@ -613,16 +638,25 @@ async function handleDirectChannel(req, res, payload, route, ctx) {
 function respondDirectError(req, res, startedAt, info, e) {
   const status = (e && e.statusCode) || 502;
   const message = (e && e.message) || 'upstream error';
-  logRequest(req, res, startedAt, info, status, null, { error: message });
+  // 429 的来源（issue #35）：直连通道的 429 有两种成因——池选号失败（本次没出网，
+  // 网关挡的 → 'gateway'）与上游限流翻译（上游回了限流 → 'upstream'）。provider
+  // 在构造 429 时已把 `rateLimitSource` 标在错误上，这里透传给封套与埋点。
+  const rls = (status === 429 && e && e.rateLimitSource) ? e.rateLimitSource : '';
+  logRequest(req, res, startedAt, info, status, null, {
+    error: message,
+    ...(rls ? { rate_limit_source: rls } : {}),
+  });
   // 429 必须带 Retry-After：上游限流时**自己说了要等多久**
   // （retryAfterSeconds / waitTime，见 upstream-errors.throttleRetryMs）。
   // 不带给客户端，它就只能盲退避——退不够会再撞一次限流（加深冷却），
   // 退过头则白白拉长用户等待。Codex / Claude Code 都认这个头。
-  const ra = Number(e && e.retryAfterMs);
-  const extra = status === 429 && ra > 0
-    ? { 'Retry-After': String(Math.ceil(ra / 1000)) }
-    : null;
-  return sendJSON(res, status, { error: { message, type: 'api_error' } }, extra);
+  // P16-1：封套必须跟请求协议走。旧实现固定回 OpenAI 形状，导致
+  //   - Anthropic 路径（/v1/messages）没有 `type:'error'` 与 `error.type`，客户端无法判重试；
+  //   - Google 路径（/v1beta）没有数字 `code` 与 `status`，Gemini SDK 无法判可重试。
+  // 封套与 Retry-After 都走 protocol-error 的单一实现（与其它上游失败出口同源）。
+  // P16-3：headersSent 后 safeSendErrorJSON 只收尾、不再 writeHead（旧代码在这里抛错）。
+  const out = directErrorResponse(req, status, message, e && e.retryAfterMs, rls);
+  return safeSendErrorJSON(res, out, sendJSON);
 }
 
 /**
@@ -662,6 +696,17 @@ async function dispatchDirect(req, res, payload, route, ctx) {
       r = router.resolve(members[i]);
       if (r.error) {
         noteGroupSkip(req, g.name, members[i], r.error);
+        continue;
+      }
+      // P8-A：运行时换成员同样要过 Key 约束；非直连成员不能交给
+      // handleDirectChannel（那边按 channel 选 provider，dumate 会兜底成
+      // qwenwork——错通道 + 错模型名）。
+      if (!r.target || r.target.direct !== true) {
+        noteGroupSkip(req, g.name, members[i], '非直连成员，运行时换成员不支持');
+        continue;
+      }
+      if (req._apiKey && !keysvc.keyAllowsTarget(req._apiKey, { model: members[i], channel: r.channel || '' })) {
+        noteGroupSkip(req, g.name, members[i], `key_${keysvc.keyTargetReason(req._apiKey, { model: members[i], channel: r.channel || '' })}`);
         continue;
       }
       // **必须把 payload 的模型名也换掉**：入口在分发前已经把 payload.model
@@ -709,7 +754,11 @@ function noteGroupSkip(req, name, member, reason) {
 // callback 只允许被调用一次：上游 socket 出错（含客户端主动 destroy）时
 // Node 会同时触发 error 与后续事件，重复调用会让响应被写两次、
 // 客户端永久挂在半开的流上（表现为「输出突然停止」）。
-const UPSTREAM_TIMEOUT_MS = parseInt(process.env.DUMATE_UPSTREAM_TIMEOUT_MS || '600000', 10);
+const UPSTREAM_TIMEOUT_MS = intEnv('DUMATE_UPSTREAM_TIMEOUT_MS', 600000, { min: 1 });
+// P22-2：客户端中途断开后「继续把上游读干净」的上限。读干净是为了拿到真实
+// usage（上游已经按它扣过费，额度桶不能漏这一发）；但半开的上游不该被挂到
+// 600s 的上游超时上，到点 destroy 会走既有的 aborted/error 收尾。
+const CLIENT_GONE_DRAIN_MS = intEnv('DUMATE_CLIENT_GONE_DRAIN_MS', 60000, { min: 1000 });
 
 function forwardToUpstream(portOrTarget, path, method, headers, body, callback) {
   let settled = false;
@@ -786,10 +835,30 @@ function forwardToUpstream(portOrTarget, path, method, headers, body, callback) 
 function forwardWithFallback(portOrTarget, path, method, headers, body, clientReq, callback) {
   const t = (typeof portOrTarget === 'object' && portOrTarget !== null)
     ? portOrTarget : null;
+  // P21-1：**整段等待期**的 1xx 保活。这条路上首帧前的静默可能极长——桌面链路
+  // 连不上（探测窗口）→ 回落网页凭证池 → 池里长思考/多账号轮换 → 上游首字节，
+  // 期间一个字节都不写（回调要等 ready 才被调用）。客户端与中间代理按空闲超时
+  // 断连时，网关连头都还没发，客户端只看到「空连接」。
+  // P21 只在请求体声明 stream 时起，理由是「非流式客户端对 1xx 的兼容性不值得赌」。
+  // P22-1 用实测把这条取舍改了一半：非流式同样整包等待，历史账本里有真实样本
+  // ms=50641 / first_token_ms=50640（50.6 秒零字节），远超常见的 30–60s 头超时。
+  // 于是非流式也补，但走 startDeferredInfoKeepalive 的**延迟窗口**（默认 3s）：
+  // 快请求（实测 p50 1.4s / p90 3.7s）在窗口内就返回、一个 1xx 都不发，兼容性面
+  // 收窄到「本来就要被超时掐断的那一小截」。
+  // 自停由 startInfoKeepalive 内部判（headersSent / 连接已收 / HTTP/1.0），
+  // 所以这里不必在每一条 callback 分支里收尾。
+  if (clientReq && clientReq._res) {
+    let wantsStream = false;
+    try { wantsStream = !!(JSON.parse(body) || {}).stream; } catch (e) { wantsStream = false; }
+    if (wantsStream) startInfoKeepalive(clientReq._res);
+    else startDeferredInfoKeepalive(clientReq._res);
+  }
   const isDumate = !t || t.id === 'dumate';
 
   const useWebFallback = (parsedBody) => {
     const { emitter, done, ready, flush } = webFallback.callWebPool(parsedBody, {
+      // P8-C：账号白名单随请求下传到池
+      ...(clientReq && clientReq._apiKey ? { key: clientReq._apiKey } : {}),
       // 账号在池子选中时就回填（早于流结束），供埋点记录「实际用了哪个」。
       // 多账号轮询下只有池子知道，在埋点处猜必然是错的。
       onAccount: (name) => { if (name && clientReq) clientReq._upstreamAccount = String(name); },
@@ -895,6 +964,7 @@ function readBodyBuffer(req, maxBytes) {
       size += c.length;
       if (size > maxBytes) {
         req._bodyTooLarge = true;
+        req._bodyBytesRead = size; // P14-2：413 前的等待预算要用（见 body-limit.tooLargeWaitMs）
         chunks.length = 0;
         finish(null);
         try { req.resume(); } catch (e) { /* 已结束 */ }
@@ -909,8 +979,10 @@ function readBodyBuffer(req, maxBytes) {
       }
       chunks.push(c);
     });
-    req.on('end', () => finish(Buffer.concat(chunks)));
-    req.on('error', () => finish(Buffer.concat(chunks)));
+    // P15-1：同 readBody，请求正常收尾后清掉后台排空计时器
+    const clearDrain = () => { if (drainTimer) { clearTimeout(drainTimer); drainTimer = null; } };
+    req.on('end', () => { clearDrain(); finish(Buffer.concat(chunks)); });
+    req.on('error', () => { clearDrain(); finish(Buffer.concat(chunks)); });
   });
 }
 
@@ -918,22 +990,47 @@ function readBodyBuffer(req, maxBytes) {
 // 统一 OpenAI 形状即可（客户端只看状态码）。
 // **多带 `Connection: close`**：超限时我们并不保证把上传读完（只排空很短一段），
 // 长连接继续复用会让下一请求落在半截的流上；显式关闭最省事也最诚实。
-function sendBodyTooLarge(res) {
-  return sendJSON(res, 413, { error: { message: 'Request body too large', type: 'invalid_request_error' } },
+async function sendBodyTooLarge(res, req, path) {
+  // P15-1：**先补回请求对象与路径**——res.req 是 Node 自带的关联 IncomingMessage，
+  // 漏传 req 的调用方（P14-2 只改了函数体，多个 sendBodyTooLarge(res) 调用点没传 req）
+  // 会让 waitForTooLargeDrain(undefined) 立刻放行，等于回到「不等排空就 413 + 关连接」，
+  // 客户端拿到 ECONNRESET 而不是 413。这里双保险：调用点全部显式传 req，函数内再兜底。
+  if (!req && res && res.req) req = res.req;
+  if (!path && req && req.url) path = String(req.url).split('?')[0];
+  // P14-2：不再用固定 100ms —— 按 Content-Length 剩余量给预算（剩得少就等它推完，
+  // 否则关连接时入站缓冲还有未读字节，内核 RST 会把 413 吞掉变 ECONNRESET）
+  await bodyLimit.waitForTooLargeDrain(req);
+  const message = 'Request body too large';
+  if (req && path && wantsAnthropicErrorShape(req, path)) {
+    return sendJSON(res, 413, {
+      type: 'error',
+      error: { type: anthErrorType(413, message), message },
+    }, { Connection: 'close' });
+  }
+  if (isGooglePath(path)) {
+    return sendJSON(res, 413, googleErrorBody(413, message), { Connection: 'close' });
+  }
+  return sendJSON(res, 413, { error: { message, type: 'invalid_request_error' } },
     { Connection: 'close' });
 }
 
 // 入站 JSON 统一解析（P1-2）：实现在 src/inbound-json.js（9080/9084 共用）。
 const { parseJsonBody, invalidJsonMessage } = require('./inbound-json');
+const { validateAnthropicBody, validateOpenAIBody, validateResponsesBody, validateGoogleBody } = require('./inbound-shape');
 
 // 非流式上游响应的累积上限（审计 P1-1b）：上游半信任，流量不可控，
 // 无限 `data += c` 等于把上游（或中间人）的输出全部吃进内存。
 // 默认 64MB，DUMATE_MAX_UPSTREAM_MB 可调。超限后停止累积、继续读干净，
 // 由调用方回 502。
-const MAX_UPSTREAM_BYTES = Math.max(1, parseInt(process.env.DUMATE_MAX_UPSTREAM_MB || '64', 10)) * 1024 * 1024;
+const MAX_UPSTREAM_BYTES = bodyLimit.maxUpstreamBytes();
 
-function sendUpstreamTooLarge(res) {
-  return sendJSON(res, 502, { error: { message: 'Upstream response too large', type: 'api_error' } });
+function sendUpstreamTooLarge(res, req, path) {
+  const message = 'Upstream response too large';
+  if (req && path && wantsAnthropicErrorShape(req, path)) {
+    return sendJSON(res, 502, { type: 'error', error: { type: anthErrorType(502, message), message } });
+  }
+  if (isGooglePath(path)) return sendJSON(res, 502, googleErrorBody(502, message));
+  return sendJSON(res, 502, { error: { message, type: 'api_error' } });
 }
 
 // 收全上游响应体后回调一次。end / aborted / error 三路都以同一入口收尾，
@@ -997,6 +1094,14 @@ function noteSessionKey(req, payload) {
 function logRequest(req, res, startedAt, info, status, usage, extra) {
   if (res._logged) return;
   res._logged = true;
+  // P21-2：客户端主动中断的生命周期是「上游还在跑、下游已经走了」，流式翻译器
+  // 收尾时会带着 200 来记一行。口径定为**单列**（499 + client_cancelled）：
+  // 不进成功、也不进失败（客户端取消不是网关失败），计费仍按上游真实 usage。
+  // 只改写「原本会被记成成功」的；已经是 4xx/5xx 的保持原样（失败原因更具体）。
+  if (req._clientGone && !(Number(status) >= 400)) {
+    status = 499;
+    extra = { ...(extra || {}), error: 'client_cancelled' };
+  }
   const u = usage || { input: 0, output: 0, total: 0 };
   const h = req.headers || {};
   const ts = Date.now();
@@ -1246,11 +1351,23 @@ function enforceImageBudget(req, res, payload, ctx) {
     ? `图片超限：第 ${verdict.oversize[0].n} 张 ${imageBudget.human(verdict.oversize[0].bytes)} > ${imageBudget.human(lim.maxBytes)}`
     : `图片超限：合计 ${imageBudget.human(verdict.stats.bytes)} > ${imageBudget.human(lim.maxTotalBytes)}`;
   logGateReject(req, res, startedAt, info, 413, req._channel || '', short);
-  return sendJSON(res, 413, {
-    error: {
-      message: verdict.message,
-      type: 'invalid_request_error',
-      code: verdict.code,
+  // P19-1：两处都是真缺陷。
+  //   ① 封套必须跟请求协议走——旧实现固定回 OpenAI 的 {error:{message,type,...}}，
+  //      Anthropic 客户端（Claude Code）读不到 type:'error' / error.type，判不出这
+  //      不是「重试就好」的错；Google 客户端读不到数字 code/status。
+  //      统一交给 protocol-error 的单一实现（与其它 413 出口同源）。
+  //   ② **必须返回 true**：旧写法 return sendJSON(...) 返回的是 undefined，
+  //      调用方的 if (enforceImageBudget(req, res, ...)) return; 判假 → 413 发出后
+  //      请求继续打到上游、再写第二次响应。在 /v1/messages 非流式路径上第二次发送
+  //      抛 ERR_HTTP_HEADERS_SENT，且它发生在 collectAndFinish 的回调里——
+  //      同函数的 catch 又补发一次、再抛一次没人接，**整个网关进程退出**
+  //      （2026-12-25 探针实测：一个超限图片请求之后，下一条请求拿到 ECONNRESET，
+  //      子进程 exit 1）。其它协议路径同样是「双响应」，只是不崩。
+  const out = gatewayErrorBody(req, req.url || '', 413, {
+    message: verdict.message,
+    code: verdict.code,
+    oaiType: 'invalid_request_error',
+    extra: {
       images: {
         count: verdict.stats.count,
         inline: verdict.stats.dataCount,
@@ -1262,66 +1379,42 @@ function enforceImageBudget(req, res, payload, ctx) {
       },
     },
   });
+  sendJSON(res, out.status, out.body);
+  return true;
 }
 
 // ==================== OpenAI Compatible Endpoints ====================
 
 /**
- * Key 自查用量（M3，workbuddy-manager 出处）：GET /v1/usage
- *
- * 下游 Key 使用方用自己的 key 查「这个 key 用了多少」。聚合自
- * requests.jsonl（reqlog），窗口 today / 7d / 30d；quota 如实 null——
- * Key 配额维度（上限×重置周期）还没实现，null 与 0 含义不同。
- *
- * 安全红线：响应里绝不出现 hash 与 plain（自查端点不会把明文 key 还给
- * 调用方——req._apiKey 里两者都在，必须手工挑字段）。
+ * Key 自查用量（M3）：GET /v1/usage。实现在共享模块 src/key-usage.js
+ * （9080 / 9084 共用同一份聚合与额度视图，P13-1）。
  */
 async function handleKeyUsage(req, res) {
-  const key = req._apiKey || null;
-  const keyId = key && key.id != null ? key.id : null;
-  if (keyId == null) {
-    return sendJSON(res, 401, { error: { message: 'Invalid or missing API key', type: 'authentication_error', code: 'unknown_key' } });
-  }
-  // 全量读（requests.jsonl 有 32MB 轮转兜底）后按 key 过滤聚合。
-  // 自查是低频动作，整文件扫描可接受；高频化再做 usage-agg 的持久桶
-  const { rows } = reqlog.read({ limit: 0, filter: (r) => r && r.key_id === keyId });
-  const now = Date.now();
-  const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
-  const windows = [
-    { name: 'today', since: dayStart.getTime() },
-    { name: '7d', since: now - 7 * 86400000 },
-    { name: '30d', since: now - 30 * 86400000 },
-  ];
-  const aggregate = (since) => {
-    const hit = rows.filter((r) => Number(r.ts) >= since);
-    const out = {
-      requests: hit.length,
-      failed: hit.filter((r) => Number(r.status) >= 400).length,
-      input_tokens: hit.reduce((s, r) => s + (Number(r.input_tokens) || 0), 0),
-      output_tokens: hit.reduce((s, r) => s + (Number(r.output_tokens) || 0), 0),
-      total_tokens: hit.reduce((s, r) => s + (Number(r.total_tokens) || 0), 0),
-    };
-    // 最近一次请求时刻：对账时回答「这个 key 还活着吗」
-    out.last_request_at = hit.length ? Math.max(...hit.map((r) => Number(r.ts) || 0)) : null;
-    return out;
-  };
-  return sendJSON(res, 200, {
-    key: {
-      id: keyId,
-      name: key.name || '',
-      enabled: key.enabled !== false,
-      channel: key.channel || null,
-      region: key.region || null,
-      expires_at: key.expires_at || null,
-    },
-    usage: Object.fromEntries(windows.map((w) => [w.name, aggregate(w.since)])),
-    quota: null,
-    quota_note: 'Key 配额维度未实现（上限×重置周期）——quota 恒 null，与「没有消耗」区分',
-    generated_at: now,
-  });
+  const out = await buildKeyUsage(req);
+  return sendJSON(res, out.status, out.body);
 }
 
-async function handleOpenAIModels(req, res) {
+// ==================== 模型清单（单一事实源）====================
+//
+// `/v1/models` 与 `/v1beta/models` 共用这一个构建函数。以前 /v1beta/models 是
+// 硬编码的 4 个名字（`models/glm-5` + 三个 proxy 别名），而 /v1/models 那 300 行
+// 已经把五通道、路由组、清单名、可用性探针判死、hiddenModels 全算过一遍——
+// 两份清单各自维护的结果就是「Google 形态客户端（含 SDK 自动列模型）看到的
+// 目录是错的」：实际能用的五通道一个不列，列出来的两个还只是别名。
+//
+// 刻意**不**在这里做的两件事：
+//   - 不做协议形状转换（OpenAI 的 {id} / Google 的 {name:'models/x'} 各自在
+//     handler 里转）。清单内容只有一份，形状由各协议的规范决定。
+//   - 不裁字段。`realOf`/`dumate`/`metaSource` 这些是本仓给 cc-switch 加的
+//     扩展字段，Google 侧用不到但不冲突，统一在出口映射时丢掉。
+//
+// @param {{apiKey?:object, apiKeyChannel?:string, dropIds?:Set<string>}} [opts]
+//   `apiKey` = 当前请求的 key（P4 批 B 项）：按它的通道绑定 / model_allowlist /
+//     region 过滤，与 keys.validate 同一判据——受限 key 不该在清单里看到选了必 403
+//     的模型；单模型检索同口径（被过滤的名字取不到，回 404）。
+//   `apiKeyChannel` = 兼容旧调用形态（只传通道）；`apiKey` 里的 channel 优先语义相同
+//   `dropIds` = 显式不列的调用名（用于「本协议入口接不住」的伪模型）
+async function buildModelRows(opts = {}) {
   // 条目来自 modelmap（可经管理端编辑），不再硬编码：
   // 之前这里的列表与 anthropic.js 的 MODEL_MAP 各写一份，会各自漂移。
   const cfg = modelmap.load();
@@ -1425,14 +1518,27 @@ async function handleOpenAIModels(req, res) {
   // 就用哪条，**`route_group` 字段如实列出成员顺序**，让客户端知道这是「择优」。
   try {
     const routeGroups = require('./route-groups');
+    const groupKey = opts.apiKey || null;
     for (const g of routeGroups.Load().groups) {
+      let members = [...g.members];
+      // P8-A：清单与鉴权同口径——按 Key 约束收窄组内成员；没有允许成员就不列。
+      if (groupKey) {
+        members = members.filter((member) => {
+          try {
+            const r = require('./upstream-router').resolve(member);
+            if (r.error) return false;
+            return keysvc.keyAllowsTarget(groupKey, { model: member, channel: r.channel || '' });
+          } catch (e) { return false; }
+        });
+        if (!members.length) continue;
+      }
       data.push({
         id: g.name,
         object: 'model',
         created,
         owned_by: 'dumate-proxy',
-        name: `路由组（按可用性择优：${g.members.join(' → ')}）`,
-        route_group: { members: [...g.members] },
+        name: `路由组（按可用性择优：${members.join(' → ')}）`,
+        route_group: { members },
       });
     }
   } catch (e) { /* 组配置坏掉不能让列表失败 */ }
@@ -1609,14 +1715,87 @@ async function handleOpenAIModels(req, res) {
   // 列表里选了别的通道的模型，请求时才撞 403，体验割裂。未绑定/未开鉴权
   // 时维持全量（现状）。qianfan/ 的通道归属是 dumate（同一份凭证），所以
   // dumate key 的列表里带 qianfan-raw 分组。
-  if (req._apiKey && req._apiKey.channel) {
-    const bound = req._apiKey.channel;
+  const key = opts.apiKey || null;
+  const bound = opts.apiKeyChannel || (key && key.channel) || '';
+  const allowlist = key && Array.isArray(key.model_allowlist)
+    ? key.model_allowlist.map((s) => String(s).trim()).filter(Boolean) : [];
+  const keyRegion = key && (key.region === 'intl' || key.region === 'cn') ? key.region : '';
+  if (bound || allowlist.length || keyRegion) {
+    const channels = require('./channels');
     data = data.filter((m) => {
-      try { return (require('./upstream-router').resolve(m.id).channel || '') === bound; }
-      catch (e) { return false; }
+      // 路由组行：构建时已按同一 Key 约束收窄成员（组名 resolve 会落 dumate，
+      // 再按组名判一次会把 qoder key 可走的组误滤掉）。
+      if (m.route_group) return true;
+      let ch = null;
+      try { ch = require('./upstream-router').resolve(m.id).channel || ''; }
+      catch (e) { ch = null; }
+      if (bound && ch !== bound) return false;
+      // 模型白名单：复用 keys.modelMatches（* / ? 通配、大小写不敏感），
+      // 与 validate 同一判据，不在这里再写一份 glob
+      if (allowlist.length && !keysvc.modelMatches(allowlist, m.id)) return false;
+      // 区域绑定：空 regions = 纯国内产品（intl key 用不了），与 validate 的
+      // CN_ONLY_CHANNELS 同源；通道判不出时不按区域误杀（validate 同样跳过）
+      if (keyRegion && ch) {
+        const regs = channels.regionsOf(ch);
+        if (keyRegion === 'intl' && !regs.includes('intl')) return false;
+        if (keyRegion === 'cn' && regs.length && !regs.includes('cn')) return false;
+      }
+      return true;
     });
   }
-  sendJSON(res, 200, { object: 'list', data });
+  // 显式剔除：某些调用名在本协议入口没有对应处理器（见 buildModelRows 调用方）
+  if (opts.dropIds && opts.dropIds.size) {
+    data = data.filter((m) => !opts.dropIds.has(String(m.id)));
+  }
+
+  return data;
+}
+
+function sendAnthropicModelError(res, status, message) {
+  return sendJSON(res, status, anthropicModelErrorBody(status, message));
+}
+
+async function handleOpenAIModels(req, res) {
+  const data = await buildModelRows({
+    apiKey: req._apiKey || null,
+  });
+  if (!isAnthropicModelsRequest(req)) {
+    return sendJSON(res, 200, { object: 'list', data });
+  }
+  const r = sliceAnthropicModels(req, data);
+  if (r.error) return sendAnthropicModelError(res, 400, r.error);
+  return sendJSON(res, 200, r.page);
+}
+
+// 单模型检索（P3 批 B 项 + P4 批 A 项）：`GET /v1/models/{id}`。
+// 返回的就是 /v1/models 清单里的同一条（同一个 buildModelRows 输出）——
+// hiddenModels / 可用性判死 / key 通道绑定自然同口径，不另写一份判据。
+// 带 `anthropic-version` 时回 Anthropic Model 形状 / Anthropic 错误封套。
+async function handleOpenAIRetrieveModel(req, res, rawId) {
+  const anth = isAnthropicModelsRequest(req);
+  let id;
+  try { id = decodeURIComponent(rawId); } catch (e) {
+    if (anth) return sendAnthropicModelError(res, 400, '模型 id 的百分号编码不合法');
+    return sendJSON(res, 400, {
+      error: { message: '模型 id 的百分号编码不合法', type: 'invalid_request_error', code: 'invalid_model_id' },
+    });
+  }
+  const rows = await buildModelRows({
+    apiKey: req._apiKey || null,
+  });
+  const hit = rows.find((m) => String(m.id) === id);
+  if (!hit) {
+    if (anth) return sendAnthropicModelError(res, 404, `model: ${id}`);
+    return sendJSON(res, 404, {
+      error: {
+        message: `The model '${id}' does not exist`,
+        type: 'invalid_request_error',
+        param: 'model',
+        code: 'model_not_found',
+      },
+    });
+  }
+  return sendJSON(res, 200, anth ? toAnthropicModel(hit) : hit);
 }
 
 // ==================== 媒体端点（搭子的工具接口）====================
@@ -1628,7 +1807,7 @@ async function handleImageGenerations(req, res) {
   req._logPath = '/v1/images/generations';
   req._channel = 'dumate';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   let body;
   const pb = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pb.err) {
@@ -1663,7 +1842,7 @@ async function handleVideo(req, res) {
   req._logPath = '/v1/videos/generations';
   req._channel = 'dumate';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   let body;
   const pb = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pb.err) {
@@ -1691,7 +1870,7 @@ async function handleSpeech(req, res) {
   req._logPath = '/v1/audio/speech';
   req._channel = 'dumate';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   let body;
   const pb = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pb.err) {
@@ -1775,6 +1954,7 @@ async function handleTranscriptionsDispatch(req, res) {
       require('./dumate-audio').MAX_WAV_BYTES + 64 * 1024,
     ));
     if (raw == null) {
+      await bodyLimit.waitForTooLargeDrain(req); // P14-2：先等请求体走完再关（同 sendBodyTooLarge）
       return sendJSON(res, 413, {
         error: { message: '音频超过上限', type: 'invalid_request_error', code: 'audio_too_large' },
       }, { Connection: 'close' });
@@ -1807,6 +1987,7 @@ async function handleWorkbuddyTranscriptions(req, res, startedAtIn, parsedPart) 
     // utf8 字符串路径会打碎音频字节
     const raw = await readBodyBuffer(req, wbAudio.MAX_AUDIO_BYTES + wbAudio.ASR_BODY_SLACK);
     if (raw == null) {
+      await bodyLimit.waitForTooLargeDrain(req); // P14-2：同 sendBodyTooLarge
       return sendJSON(res, 413, {
         error: { message: '音频超过 3MB 上游上限（请求体含 multipart 分帧余量 64KiB）', type: 'invalid_request_error', code: 'audio_too_large' },
       }, { Connection: 'close' });
@@ -1867,6 +2048,7 @@ async function handleDumateTranscriptions(req, res, startedAt, parsedPart) {
   if (!part) {
     const raw = await readBodyBuffer(req, dumateAudio.MAX_WAV_BYTES + 64 * 1024);
     if (raw == null) {
+      await bodyLimit.waitForTooLargeDrain(req); // P14-2：同 sendBodyTooLarge
       return sendJSON(res, 413, {
         error: { message: '音频超过 60 秒上限（16k 单声道 PCM16 约 1.92MB）', type: 'invalid_request_error', code: 'audio_too_large' },
       }, { Connection: 'close' });
@@ -1943,7 +2125,7 @@ async function handleWebSearch(req, res) {
   req._logPath = '/v1/search/web';
   req._channel = 'qwenwork';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   let body;
   const pb = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pb.err) {
@@ -1973,7 +2155,7 @@ async function handleVoicePolish(req, res) {
   req._logPath = '/v1/voice/polish';
   req._channel = 'qwenwork';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   let body;
   const pb = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pb.err) {
@@ -2001,7 +2183,7 @@ async function handleImageSearch(req, res) {
   req._logPath = '/v1/search/images';
   req._channel = 'qwenwork';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   let body;
   const pb = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pb.err) {
@@ -2029,7 +2211,7 @@ async function handleWorkbuddySearch(req, res) {
   req._logPath = '/v1/search/agenttool';
   req._channel = 'workbuddy';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   const pb = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pb.err) {
     return sendJSON(res, 400, { error: { message: invalidJsonMessage(pb), type: 'invalid_request_error' } });
@@ -2056,7 +2238,7 @@ async function handleWorkbuddyFetch(req, res) {
   req._logPath = '/v1/webfetch';
   req._channel = 'workbuddy';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   const pb = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pb.err) {
     return sendJSON(res, 400, { error: { message: invalidJsonMessage(pb), type: 'invalid_request_error' } });
@@ -2080,7 +2262,7 @@ async function handleWorkbuddyEmbeddings(req, res) {
   req._logPath = '/v1/embeddings';
   req._channel = 'workbuddy';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   const pb = parseJsonBody(bodyStr);
   if (pb.err) {
     return sendJSON(res, 400, { error: { message: invalidJsonMessage(pb), type: 'invalid_request_error' } });
@@ -2108,7 +2290,7 @@ async function handleFileUpload(req, res) {
   req._logPath = '/v1/files/upload';
   req._channel = 'qwenwork';
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   let body;
   const pb = parseJsonBody(bodyStr, { allowEmpty: true });
   if (pb.err) {
@@ -2199,13 +2381,17 @@ async function handlePointsModel(req, res, { protocol, stream, startedAt, info }
 
 async function handleOpenAIChat(req, res) {
   const startedAt = Date.now();  const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   let reqBody;
   const p = parseJsonBody(bodyStr);
   if (p.err) {
     return sendJSON(res, 400, { error: { message: invalidJsonMessage(p), type: 'invalid_request_error' } });
   }
   reqBody = p.value;
+  const shapeErr = validateOpenAIBody(reqBody);
+  if (shapeErr) {
+    return sendJSON(res, 400, { error: { message: shapeErr, type: 'invalid_request_error' } });
+  }
 
   // 客户端 token 字段归一（实机原因见 src/budget.js:normalizeTokenFields）：
   // 上游只认 max_tokens——两个都发会被明文拒绝（400），只发
@@ -2223,13 +2409,14 @@ async function handleOpenAIChat(req, res) {
   // 名字带通道前缀，不再是 claude-* 形状）；key 没绑通道时原样放行。
   const _cl = modelmap.normalizeIncomingModel(reqBody.model, req._apiKey && req._apiKey.channel);
   if (_cl) reqBody.model = _cl;
-  const route = router.resolveWithGroup(reqBody.model);
+  const route = router.resolveWithGroup(reqBody.model, { key: req._apiKey || null });
   // 组的择优事实**先记**：全不可用时同样要留下「命中哪个组、跳过了谁」，
   // 否则那条 503 在日志里只剩一句被截断的文本（attempts 上限 90 字符）。
   noteRouteGroup(req, res, route);
   if (route.error) {
     // 未知前缀/未知通道也落一行：否则「这个模型名为什么 400」在日志里同样查不到
     logGateReject(req, res, startedAt, info, route.errorStatus || 400, route.channel || '', route.error);
+    if (route.errorStatus === 503) return sendJSON(res, 503, routeGroupErrorBody(req, req.url, route.error));
     return sendJSON(res, route.errorStatus || 400, { error: { message: route.error, type: 'invalid_request_error', code: route.errorStatus || 400 } });
   }
   // dumate-points 伪模型（2026-11-07 融合项 P0-1）：拦截在 availability 之前
@@ -2310,11 +2497,18 @@ async function handleOpenAIChat(req, res) {
           logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_too_large' });
           return sendUpstreamTooLarge(res);
         }
-        logRequest(req, res, startedAt, info, status, null, { error: 'upstream_error' });
+        // 429 的来源（issue #35）：这条分支的 429 一定来自上游响应（错误体原样透传），
+        // 体不动（P13-2 口径），来源由响应头与埋点表达，客户端与日志能与「网关自己挡的 429」区分。
+        const rls = status === 429 ? 'upstream' : '';
+        logRequest(req, res, startedAt, info, status, null, {
+          error: 'upstream_error',
+          ...(rls ? { rate_limit_source: rls } : {}),
+        });
         res.writeHead(status, {
           'Content-Type': 'application/json',
           ...(res._cors || {}),
           ...retryHeadersFromResponse(upstreamRes),
+          ...rateLimitSourceHeaders(rls),
           'Content-Length': Buffer.byteLength(data),
         });
         res.end(data);
@@ -2344,7 +2538,32 @@ async function handleOpenAIChat(req, res) {
         seen += seenDec.write(c);
         if (seen.length > TAIL) seen = seen.slice(-TAIL);
       });
+      // P22-2：客户端中途断开后的**计费对账**。
+      //
+      // 症状（本项实测）：真流式走 upstreamRes.pipe(res)，客户端断开时 Node 的
+      // pipe 只做 unpipe + pause——上游既不结束也不报错。于是 'end' 永远不到，
+      // 这一发**不会落埋点**：请求日志里查无此行，key-quota 的 token 桶也漏掉它，
+      // 而上游按真实 usage 已经把 token 消耗掉了（P21 定的「计费按上游真实 usage」
+      // 在额度桶这一面因此不成立）。连接还会停在暂停态直到上游超时。
+      //
+      // 修法：客户端走了以后继续把上游读干净（只丢写入、不丢解析）——usage 帧
+      // 照常进 seen，收尾照常 logRequest（req._clientGone 会把它归一成 499 +
+      // client_cancelled，token 照实入桶）。读的上限由 CLIENT_GONE_DRAIN_MS 给。
+      let drainTimer = null;
+      const onClientGone = () => {
+        if (res.writableEnded) return; // 正常收尾后的 close，不用管
+        try { upstreamRes.unpipe(res); } catch (e) { /* 伪响应没有 pipe */ }
+        try { upstreamRes.resume(); } catch (e) { /* 已结束 */ }
+        if (drainTimer) return;
+        drainTimer = setTimeout(() => {
+          drainTimer = null;
+          try { upstreamRes.destroy(); } catch (e) { /* 已销毁 */ }
+        }, CLIENT_GONE_DRAIN_MS);
+        if (drainTimer.unref) drainTimer.unref();
+      };
+      res.once('close', onClientGone);
       const finishStream = () => {
+        if (drainTimer) { clearTimeout(drainTimer); drainTimer = null; }
         logRequest(req, res, startedAt, info, upstreamRes.statusCode, reqlog.usageFromSSE(seen));
         // 已结束还写会抛 ERR_STREAM_WRITE_AFTER_END——同样是未捕获异常，
         // 一样能打挂进程。守卫与 send() 同款。
@@ -2368,7 +2587,7 @@ async function handleOpenAIChat(req, res) {
       // 见 fallback-web.js）——它没有 pipe 方法。原先这里无条件
       // `upstreamRes.pipe(res)`，回落时抛 `TypeError: upstreamRes.pipe is not
       // a function`：未捕获异常，**直接打挂整个网关进程**（不是单个请求失败，
-      // 实测 9082 整个端口消失）。
+      // 实测 9082 整个端口消失；9082 为旧开发端口，现统一 9080）。
       //
       // 桌面凭证可用时走的是真响应（IncomingMessage，有 pipe），所以这个洞
       // 只在回落路径上暴露——而卸载客户端后回落恰恰是唯一链路，必现。
@@ -2384,6 +2603,7 @@ async function handleOpenAIChat(req, res) {
         });
       }
       upstreamRes.on('end', () => {
+        if (drainTimer) { clearTimeout(drainTimer); drainTimer = null; }
         logRequest(req, res, startedAt, info, upstreamRes.statusCode, reqlog.usageFromSSE(seen));
         // pipe 会自动 end res；伪响应没有 pipe，不自己收尾的话客户端会
         // 永久挂在半开的流上（表现为「内容都到了但请求一直不返回」）。
@@ -2433,64 +2653,155 @@ async function handleOpenAIChat(req, res) {
 
 // Rough token estimate. DuMate exposes no tokenizer, so chars/4 is a
 // deliberately conservative stand-in that keeps Claude Code happy.
-// String.length 是 UTF-16 码元数，**不是字节数**：一个汉字算 1，UTF-8 下它
-// 占 3 字节。所以这是「字符数/4」；中文按真分词约 1 字 1 token，估算值会
-// 偏小约 4 倍——只够给客户端做预算参考，不能当计费依据。
-function estimateTokens(value) {
-  if (value == null) return 0;
-  if (typeof value === 'string') return Math.ceil(value.length / 4);
-  if (Array.isArray(value)) {
-    return value.reduce((acc, b) => {
-      if (typeof b === 'string') return acc + Math.ceil(b.length / 4);
-      if (b && typeof b === 'object') {
-        const t = typeof b.text === 'string' ? b.text : JSON.stringify(b.input || b.content || '');
-        return acc + Math.ceil(t.length / 4);
-      }
-      return acc;
-    }, 0);
-  }
-  return Math.ceil(String(value).length / 4);
-}
-
 async function handleAnthropicCountTokens(req, res) {
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
-  let body;
+  if (bodyStr == null) return sendBodyTooLarge(res, req, '/v1/messages/count_tokens');
   const pc = parseJsonBody(bodyStr);
   if (pc.err) {
     return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: invalidJsonMessage(pc) } });
   }
-  body = pc.value;
-  let total = estimateTokens(body.system);
-  for (const m of (body.messages || [])) total += estimateTokens(m.content) + 4;
-  for (const t of (body.tools || [])) total += estimateTokens(t.description || '') + estimateTokens(JSON.stringify(t.input_schema || {}));
-  return sendJSON(res, 200, { type: 'count_tokens_result', input_tokens: total });
+  const ctShapeErr = validateAnthropicBody(pc.value);
+  if (ctShapeErr) {
+    return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: ctShapeErr } });
+  }
+  return sendJSON(res, 200, { type: 'count_tokens_result', input_tokens: estimateAnthropicTokens(pc.value) });
 }
 
 // ==================== Google Generative Language (v1beta) Compatible Endpoints ====================
 
+/** Google 路径里的模型名解码；坏百分号编码回 null（由调用方回 400，不能 500）。 */
+function decodeGoogleModelPath(raw) {
+  try { return decodeURIComponent(raw); } catch (e) { return null; }
+}
+
+function sendGoogleInvalidModel(res) {
+  return sendJSON(res, 400, { error: { code: 400, message: '模型名百分号编码不合法', status: 'INVALID_ARGUMENT' } });
+}
+
 async function handleGoogleModels(req, res) {
-  const models = [
-    { name: 'models/glm-5', displayName: 'GLM-5', supportedGenerationMethods: ['generateContent', 'streamGenerateContent'] },
-    { name: 'models/model-text', displayName: 'DuMate text', supportedGenerationMethods: ['generateContent', 'streamGenerateContent'] },
-    { name: 'models/claude-3-5-sonnet-20241022', displayName: 'Claude 3.5 Sonnet (proxy)', supportedGenerationMethods: ['generateContent', 'streamGenerateContent'] },
-    { name: 'models/gpt-4o', displayName: 'GPT-4o (proxy)', supportedGenerationMethods: ['generateContent', 'streamGenerateContent'] },
-  ];
-  // hiddenModels 热配置（F5）：与 /v1/models 同一过滤口径（applyHiddenModels
-  // 自剥 'models/' 前缀比对裸名，读不到配置时原样返回）
-  sendJSON(res, 200, { models: livecfg.applyHiddenModels(models) });
+  // 清单来自与 /v1/models **同一个构建函数**（P1-4）：五通道、路由组、桌面清单名、
+  // 可用性探针判死、hiddenModels、key 通道绑定全部共用一份判据。
+  // 以前这里是硬编码的 4 个名字——generateContent 早已支持五通道分流，
+  // 而列表一个都不列，Google 形态客户端（含 SDK 的自动列模型）拿到的是错目录。
+  //
+  // dropIds 的原因：dumate-points 是「零消耗读余额」伪模型，只有 OpenAI 与
+  // Anthropic 两个入口有拦截处理器（handlePointsModel）。列在这里而
+  // generateContent 接不住，等于给客户端埋一个「选了必失败」的名字——
+  // 与「只列调得通的」这条既有纪律（TRAE 宝只列两个实测可通模型）同一个标准。
+  const rows = await buildModelRows({
+    apiKey: req._apiKey || null,
+    dropIds: new Set([dumatePoints.NAME]),
+  });
+  const models = rows.map(toGoogleModel);
+  // hiddenModels 已在 buildModelRows 里按 {id} 形状过滤过（applyHiddenModels
+  // 比对裸名），这里不再重复过滤——重复过滤本身无害，但两处口径迟早漂移。
+  sendJSON(res, 200, { models });
+}
+
+// 单模型检索（P3 批 B 项）：`GET /v1beta/models/{name}`。
+// 与清单同一份 buildModelRows（hiddenModels / 可用性判死 / key 通道绑定同口径）+
+// 同一个 toGoogleModel 形状函数；dumate-points 与清单一样剔除（本入口接不住）。
+async function handleGoogleRetrieveModel(req, res, rawName) {
+  const id = decodeGoogleModelPath(rawName);
+  if (id == null) return sendGoogleInvalidModel(res);
+  const rows = await buildModelRows({
+    apiKey: req._apiKey || null,
+    dropIds: new Set([dumatePoints.NAME]),
+  });
+  const hit = rows.find((m) => String(m.id) === id);
+  if (!hit) {
+    return sendJSON(res, 404, {
+      error: {
+        code: 404,
+        message: `models/${id} is not found for API version v1beta, or is not supported for generateContent.`,
+        status: 'NOT_FOUND',
+      },
+    });
+  }
+  return sendJSON(res, 200, toGoogleModel(hit));
+}
+
+// Google `:countTokens`（P3 批 A 项）：Gemini SDK 的 `model.count_tokens()` 标配调用。
+// 只做本地估算（estimateGoogleTokens，字符数/4），**零上游调用、零计费**，
+// 与 Anthropic `/v1/messages/count_tokens` 同一口径；因此也不需要走通道路由，
+// 任何模型名（含 `qwen/pro`、`%2F` 编码形态）都直接回 `{ totalTokens }`。
+async function handleGoogleCountTokens(req, res) {
+  const bodyStr = await readBody(req);
+  if (bodyStr == null) return sendBodyTooLarge(res, req, '/v1beta:countTokens');
+  const pg = parseJsonBody(bodyStr, { allowEmpty: true });
+  if (pg.err) {
+    return sendJSON(res, 400, { error: { code: 400, message: invalidJsonMessage(pg), status: 'INVALID_ARGUMENT' } });
+  }
+  const gctShapeErr = validateGoogleBody(pg.value);
+  if (gctShapeErr) return sendGoogleError(res, 400, gctShapeErr);
+  return sendJSON(res, 200, { totalTokens: estimateGoogleTokens(pg.value) });
+}
+
+// Google 错误封套（P5/P6-D）：{ error: { code, message, status } }，status 映射单一来源
+// 在 src/protocol-error.js（9080/9084 同 require）。
+function sendGoogleError(res, status, message) {
+  const code = Number(status) || 500;
+  return sendJSON(res, code, googleErrorBody(code, message));
+}
+
+// Google Embeddings（P5 批 B 项）：`:embedContent` / `:batchEmbedContents` 桥接 WorkBuddy
+// 嵌入（bge-m3）——与 `/v1/embeddings` 同一条上游链路（src/workbuddy/embeddings.js），
+// 只是把 Gemini 协议形状翻译进来/出去。模型名归一化/维度校验/响应映射在 src/google.js
+// 纯函数里（parseGoogleEmbedRequest / openAIEmbedToGoogle），这里只管 I/O 与埋点。
+async function handleGoogleEmbedContent(req, res, isBatch, pathModel) {
+  const startedAt = Date.now();
+  req._logPath = isBatch ? '/v1beta:batchEmbedContents' : '/v1beta:embedContent';
+  req._channel = 'workbuddy';
+  const bodyStr = await readBody(req);
+  if (bodyStr == null) return sendBodyTooLarge(res, req, isBatch ? '/v1beta:batchEmbedContents' : '/v1beta:embedContent');
+  const pb = parseJsonBody(bodyStr);
+  if (pb.err) {
+    const msg = invalidJsonMessage(pb);
+    logRequest(req, res, startedAt, { model: `workbuddy/${normalizeEmbedModel(pathModel)}`, stream: false, messages: 0 },
+      400, null, { media: 'embeddings', error: msg });
+    return sendGoogleError(res, 400, msg);
+  }
+  const parsed = parseGoogleEmbedRequest(pb.value, pathModel, isBatch);
+  if (parsed.error) {
+    logRequest(req, res, startedAt, { model: `workbuddy/${normalizeEmbedModel(pathModel)}`, stream: false, messages: 0 },
+      400, null, { media: 'embeddings', error: parsed.error });
+    return sendGoogleError(res, 400, parsed.error);
+  }
+  const emb = require('./workbuddy/embeddings');
+  const region = req._apiKeyRegion === 'intl' ? 'global' : (req._apiKeyRegion || 'cn');
+  try {
+    const r = await emb.sendEmbeddings({ input: parsed.inputs, model: parsed.model }, { region });
+    const mapped = openAIEmbedToGoogle(r, { batch: isBatch, outputDimensionality: parsed.outputDimensionality });
+    if (mapped.error) {
+      logRequest(req, res, startedAt, { model: `workbuddy/${parsed.model}`, stream: false, messages: 0 },
+        400, null, { media: 'embeddings', error: mapped.error });
+      return sendGoogleError(res, 400, mapped.error);
+    }
+    logRequest(req, res, startedAt, { model: `workbuddy/${r.model}`, stream: false, messages: 0 }, 200, null, {
+      media: 'embeddings', items: parsed.inputs.length,
+      prompt_tokens: r.usage ? r.usage.prompt_tokens : null,
+    });
+    return sendJSON(res, 200, mapped.response);
+  } catch (e) {
+    const status = Number(e.statusCode) || 502;
+    logRequest(req, res, startedAt, { model: `workbuddy/${parsed.model}`, stream: false, messages: 0 },
+      status, null, { media: 'embeddings', error: e.message });
+    return sendGoogleError(res, status, e.message);
+  }
 }
 
 async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
   const startedAt = Date.now();
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req, '/v1beta:generateContent');
   let googleReq;
   const pg = parseJsonBody(bodyStr);
   if (pg.err) {
     return sendJSON(res, 400, { error: { code: 400, message: invalidJsonMessage(pg), status: 'INVALID_ARGUMENT' } });
   }
   googleReq = pg.value;
+  const gShapeErr = validateGoogleBody(googleReq);
+  if (gShapeErr) return sendGoogleError(res, 400, gShapeErr);
 
   googleReq.stream = isStream;
   // Google 的模型名在 URL 路径上，body 里没有，埋点要显式带上
@@ -2509,12 +2820,13 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
   // 按 key 通道重写，同 chat 路径。
   const _cl = modelmap.normalizeIncomingModel(openaiReq.model, req._apiKey && req._apiKey.channel);
   if (_cl) openaiReq.model = _cl;
-  const route = router.resolveWithGroup(openaiReq.model);
+  const route = router.resolveWithGroup(openaiReq.model, { key: req._apiKey || null });
   // 组的择优事实**先记**：全不可用时同样要留下「命中哪个组、跳过了谁」，
   // 否则那条 503 在日志里只剩一句被截断的文本（attempts 上限 90 字符）。
   noteRouteGroup(req, res, route);
   if (route.error) {
     logGateReject(req, res, startedAt, info, route.errorStatus || 400, route.channel || '', route.error);
+    if (route.errorStatus === 503) return sendJSON(res, 503, routeGroupErrorBody(req, req.url, route.error));
     return sendJSON(res, route.errorStatus || 400, { error: { message: route.error, code: route.errorStatus || 400, status: 'INVALID_ARGUMENT' } });
   }
   const avail = router.availability(route.channel);
@@ -2566,12 +2878,20 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
       return collectAndFinish(upstreamRes, (data) => {
         if (data == null) {
           logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_too_large' });
-          return sendUpstreamTooLarge(res);
+          return sendUpstreamTooLarge(res, req, '/v1beta:generateContent');
         }
-        logRequest(req, res, startedAt, info, upstreamRes.statusCode, null, { error: 'upstream_error' });
-        sendJSON(res, upstreamRes.statusCode, {
-          error: { code: upstreamRes.statusCode, message: 'Upstream error: ' + data.substring(0, 300), status: 'UNAVAILABLE' },
-        }, retryHeadersFromResponse(upstreamRes));
+        const status = upstreamRes.statusCode;
+        // 429 的来源（issue #35）：这条分支的 429 来自上游响应 → 'upstream'。
+        const rls = status === 429 ? 'upstream' : '';
+        logRequest(req, res, startedAt, info, status, null, {
+          error: 'upstream_error',
+          ...(rls ? { rate_limit_source: rls } : {}),
+        });
+        // P16-2：与 9084 的 Google 上游失败同源（googleErrorBody + Retry-After）。
+        // 手写体曾经把 502 映射成 UNKNOWN/INTERNAL，与 googleErrorStatus 的
+        // 「5xx → UNAVAILABLE（可重试）」漂移。
+        const out = upstreamErrorBody(req, req.url, status, 'Upstream error: ' + data.substring(0, 300), { source: rls });
+        sendJSON(res, out.status, out.body, { ...retryHeadersFromResponse(upstreamRes), ...rateLimitSourceHeaders(rls) });
       });
     }
 
@@ -2590,10 +2910,19 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
         // 上游响应超限（审计 P1-1b）：回 502，不解析超长体
         if (over) {
           logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_too_large' });
-          return sendUpstreamTooLarge(res);
+          return sendUpstreamTooLarge(res, req, '/v1beta:generateContent');
         }
         try {
           const openaiResp = JSON.parse(data);
+          // P18-3：上游 200 但一个内容载体字段都没有（空信封 / 被中间层清空 / 换字段名）。
+          // 直接翻译会得到「200 + 正文为空 + finishReason STOP」的**伪成功**：客户端以为
+          // 模型什么都没说，埋点却记一条成功。P17 只在 web-pool 那条链上补了这条判据，
+          // 搭子/桌面链路（forwardWithFallback → 真上游）漏了，这里补上；文案与 9084 同源。
+          if (!upstreamShape.usable(openaiResp)) {
+            const out = upstreamErrorBody(req, req.url, 502, 'Upstream response missing required fields');
+            logRequest(req, res, startedAt, info, out.status, null, { error: 'upstream_missing_fields' });
+            return sendJSON(res, out.status, out.body, retryHeadersFromResponse(upstreamRes));
+          }
           logRequest(req, res, startedAt, info, 200, reqlog.pickUsage(openaiResp.usage));
           res.writeHead(200, {
             'Content-Type': 'application/json',
@@ -2602,7 +2931,10 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
           res.end(JSON.stringify(openAIToGoogle(openaiResp, googleReq.model)));
         } catch (e) {
           logRequest(req, res, startedAt, info, 502, null, { error: 'parse_error' });
-          sendJSON(res, 502, { error: { code: 502, message: 'Upstream parse error: ' + data.substring(0, 200), status: 'INTERNAL' } });
+          // P16-2：与 9084 的 sendUpstreamInvalidJson 同文案同形状。
+          // 旧实现写 INTERNAL，Gemini SDK 视为不可重试；而「上游回 HTML 拦截页」恰是暂时性的。
+          const out = upstreamErrorBody(req, req.url, 502, 'Upstream returned invalid JSON');
+          sendJSON(res, out.status, out.body, retryHeadersFromResponse(upstreamRes));
         }
       };
       upstreamRes.on('data', (c) => {
@@ -2625,13 +2957,17 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
 async function handleOpenAIResponses(req, res) {
   const startedAt = Date.now();
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req);
   let reqBody;
   const pr = parseJsonBody(bodyStr);
   if (pr.err) {
     return sendJSON(res, 400, { error: { message: invalidJsonMessage(pr), type: 'invalid_request_error' } });
   }
   reqBody = pr.value;
+  const rShapeErr = validateResponsesBody(reqBody);
+  if (rShapeErr) {
+    return sendJSON(res, 400, { error: { message: rShapeErr, type: 'invalid_request_error' } });
+  }
 
   const isStream = reqBody.stream !== false; // Codex 默认流式
   const info = reqlog.describeRequest(reqBody);
@@ -2644,12 +2980,14 @@ async function handleOpenAIResponses(req, res) {
   //（Claude Desktop 3p 直连）按 key 通道重写，同 chat 路径。
   const _cl = modelmap.normalizeIncomingModel(openaiReq.model, req._apiKey && req._apiKey.channel);
   if (_cl) openaiReq.model = _cl;
-  const route = router.resolveWithGroup(openaiReq.model);
+  const route = router.resolveWithGroup(openaiReq.model, { key: req._apiKey || null });
   // 组的择优事实**先记**：全不可用时同样要留下「命中哪个组、跳过了谁」，
   // 否则那条 503 在日志里只剩一句被截断的文本（attempts 上限 90 字符）。
   noteRouteGroup(req, res, route);
   if (route.error) {
     logGateReject(req, res, startedAt, info, route.errorStatus || 400, route.channel || '', route.error);
+    // P13-2：路由组全不可用 503 用服务端封套（P9-A 补齐 Responses 入口）。
+    if (route.errorStatus === 503) return sendJSON(res, 503, routeGroupErrorBody(req, req.url, route.error));
     return sendJSON(res, route.errorStatus || 400, { error: { message: route.error, type: 'invalid_request_error', code: route.errorStatus || 400 } });
   }
   const avail = router.availability(route.channel);
@@ -2704,10 +3042,25 @@ async function handleOpenAIResponses(req, res) {
           logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_too_large' });
           return sendUpstreamTooLarge(res);
         }
-        logRequest(req, res, startedAt, info, upstreamRes.statusCode || 502, null, { error: 'upstream_error' });
-        sendJSON(res, upstreamRes.statusCode || 502, {
-          error: { message: 'Upstream error: ' + data.substring(0, 300), type: 'api_error' },
-        }, retryHeadersFromResponse(upstreamRes));
+        const status = upstreamRes.statusCode || 502;
+        // 429 的来源（issue #35）：这条分支的 429 来自上游响应 → 'upstream'。
+        const rls = status === 429 ? 'upstream' : '';
+        logRequest(req, res, startedAt, info, status, null, {
+          error: 'upstream_error',
+          ...(rls ? { rate_limit_source: rls } : {}),
+        });
+        // P13-2：与 Anthropic 入口同一份消息提取与稳定 code（429→rate_limit_error）。
+        let msg = 'Upstream error';
+        try {
+          const j = JSON.parse(data);
+          const e = j && j.error;
+          if (e && typeof e.message === 'string') msg = e.message;
+          else if (e && typeof e === 'string') msg = e;
+          else if (j && typeof j.message === 'string') msg = j.message;
+        } catch (e) { /* 非 JSON 保留通用文案 + 截断原文 */ }
+        if (msg === 'Upstream error' && data.trim()) msg = 'Upstream error: ' + data.trim().slice(0, 300);
+        const out = upstreamErrorBody(req, req.url, status, msg, { source: rls });
+        sendJSON(res, out.status, out.body, { ...retryHeadersFromResponse(upstreamRes), ...rateLimitSourceHeaders(rls) });
       });
     }
 
@@ -2727,7 +3080,9 @@ async function handleOpenAIResponses(req, res) {
           sendJSON(res, 200, openAIToResponse(openaiResp, reqBody.model));
         } catch (e) {
           logRequest(req, res, startedAt, info, 502, null, { error: 'parse_error' });
-          sendJSON(res, 502, { error: { message: 'Upstream parse error: ' + data.substring(0, 200), type: 'api_error' } });
+          // P16-2：与 9084 同封套（稳定 code=upstream_error），不再手写无 code 的 OpenAI 形状。
+          const out = upstreamErrorBody(req, req.url, 502, 'Upstream returned invalid JSON');
+          sendJSON(res, out.status, out.body, retryHeadersFromResponse(upstreamRes));
         }
       });
     }
@@ -2739,13 +3094,17 @@ async function handleOpenAIResponses(req, res) {
 async function handleAnthropicMessages(req, res) {
   const startedAt = Date.now();
   const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
+  if (bodyStr == null) return sendBodyTooLarge(res, req, '/v1/messages');
   let anthropicReq;
   const pa = parseJsonBody(bodyStr);
   if (pa.err) {
     return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: invalidJsonMessage(pa) } });
   }
   anthropicReq = pa.value;
+  const aShapeErr = validateAnthropicBody(anthropicReq);
+  if (aShapeErr) {
+    return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: aShapeErr } });
+  }
 
   const info = reqlog.describeRequest(anthropicReq);
   req._logPath = '/v1/messages';
@@ -2757,12 +3116,13 @@ async function handleAnthropicMessages(req, res) {
   // 重写——这是 Desktop 直连的主路径，同 chat 路径的幂等重写。
   const _cl = modelmap.normalizeIncomingModel(anthropicReq.model, req._apiKey && req._apiKey.channel);
   if (_cl) anthropicReq.model = _cl;
-  const route = router.resolveWithGroup(anthropicReq.model);
+  const route = router.resolveWithGroup(anthropicReq.model, { key: req._apiKey || null });
   // 组的择优事实**先记**：全不可用时同样要留下「命中哪个组、跳过了谁」，
   // 否则那条 503 在日志里只剩一句被截断的文本（attempts 上限 90 字符）。
   noteRouteGroup(req, res, route);
   if (route.error) {
     logGateReject(req, res, startedAt, info, route.errorStatus || 400, route.channel || '', route.error);
+    if (route.errorStatus === 503) return sendJSON(res, 503, routeGroupErrorBody(req, req.url, route.error));
     return sendJSON(res, route.errorStatus || 400, { type: 'error', error: { type: 'invalid_request_error', message: route.error } });
   }
   // dumate-points 伪模型（2026-11-07 融合项 P0-1）：Claude Code 全程走本入口，
@@ -2773,7 +3133,8 @@ async function handleAnthropicMessages(req, res) {
   const avail = router.availability(route.channel);
   if (!avail.ok) {
     logGateReject(req, res, startedAt, info, 503, route.channel, avail.reason);
-    return sendJSON(res, 503, { type: 'error', error: { type: 'api_error', message: `channel ${route.channel} unavailable: ${avail.reason}` } });
+    // P19-1：补稳定 code（Anthropic 侧没有数字 code，字符串 code 是机器可判的那一位）
+    return sendJSON(res, 503, { type: 'error', error: { type: 'api_error', code: 'channel_unavailable', message: `channel ${route.channel} unavailable: ${avail.reason}` } });
   }
   req._channel = route.channel;
 
@@ -2826,7 +3187,8 @@ async function handleAnthropicMessages(req, res) {
   forwardWithFallback(target, '/chat/completions', 'POST', {}, outBody, req, (upstreamRes) => {
     if (upstreamRes.fakeResponse) {
       logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_unavailable' });
-      return sendJSON(res, 502, { type: 'error', error: { type: 'api_error', message: 'DuMate upstream unavailable' } });
+      // P19-1：补稳定 code（与非流式 502 出口同一词汇，客户端不必按文案猜）
+      return sendJSON(res, 502, { type: 'error', error: { type: 'api_error', code: 'upstream_unavailable', message: 'DuMate upstream unavailable' } });
     }
 
     // 上游错误必须先于翻译分支处理：429/4xx 的 JSON 错误体交给 Anthropic 翻译器
@@ -2836,7 +3198,7 @@ async function handleAnthropicMessages(req, res) {
         const status = upstreamRes.statusCode || 502;
         if (data == null) {
           logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_too_large' });
-          return sendUpstreamTooLarge(res);
+          return sendUpstreamTooLarge(res, req, '/v1/messages');
         }
         let msg = 'Upstream error';
         try {
@@ -2847,11 +3209,15 @@ async function handleAnthropicMessages(req, res) {
           else if (j && typeof j.message === 'string') msg = j.message;
         } catch (e) { /* 非 JSON 保留通用文案 + 截断原文 */ }
         if (msg === 'Upstream error' && data.trim()) msg = 'Upstream error: ' + data.trim().slice(0, 300);
-        logRequest(req, res, startedAt, info, status, null, { error: 'upstream_error' });
-        sendJSON(res, status, {
-          type: 'error',
-          error: { type: anthErrorType(status, msg), message: String(msg).slice(0, 500) },
-        }, retryHeadersFromResponse(upstreamRes));
+        // 429 的来源（issue #35）：这条分支的 429 来自上游响应 → 'upstream'。
+        const rls = status === 429 ? 'upstream' : '';
+        logRequest(req, res, startedAt, info, status, null, {
+          error: 'upstream_error',
+          ...(rls ? { rate_limit_source: rls } : {}),
+        });
+        // P13-2：三入口同一份封套 helper（补稳定 code）。
+        const out = upstreamErrorBody(req, req.url || '/v1/messages', status, msg, { source: rls });
+        sendJSON(res, out.status, out.body, { ...retryHeadersFromResponse(upstreamRes), ...rateLimitSourceHeaders(rls) });
       });
     }
 
@@ -2865,15 +3231,30 @@ async function handleAnthropicMessages(req, res) {
       collectAndFinish(upstreamRes, (data) => {
         if (data == null) {
           logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_too_large' });
-          return sendUpstreamTooLarge(res);
+          return sendUpstreamTooLarge(res, req, '/v1/messages');
         }
         try {
           const openaiResp = JSON.parse(data);
+          // P19-1：上游 200 + 合法 JSON 但没有内容载体字段（{} / 只有 id+usage）时，
+          // openAIToAnthropic 会把它翻成一条 content:[] 的**合法空消息**——客户端看到
+          // 「模型什么都没说」并记一次成功。判据复用 src/upstream-shape.js（P17 已建，
+          // 只看载体字段在不在），与 9084 三个 handler、9080 Google 非流式同一份。
+          // 这是 P18-3 的漏网格：那批只接了 Google 非流式。
+          if (!upstreamShape.usable(openaiResp)) {
+            logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_missing_fields' });
+            const mo = upstreamErrorBody(req, req.url || '/v1/messages', 502, upstreamShape.MISSING_FIELDS_MESSAGE);
+            sendJSON(res, mo.status, mo.body, retryHeadersFromResponse(upstreamRes));
+            return;
+          }
           const anthropicResp = openAIToAnthropic(openaiResp, anthropicReq.model);
           logRequest(req, res, startedAt, info, upstreamRes.statusCode, reqlog.pickUsage(openaiResp.usage));
           sendJSON(res, 200, anthropicResp);
         } catch (e) {
-          sendJSON(res, 502, { type: 'error', error: { type: 'api_error', message: 'Upstream parse error: ' + data.substring(0, 200) } });
+          // P16-2：Anthropic 路径的解析失败同样走稳定封套（code=upstream_error）；
+          // 旧实现既没 code 也没埋点，客户端与排查都看不出是解析失败。
+          logRequest(req, res, startedAt, info, 502, null, { error: 'parse_error' });
+          const out = upstreamErrorBody(req, req.url || '/v1/messages', 502, 'Upstream returned invalid JSON');
+          sendJSON(res, out.status, out.body, retryHeadersFromResponse(upstreamRes));
         }
       });
     }
@@ -2921,6 +3302,13 @@ function translateStreamToAnthropic(upstreamRes, res, originalModel, onDone) {
   let cachedTokens = 0;
   let cacheCreation = 0;
   let lastFinishReason = null;
+  // P19-3：流式成功/失败判据。上游 SSE 里可能根本没有内容帧（零字节收尾），
+  // 也可能把错误放在一帧 data: {"error":{...}} 里——旧实现两种都当没看见，
+  // 收尾时补一个空 text 块 + message_stop，客户端把它当**合法空回合**（不重试）。
+  //   sawFrame：见过任何一帧内容载体（choices 数组，含空数组 / usage 帧）
+  //   streamErr：上游在流里明说的错误（code/message）
+  let sawFrame = false;
+  let streamErr = null;
   // Anthropic 的 usage 口径：input_tokens **不含**缓存，缓存单独报在
   // cache_read_input_tokens。上游的 prompt_tokens 含缓存，所以出口要减。
   const usageOut = () => ({
@@ -2945,96 +3333,133 @@ function translateStreamToAnthropic(upstreamRes, res, originalModel, onDone) {
     const lines = buffer.split('\n');
     buffer = lines.pop(); // keep incomplete line
 
-    for (const line of lines) {
-      if (!line.startsWith('data: ')) continue;
-      const dataStr = line.substring(6).trim();
-      if (dataStr === '[DONE]') continue;
-
-      try {
-        const chunk = JSON.parse(dataStr);
-        if (chunk.usage) {
-          if (chunk.usage.prompt_tokens != null) inputTokens = chunk.usage.prompt_tokens;
-          if (chunk.usage.completion_tokens != null) outputTokens = chunk.usage.completion_tokens;
-          const c = cachedTokensOf(chunk.usage);
-          if (c > 0) cachedTokens = c;
-          const cc = Number(chunk.usage.cache_creation_input_tokens);
-          if (Number.isFinite(cc) && cc > 0) cacheCreation = cc;
-        }
-        const delta = chunk.choices && chunk.choices[0] && chunk.choices[0].delta;
-        if (!delta) continue;
-
-        // Reasoning content -> thinking block
-        if (delta.reasoning_content) {
-          if (currentBlockType !== 'thinking') {
-            // Close previous block
-            if (blockIndex >= 0) {
-              sendEvent('content_block_stop', { type: 'content_block_stop', index: blockIndex });
-            }
-            blockIndex++;
-            currentBlockType = 'thinking';
-            sendEvent('content_block_start', {
-              type: 'content_block_start',
-              index: blockIndex,
-              content_block: { type: 'thinking', thinking: '' }
-            });
-          }
-          sendEvent('content_block_delta', {
-            type: 'content_block_delta',
-            index: blockIndex,
-            delta: { type: 'thinking_delta', thinking: delta.reasoning_content }
-          });
-        }
-
-        // Content -> text block
-        if (delta.content) {
-          if (currentBlockType !== 'text') {
-            if (blockIndex >= 0) {
-              sendEvent('content_block_stop', { type: 'content_block_stop', index: blockIndex });
-            }
-            blockIndex++;
-            currentBlockType = 'text';
-            sendEvent('content_block_start', {
-              type: 'content_block_start',
-              index: blockIndex,
-              content_block: { type: 'text', text: '' }
-            });
-          }
-          hasText = true;
-          sendEvent('content_block_delta', {
-            type: 'content_block_delta',
-            index: blockIndex,
-            delta: { type: 'text_delta', text: delta.content }
-          });
-        }
-
-        // 工具调用增量：只累积，流末统一发块（理由见 toolBuf 的声明处注释）。
-        // 三种形状都认：OpenAI 的 function.name、TRAE 上游原生的 function_call.name、
-        // 以及平铺在 tc 顶层的 name——直连通道的归一化程度不一，这里兜住。
-        if (Array.isArray(delta.tool_calls) && delta.tool_calls.length) {
-          for (const tc of delta.tool_calls) {
-            const ti = tc.index != null ? tc.index : 0;
-            let entry = toolBuf.get(ti);
-            if (!entry) { entry = { id: '', name: '', args: '' }; toolBuf.set(ti, entry); }
-            if (tc.id) entry.id = tc.id;
-            const nm = (tc.function && tc.function.name)
-              || (tc.function_call && tc.function_call.name) || tc.name || '';
-            if (nm) entry.name = nm;
-            const args = (tc.function && tc.function.arguments)
-              || (tc.function_call && tc.function_call.arguments) || tc.arguments || '';
-            if (args) entry.args += args;
-          }
-        }
-
-        // Finish reason
-        const finishReason = chunk.choices && chunk.choices[0] && chunk.choices[0].finish_reason;
-        if (finishReason) lastFinishReason = finishReason;
-      } catch (e) {
-        // ignore parse errors
-      }
-    }
+    for (const line of lines) handleLine(line);
   });
+  // P9-C：Anthropic 流式单行处理抽成函数，end 时对残留 buffer 再跑一次（末帧无尾换行不丢）
+  function handleLine(line) {
+    if (!line.startsWith('data: ')) return;
+    const dataStr = line.substring(6).trim();
+    if (dataStr === '[DONE]') return;
+
+    try {
+      const chunk = JSON.parse(dataStr);
+      // P19-3：错误帧先认出来（形状：{"error":{"code":429,"message":"..."}} 或 {type:'error'}）。
+      // 不能顺手当数据帧丢掉——那正是「上游明说限流、客户端却看到正常空回合」的成因。
+      if (chunk && (chunk.error || chunk.type === 'error')) {
+        if (!streamErr) {
+          streamErr = (chunk.error && typeof chunk.error === 'object') ? chunk.error : { message: 'upstream error' };
+        }
+        return;
+      }
+      // 内容载体判据与 upstream-shape 同源：choices 在（哪怕空数组）= 上游确实回答了；
+      // 只有元数据的帧不算。
+      if (chunk && (Array.isArray(chunk.choices) || chunk.usage)) sawFrame = true;
+      if (chunk.usage) {
+        if (chunk.usage.prompt_tokens != null) inputTokens = chunk.usage.prompt_tokens;
+        if (chunk.usage.completion_tokens != null) outputTokens = chunk.usage.completion_tokens;
+        const c = cachedTokensOf(chunk.usage);
+        if (c > 0) cachedTokens = c;
+        const cc = Number(chunk.usage.cache_creation_input_tokens);
+        if (Number.isFinite(cc) && cc > 0) cacheCreation = cc;
+      }
+      const delta = chunk.choices && chunk.choices[0] && chunk.choices[0].delta;
+      if (!delta) return;
+
+      // Reasoning content -> thinking block
+      if (delta.reasoning_content) {
+        if (currentBlockType !== 'thinking') {
+          // Close previous block
+          if (blockIndex >= 0) {
+            sendEvent('content_block_stop', { type: 'content_block_stop', index: blockIndex });
+          }
+          blockIndex++;
+          currentBlockType = 'thinking';
+          sendEvent('content_block_start', {
+            type: 'content_block_start',
+            index: blockIndex,
+            content_block: { type: 'thinking', thinking: '' }
+          });
+        }
+        sendEvent('content_block_delta', {
+          type: 'content_block_delta',
+          index: blockIndex,
+          delta: { type: 'thinking_delta', thinking: delta.reasoning_content }
+        });
+      }
+
+      // Content -> text block
+      if (delta.content) {
+        if (currentBlockType !== 'text') {
+          if (blockIndex >= 0) {
+            sendEvent('content_block_stop', { type: 'content_block_stop', index: blockIndex });
+          }
+          blockIndex++;
+          currentBlockType = 'text';
+          sendEvent('content_block_start', {
+            type: 'content_block_start',
+            index: blockIndex,
+            content_block: { type: 'text', text: '' }
+          });
+        }
+        hasText = true;
+        sendEvent('content_block_delta', {
+          type: 'content_block_delta',
+          index: blockIndex,
+          delta: { type: 'text_delta', text: delta.content }
+        });
+      }
+
+      // 工具调用增量：只累积，流末统一发块（理由见 toolBuf 的声明处注释）。
+      // 三种形状都认：OpenAI 的 function.name、TRAE 上游原生的 function_call.name、
+      // 以及平铺在 tc 顶层的 name——直连通道的归一化程度不一，这里兜住。
+      if (Array.isArray(delta.tool_calls) && delta.tool_calls.length) {
+        for (const tc of delta.tool_calls) {
+          const ti = tc.index != null ? tc.index : 0;
+          let entry = toolBuf.get(ti);
+          if (!entry) { entry = { id: '', name: '', args: '' }; toolBuf.set(ti, entry); }
+          if (tc.id) entry.id = tc.id;
+          const nm = (tc.function && tc.function.name)
+            || (tc.function_call && tc.function_call.name) || tc.name || '';
+          if (nm) entry.name = nm;
+          const args = (tc.function && tc.function.arguments)
+            || (tc.function_call && tc.function_call.arguments) || tc.arguments || '';
+          if (args) entry.args += args;
+        }
+      }
+
+      // Finish reason
+      const finishReason = chunk.choices && chunk.choices[0] && chunk.choices[0].finish_reason;
+      if (finishReason) lastFinishReason = finishReason;
+    } catch (e) {
+      // ignore parse errors
+    }
+  }
+
 
   upstreamRes.on('end', () => {
+    buffer += decoder.end();
+    if (buffer.trim()) { handleLine(buffer); buffer = ''; }
+    // P19-3：一个内容块都没发出去时，先判上游到底有没有回答，再决定收尾方式。
+    // 顺序不能反：只要已经吐过 block / 正文 / 工具调用，就按正常收尾（收不回去）。
+    // 同理，错误帧只在「什么都没发」时才转成 error 事件——否则客户端会收到
+    // 半截正文 + 一个错误，比直接中断更难查。
+    const nothingSent = blockIndex < 0 && !toolBuf.size && !hasText;
+    if (nothingSent && streamErr) {
+      const sm = String(streamErr.message || streamErr.code || 'upstream error');
+      const sc = Number(streamErr.code);
+      const st = sc >= 400 && sc < 600 ? sc : 502;
+      sendEvent('error', { type: 'error', error: { type: anthErrorType(st, sm), message: sm } });
+      finish(st);
+      w.end();
+      return;
+    }
+    if (nothingSent && !sawFrame) {
+      const mm = 'Upstream response missing required fields';
+      sendEvent('error', { type: 'error', error: { type: anthErrorType(502, mm), message: mm } });
+      finish(502);
+      w.end();
+      return;
+    }
     // Close any open block
     if (blockIndex >= 0) {
       sendEvent('content_block_stop', { type: 'content_block_stop', index: blockIndex });
@@ -3131,22 +3556,19 @@ function translateStreamToAnthropic(upstreamRes, res, originalModel, onDone) {
   });
 }
 
+// anthErrorType / wantsAnthropicErrorShape 的单一来源（P4 批 C 项判据，9084 同 require 这一份）
+
 /**
- * Anthropic SSE 错误事件的 `type`。取值来自 Anthropic 的错误类型枚举——
- * 客户端（Anthropic SDK / Claude Code）按它决定是否重试：`rate_limit_error`
- * 与 `overloaded_error` 会退避重试，`invalid_request_error` 不会。
+ * 网关自身产生的错误（鉴权失败 / 配额超限 / 全站暂停 / 未命中 / 兜底 500）。
+ * Anthropic 路径用 `{type:'error', error:{type, message}}`（error.type 取
+ * `anthErrorType`，客户端据此决定是否退避重试）；其它路径保持现有 OpenAI 形状。
+ * `oaiType` 缺省按状态码取：429→rate_limit_error，401/403→authentication_error，
+ * 其余→api_error（与原有各调用点逐字段一致）。
  */
-function anthErrorType(status, message) {
-  const n = Number(status) || 0;
-  if (n === 429) return 'rate_limit_error';
-  if (n === 401) return 'authentication_error';
-  if (n === 403) return 'permission_error';
-  if (n === 404) return 'not_found_error';
-  if (n === 400 || n === 422) return 'invalid_request_error';
-  if (n === 529) return 'overloaded_error';
-  // 上游排队挂起（自造的串）也是「稍后再来」，按过载处理让客户端重试
-  if (/queued|read idle|timeout/i.test(String(message || ''))) return 'overloaded_error';
-  return 'api_error';
+function sendGatewayError(req, res, url, status, opts = {}) {
+  // 封套判据单一来源：src/protocol-error.js 的 gatewayErrorBody（P7-D，9084 共用）。
+  const out = gatewayErrorBody(req, url, status, opts);
+  return sendJSON(res, out.status, out.body, opts.headers);
 }
 
 // ==================== Server ====================
@@ -3155,18 +3577,34 @@ const server = http.createServer(async (req, res) => {
   // CORS 白名单判定（fail-closed，见 cors.js）：入口算一次挂到 res 上，
   // sendJSON / SSE writeHead 统一取用。默认不发任何 CORS 头。
   res._cors = cors.headersFor(req);
+  // P21：把 res 挂到 req 上——forwardWithFallback 的签名里只有 req（Node 的
+  // IncomingMessage 没有反向引用），首帧前保活需要 res 才能发 1xx。
+  req._res = res;
+  // P21-2：客户端主动断开的判据。只置标志，不在这里写埋点——写行统一由
+  // logRequest 归一（那里才有 info/usage，且 res._logged 保证一次请求一行）。
+  res.once('close', () => { if (!res.writableEnded) req._clientGone = true; });
   // CORS preflight：仅白名单命中的 Origin 才回 ACAO，其余 204 但不带
   // 放行头——浏览器会拒绝后续实际请求，服务端不执行任何业务逻辑。
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       ...res._cors,
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-api-key, anthropic-version, anthropic-beta',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-api-key, anthropic-version, anthropic-beta, x-goog-api-key',
     });
     return res.end();
   }
 
   const url = req.url.split('?')[0];
+  const startedAt = Date.now();
+  // 失败请求落日志（P7-A，与 9084 P6-E 同形）：鉴权失败 / 全站暂停 / 404 /
+  // 兜底 500 此前只设 req._logPath 不调用 logRequest，管理端看不到被拒原因。
+  // path 用去 query 的 url（?key= 不落盘）；res._logged 防与 handler 重复。
+  const logReject = (status, error) => {
+    try {
+      req._logPath = url;
+      logRequest(req, res, startedAt, { model: '', stream: false, messages: 0 }, status, null, { error });
+    } catch (e) { /* 埋点失败不影响响应 */ }
+  };
 
   // 兜住异步 handler 的拒绝。原来只包了同步 try/catch，而 handler 是 async：
   // `await ensureUpstream()` 抛错时（例如网关先于 DuMate 启动——启动日志里
@@ -3175,7 +3613,8 @@ const server = http.createServer(async (req, res) => {
   const fail = (err) => {
     log('Error:', err.message);
     if (!res.headersSent) {
-      sendJSON(res, 500, { error: { message: err.message, type: 'api_error' } });
+      logReject(500, 'internal_error');
+      sendGatewayError(req, res, url, 500, { message: err.message });
     } else {
       res.end();
     }
@@ -3318,8 +3757,10 @@ const server = http.createServer(async (req, res) => {
     // 「服务在、只是被暂停」）。显式 503 + 可读原因，不伪装成上游故障。
     // 放在鉴权之前：暂停时连 key 都不该被消费/计数。
     if (url !== '/health' && url !== '/ping' && traeRuntime.Load().gatewayPaused) {
-      return sendJSON(res, 503, {
-        error: { message: '服务已暂停（管理端 → 运行时开关解除）', type: 'api_error', code: 'service_paused' },
+      logReject(503, 'service_paused');
+      return sendGatewayError(req, res, url, 503, {
+        message: '服务已暂停（管理端 → 运行时开关解除）',
+        code: 'service_paused',
       });
     }
 
@@ -3327,7 +3768,8 @@ const server = http.createServer(async (req, res) => {
     // 「不鉴权」形态已删除：模型端点一律要求 key（/health /ping 豁免，探活
     // 需要）。鉴权在路由分发之前统一做，避免新增端点漏挂。
     if (url !== '/health' && url !== '/ping') {
-      const token = keysvc.tokenFromHeaders(req.headers);
+      // 头优先于 query（?key= 是 Google REST 传法）；坏头不回落 query。
+      const token = keysvc.tokenFromHeaders(req.headers) || keysvc.tokenFromQuery(req.url);
       let key = keysvc.resolve(token);
       // env 密钥兜底：与登记 key 体系并联，常时比较（keys.tokenMatches）
       if (!key && ENV_API_KEY && keysvc.tokenMatches(token, ENV_API_KEY)) {
@@ -3341,13 +3783,18 @@ const server = http.createServer(async (req, res) => {
       let model = null;
       const hasModelRule = key && Array.isArray(key.model_allowlist) && key.model_allowlist.length > 0;
       const hasChannelRule = key && !!key.channel;
+      // P12-P10-1：仅配 region 的 key 也要预读 model——否则 reqChannel 推导为空，
+      // keys.validate 的区域规则（要求 channel 非空才判）被跳过，放行后才在 handler
+      // 里撞上 CN-only 通道报 503（与 9084 的 403 region_not_available 不一致）。
+      const hasRegionRule = key && !!key.region;
       const isAudioTranscribePath = /^\/(v1\/)?audio\/transcriptions/.test(url);
-      if ((hasModelRule || hasChannelRule) && req.method === 'POST' && !isAudioTranscribePath) {
+      if ((hasModelRule || hasChannelRule || hasRegionRule) && req.method === 'POST' && !isAudioTranscribePath) {
         // Google 的模型名在 URL 路径里，且**可能带通道前缀**（qwen/pro），
         // 所以不能排除 '/'——早期写成 [^:/?]+ 会把 qwen/pro 截断成匹配失败。
         const gm = url.match(/^\/v1beta\/models\/([^:?]+):/);
         if (gm) {
-          model = decodeURIComponent(gm[1]);
+          // 坏百分号编码不能在这里抛 500：置 null 跳过模型规则，由路由分发处回 400
+          try { model = decodeURIComponent(gm[1]); } catch (e) { model = null; }
         } else {
           const raw = await readBody(req);
           req._rawBody = raw;
@@ -3370,7 +3817,14 @@ const server = http.createServer(async (req, res) => {
       // 解析不出来（如 GET /v1/models）就不传通道，validate 会跳过这条规则
       // ——不该因为「无法判定通道」把只读请求拒掉。
       let reqChannel = '';
-      if (req.method === 'POST' && /^\/(v1\/)?(search\/agenttool|webfetch|embeddings)/.test(url)) {
+      // 路由组（P8-A）：组名的通道/模型/区域约束按成员目标联合判定（见 keys.validate targets）
+      let authTargets = null;
+      if (req.method === 'POST' && /^\/v1beta\/models\/[^:?]+:(?:embedContent|batchEmbedContents)$/.test(url)) {
+        // Google embeddings（P5 批 B 项）：模型名在 URL 路径里且是嵌入注册表名
+        // （bge-m3），按它 resolve 会落 dumate 兜底把通道绑定 key 误杀 403。
+        // 与 /v1/embeddings 同一归属：workbuddy（先于 body.model resolve）。
+        reqChannel = 'workbuddy';
+      } else if (req.method === 'POST' && /^\/(v1\/)?(search\/agenttool|webfetch|embeddings)/.test(url)) {
         // WorkBuddy agenttool（批次八）路径归通道，**优先于 body.model**：
         // /v1/embeddings 的 body 带 model:'bge-m3'（嵌入注册表的名字，不是
         // 对话模型），按它 resolve 会落 dumate 兜底，区域/通道绑定的 key
@@ -3378,8 +3832,15 @@ const server = http.createServer(async (req, res) => {
         reqChannel = 'workbuddy';
       } else if (model) {
         try {
-          const r = require('./upstream-router').resolve(model);
-          reqChannel = r.channel || '';
+          const up = require('./upstream-router');
+          const gTargets = up.groupTargets ? up.groupTargets(model) : null;
+          if (gTargets && gTargets.length) {
+            authTargets = gTargets;
+            reqChannel = gTargets[0].channel || '';
+          } else {
+            const r = up.resolve(model);
+            reqChannel = r.channel || '';
+          }
         } catch (e) { reqChannel = ''; }
       } else if (req.method === 'POST' && isAudioTranscribePath) {
         // ASR 双通道（P1-4）：默认 WorkBuddy（保持旧行为）。model 字段在
@@ -3416,31 +3877,39 @@ const server = http.createServer(async (req, res) => {
         else if (/^\/(v1\/)?(images\/generations|videos\/generations)/.test(url)) reqChannel = 'dumate';
       }
 
-      const verdict = keysvc.validate(key, reqlog.clientIP(req), model, reqChannel);
+      // P2-1：`GET /v1/usage` 豁免每日配额。它正是「我是不是被限流了、还剩多少」
+      // 的唯一自助入口——不豁免就被自己拦在门外（超限的 key 查不到原因），
+      // 而且每查一次还占一发配额。只豁免这一条只读路径，数据面照旧计数。
+      const quotaExempt = url === '/v1/usage' && req.method === 'GET';
+      const verdict = keysvc.validate(key, reqlog.clientIP(req), model, reqChannel, {
+        quotaExempt,
+        ...(authTargets ? { targets: authTargets } : {}),
+      });
       if (!verdict.ok) {
         // 配额超限是 429（客户端自动退避，本地零点重置），不是 403——
         // 403 会让客户端当硬失败直接放弃。
+        // 来源标记（issue #35）：这是本网关的 Key 每日配额闸门主动挡的，
+        // 本次请求没有出网 → 'gateway'，与「上游来的 429」区分开。
         if (verdict.reason === 'quota_exceeded') {
-          req._logPath = url;
-          return sendJSON(res, 429, {
-            error: {
-              message: `Daily quota exceeded: ${verdict.detail}`,
-              type: 'rate_limit_error',
-              code: 'quota_exceeded',
-              reset_at: verdict.reset_at,
+          logReject(429, 'quota_exceeded');
+          return sendGatewayError(req, res, url, 429, {
+            message: `Daily quota exceeded: ${verdict.detail}`,
+            code: 'quota_exceeded',
+            source: 'gateway',
+            extra: { reset_at: verdict.reset_at },
+            headers: {
+              'Retry-After': String(Math.max(1, Math.ceil((Number(verdict.reset_at) - Date.now()) / 1000))),
+              ...rateLimitSourceHeaders('gateway'),
             },
           });
         }
         const status = key ? 403 : 401;
-        req._logPath = url;
-        return sendJSON(res, status, {
-          error: {
-            message: verdict.reason === 'unknown_key'
-              ? 'Invalid or missing API key'
-              : `API key rejected: ${verdict.reason}`,
-            type: 'authentication_error',
-            code: verdict.reason,
-          },
+        logReject(status, verdict.reason);
+        return sendGatewayError(req, res, url, status, {
+          message: verdict.reason === 'unknown_key'
+            ? 'Invalid or missing API key'
+            : `API key rejected: ${verdict.reason}`,
+          code: verdict.reason,
         });
       }
       req._apiKey = key;
@@ -3452,6 +3921,11 @@ const server = http.createServer(async (req, res) => {
     // Models list
     if (url === '/v1/models' && req.method === 'GET') {
       return await handleOpenAIModels(req, res);
+    }
+    // 单模型检索：`/v1/models/{id}`（id 可能含 `/`，如 qwen/pro，原样或 %2F 编码）
+    const openAIModel = url.match(/^\/v1\/models\/(.+)$/);
+    if (openAIModel && req.method === 'GET') {
+      return await handleOpenAIRetrieveModel(req, res, openAIModel[1]);
     }
 
     // Key 自查用量（M3，workbuddy-manager 出处）：下游 Key 使用方用自己的
@@ -3520,11 +3994,30 @@ const server = http.createServer(async (req, res) => {
     // ==================== Google Generative Language compatible ====================
     const googleModels = url.match(/^\/v1beta\/models$/);
     const googleGenerate = url.match(/^\/v1beta\/models\/([^:?]+):(generateContent|streamGenerateContent)$/);
+    const googleCountTokens = url.match(/^\/v1beta\/models\/([^:?]+):countTokens$/);
+    const googleEmbed = url.match(/^\/v1beta\/models\/([^:?]+):(embedContent|batchEmbedContents)$/);
     if (googleModels && req.method === 'GET') {
       return await handleGoogleModels(req, res);
     }
     if (googleGenerate && req.method === 'POST') {
-      return await handleGoogleGenerateContent(req, res, googleGenerate[2] === 'streamGenerateContent', decodeURIComponent(googleGenerate[1]));
+      const genModel = decodeGoogleModelPath(googleGenerate[1]);
+      if (genModel == null) return sendGoogleInvalidModel(res);
+      return await handleGoogleGenerateContent(req, res, googleGenerate[2] === 'streamGenerateContent', genModel);
+    }
+    if (googleCountTokens && req.method === 'POST') {
+      // 与 :generateContent / 单模型检索同口径：坏编码 400，不在 handler 里 500
+      if (decodeGoogleModelPath(googleCountTokens[1]) == null) return sendGoogleInvalidModel(res);
+      return await handleGoogleCountTokens(req, res);
+    }
+    if (googleEmbed && req.method === 'POST') {
+      // P5 批 B 项：与 :generateContent / :countTokens 同口径的路径解析（坏编码 400）
+      const em = decodeGoogleModelPath(googleEmbed[1]);
+      if (em == null) return sendGoogleInvalidModel(res);
+      return await handleGoogleEmbedContent(req, res, googleEmbed[2] === 'batchEmbedContents', em);
+    }
+    const googleRetrieve = url.match(/^\/v1beta\/models\/([^:?]+)$/);
+    if (googleRetrieve && req.method === 'GET') {
+      return await handleGoogleRetrieveModel(req, res, googleRetrieve[1]);
     }
 
     // ==================== Anthropic compatible ====================
@@ -3556,6 +4049,7 @@ const server = http.createServer(async (req, res) => {
       const cleanUrl = `/v1${dupV1[2] || ''}`;
       // 日志留一条：这类错误靠自己发现很难，运维看日志能立刻定位
       console.warn(`[gateway] 检测到重复 /v1 前缀：${url} → 应改为 ${cleanUrl}`);
+      logReject(404, 'duplicated_v1_prefix');
       sendJSON(res, 404, {
         error: {
           message: `路径里 /v1 重复了（收到 ${url}）。base URL 已包含 /v1 时不要再拼一次——`
@@ -3569,6 +4063,14 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    logReject(404, 'not_found');
+    if (isGooglePath(url)) return sendJSON(res, 404, googleErrorBody(404, 'Not found: ' + url));
+    if (wantsAnthropicErrorShape(req, url)) {
+      return sendJSON(res, 404, {
+        type: 'error',
+        error: { type: 'not_found_error', message: `Not found: ${url}` },
+      });
+    }
     sendJSON(res, 404, { error: { message: `Not found: ${url}`, type: 'invalid_request_error' } });
   } catch (err) {
     fail(err);

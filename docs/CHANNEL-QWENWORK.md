@@ -186,3 +186,130 @@ for this user`（账号维度，网关会据此换号）。**这不是配置错�
 未过期时照样能跑，所以只在**双条件**下判废。
 
 离线验证：`test/unit/credential-retired.test.js`（8 项）。
+
+## 官方登录态收编与写回守卫（2026-12-24 立案裁决，P1-3）
+
+**裁决理由与历史归属：本节是唯一陈述处。** `CLAUDE.md` 千问凭证段、
+`docs/CREDENTIALS-ACCOUNTS.md`、`src/qwenwork/credentials.js` 头注释都指向这里，
+别处抄一句「为什么不删」必然漂移。**判据的操作语义**（代码要执行的那几条）写在
+`src/qwenwork/auth.js` 的 `adoptOfficialAndRefresh` 函数头——判定跟着代码走，
+但「为什么是这个判据、当初谁写的、为什么不删」只在这里。若裁决本身要翻（比如
+下面那条宽限期实测完了想删写回），先在本节记账，再动代码。
+
+### 裁决前：三处口径互斥
+
+| 说法 | 出处 | 写入时间 |
+|---|---|---|
+| 「千问登录态**只读**，管理端**绝不写入**……官方客户端和我们各写一次会互相把对方的登录态刷掉」 | `CLAUDE.md`（千问凭证段） | `5f6b3a5` 2026-09-24 |
+| 千问改为自持多账号池，凭证存 `data/qwenwork-accounts.json` | 代码 + `src/upstream-account.js` 注释 | `0ebffbc` 2026-09-27 |
+| `adoptOfficialAndRefresh()` 收编成功后调 `cred.encryptAuth()` **写回** `auth-v2.dat` | `src/qwenwork/auth.js` | `7b672f7` 2026-11-06 |
+
+也就是说：**「绝不写入」写于自持化之前三天，而写回代码晚于这两者六周**，落地时
+既没改文档也没进 CHANGELOG（`CHANGELOG.md`、`docs/LANDING-2026-11-16.md`、
+`docs/LANDING-ARCHIVE-2026-11.md` 零记载）。`7b672f7` 的 commit message 通篇未提
+千问（主题是 TRAE Remote / 工具回显 / WorkBuddy），函数注释自陈「融合自
+Buddy2api v2.2.17 的 `_adopt_official`」——**一条移植进来的自愈机制，没走本仓的
+文档手续**。同族遗留：`credentials.js` 文件头到裁决前仍写着自持化之前的模型
+「直接读原文件、刷新后写回原文件」（blame → `4262fee` 2026-09-23，自持化后无人改），
+这是最根本的矛盾源。
+
+### 裁决：保留写回，但收窄边界 + 加写前守卫 + 去静默吞异常
+
+不是「删掉写回」，理由分两头：
+
+- **删了对我们自己无影响**：自持存档确实独立落盘（`src/qwenwork/chat.js` 的
+  `authStore.patch(account.id, {...r.patch, refreshRetiredAt:null})`、
+  `src/keepalive.js` 的保活轮 `patch(a.id, r.patch)`），adopt 返回的 patch 与正常
+  换票同形、走同一条落盘路径。返回形状 `{ok, patch}` 因此**必须保持不变**。
+- **但删了会把一个未测的风险留给官方客户端**：原注释说「不写回等于把用户从官方
+  客户端里登出」。**这个断言当时就是绝对化的、站不住**——同文件两处实测与它冲突：
+  `needsRefresh` 注释「上游**允许**同一 RT 重复使用（实测并发 3 次全部 200，各自
+  轮换出新 RT）」、`exchangeOnce` 注释「实测旧 token 不会被立即作废……但那不能
+  当成设计保证」。真实情况是**旧 RT 的失效宽限期从未实测**，所以「不写回一定登出」
+  和「不写回一定没事」都是猜。保留写回是**纯保守选择**，不是功能依赖。
+
+### 真正的洞不是文件损坏，是跨 await 的读-改-写
+
+`credentials.encryptAuth` 一直是原子写（写 `.tmp` → `filelock.renameAtomic`，
+后者对 EPERM/EBUSY/EACCES 重试 4 次），所以不存在「半截文件把客户端搞登不上」。
+问题是**原子写只保证不出现半个文件，不保证窗口里没人动过**：
+
+```
+读官方 doc ──await refresh（30s 超时量级）── 用过期 doc 快照 encryptAuth(doc)
+```
+
+这 30 秒里官方客户端若自己刷新过一次，我们那次 rename 会把它的**更新整份打回旧值**
+——比文件损坏更难查（文件是好的、能解、值却是旧的）。裁决前的代码正是这个形状，
+且写回包在 `catch (e) {}` 里静默吞异常，出事零线索。此前**零测试覆盖**这条窗口。
+
+### 落地后的守卫：判据在代码，理由在这里
+
+**可执行的判定清单不在本节**——它在 `src/qwenwork/auth.js` 的
+`adoptOfficialAndRefresh` 函数头注释与函数体（收编三道防线不变；换票成功后重读
+官方文件、RT 未变才写、变了或读不到就放弃写回、写回失败不改变返回值、两种放弃
+都走 `deps.log`（默认 `console.warn`）。**要改判定就改那里**，本节只记每条为什么这样定：
+
+| 判定 | 为什么是这个选择 |
+|---|---|
+| 重读后 RT 仍是收编时那份 → 写回 | 官方没动过，把新 token 交还回去正是写回的全部目的 |
+| RT 变了 → 放弃写回 | 官方已经拿到更新值，我们手里那份必然是旧的；写回 = 把它的更新整份打回旧值 |
+| 重读抛错 → 也放弃写回 | **代价不对称**：「不写」最多让官方继续依赖那个未测的宽限期；「写」是在不知道对方状态的前提下确定性地覆盖。宁可少写一次 |
+| 写回基底用**重读到的 doc** 而非首读快照 | 若官方在窗口里只改了别的字段（昵称/套餐之类），用旧快照当基底会连那个字段一并打回去 |
+| 任何放弃/失败都**不改变返回值** | `chat.js` 的 `ensureAccount` 与 `keepalive.js` 的保活轮依赖 `{ok, patch}` 落自持存档；写回只是「交还给官方」这一步，它失败不该让收编判成失败 |
+| 日志出口做成 `deps.log`（默认 `console.warn`） | 全仓告警口径是 `console.warn`（`channel-pool.js`、`modelmap.js`、`repair.js` 同），本包既有 `acp.js` 用 `console.log` 但那是 debug 帧。不引新框架；注入是为了能断言「不再静默」 |
+
+**没有选** `filelock.withLock` 包住读-改-写：跨 await 持锁要管锁的续期与崩溃残留，
+而重读守卫零平台依赖、可离线测、覆盖同一个洞。锁留给将来真出现并发写方时再上。
+
+### 遗留：需真机验证项
+
+1. **旧 refresh token 的失效宽限期未实测**（本条决定「能不能干脆删掉写回」）。
+   需要一次真机实验：用同一个 RT 连续刷新拿到新 RT 后，立刻再拿旧 RT 刷一次，
+   记录它在多久内仍返回 200、从何时起返回 invalid_grant。**在测出来之前，写回
+   保留**——它规避的正是这个未知。属于消耗真实凭证的操作，需用户授权后做。
+2. `auth.js` 函数头原先那句「我们刷一次，官方客户端手里那份旧的就作废了」已按
+   实测证据改写为「未测宽限期」，不要再抄回绝对化措辞。
+
+### 顺手修掉的测试非封闭缺陷
+
+`test/unit/qwen-fusion.test.js` 的「access 仍在有效期 → 文案带仍可用到」那条只注入了
+`exchangeOnce`，没注 `credentials`，于是走真模块：`decryptAuth()` 真读
+`%APPDATA%\QwenWorkCN\auth-v2.dat`，而 `credentials.aesKey()` 会**起 PowerShell 子进程**
+（DPAPI 解包无原生绑定）。在装有千问客户端的 Windows 机上这让 `npm test` 变慢且
+结果机器相关，违反本仓「测试必须钉住环境」的纪律。现已补 `credentials` stub 并在那
+一条里写明为什么必须注。
+
+### 同族缺陷：已修（2026-12-24，P2 第一批）
+
+`src/qwenwork/voice.js` 的 401 换票重试分支曾调 `authStore.exchange(account)` 成功后
+只 `authStore.get(account.id)`，**从不 `patch()`**——那一次轮换出的新 refreshToken
+不落盘。上游容忍旧 RT（见上文实测）所以现在不炸，但按 `auth.js` 的「不能当成设计
+保证」，这是**静默凭证泄漏**：官方/自持两边都握着一个正在失效的 RT。
+
+现已按 `chat.js` 的 `ensureAccount` 同一口径修掉：`ex.ok` 时
+`patch(account.id, { ...ex.patch, refreshRetiredAt: null })`——换票成功本身就证明
+上游刚承认这份凭证能换票，所以退场标记要一并清掉（与 TRAE/WorkBuddy/Qoder 的
+「凭证退场」双条件判据同源）。落盘失败软容忍：凭证已在内存里，不该让存档故障
+打掉用户这一次润色请求。`polishVoiceText` 新增 `opts.deps`（注入 `postPolish` /
+`authStore`，与 `auth.exchange` 的 deps 同约定），生产路径零感知。
+
+单测在 `test/unit/qwen-voice-polish.test.js`（6 项，含「重试换票后新 RT 已落盘」
+「换票失败绝不写存档」「无可用账号零外呼」「落盘故障不影响本次重试」）。
+去掉 `patch()` 该断言即红——本条按「先红后绿」验过。
+
+同类：`credentials.js` 导出的 `isExpired()` 仍全仓无调用方（自持化后 `auth.needsRefresh`
+接管了判定）。留着无害，删属清理，本批仍未动。
+
+### 不改的历史文档（口径源归属）
+
+`docs/QWENWORK-GATEWAY-FEATURE-MERGE.md`（检索日期 2026-11-07）里仍有「千问单账号只读」
+「千问凭证来自客户端 `auth-v2.dat`」这类旧说法。**刻意不改**：那是带日期的外部生态
+调研快照（同文件还按已退役的「9080 稳定 / 9082 开发」双轨描述本项目），改动它等于篡改
+当时的调研现场。判断当前口径以本文件 + `CLAUDE.md` 为准，调研存档不作口径源。
+`docs/ENV-VARS.md` 的 `DUMATE_QWENWORK_MAAS` 一行写「只读取不修改」仍然成立——那条
+链路（`src/qwenwork/maas.js`）读的是 `engine-maas-key.dat` 与 `Local State`，本节的写回
+只写 `auth-v2.dat`，三者不同文件，互不影响。
+
+离线验证：`test/unit/qwen-fusion.test.js`（写回 / RT 被改写不写 / 重读失败不写 /
+写回抛错仍返回 ok 且有日志 / invalid_grant 措辞走通全链路，共 5 项 exchange 兜底断言）
++ `test/unit/credential-retired.test.js`（`isRefreshRejected` 判据层）。

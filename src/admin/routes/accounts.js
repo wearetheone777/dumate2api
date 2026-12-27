@@ -16,6 +16,7 @@ const expiringSnap = require('../../expiring');
 // 余额变动流水（施工包 C）：签到与手动刷新查到的余额都在这里留痕
 const balanceHist = require('../../balance-hist');
 const { sendJSON } = require('../router');
+const { safeDecode } = require('../qs');
 
 // 登录链接。百度 SSO 的登录页，登录后 cookie 落在 .baidu.com 域，
 // 正是调 console/dumate 接口需要的。
@@ -335,7 +336,17 @@ async function doCheckinOnce(account) {
   // 任一可测为正）才算 claimed；读不到/没翻转一律 ok:false 并保留原因，不写账本。
   let ok = !!res.ok;
   let error = res.error || '';
+  // 业务码单独留存（issue #34）：只把 message 拼进字符串时，「版本闸门 410105」
+  // 与「网络超时」在活动记录里长得一样，事后无法按码筛选/告警。已知码的可操作
+  // 提示在 dumate-web 的 CHECKIN_ERROR_HINTS（只登记实测确认过的码）。
+  let errorCode = res.code == null ? null : res.code;
   let verify = null;
+  if (!ok) {
+    const parts = [error];
+    if (errorCode != null) parts.push(`上游业务码 ${errorCode}`);
+    if (res.hint) parts.push(res.hint);
+    error = parts.filter(Boolean).join('；') || '签到失败';
+  }
   if (ok) {
     verify = await web.api.loginBonusInfo(account.cookie, { agent });
     if (!verify.ok) {
@@ -380,6 +391,7 @@ async function doCheckinOnce(account) {
     points_before: pd.before,
     points_after: pd.after,
     error: error || '',
+    error_code: errorCode,
   });
   if (ok) {
     ledger.append({
@@ -394,6 +406,7 @@ async function doCheckinOnce(account) {
   return {
     id: account.id, name: accounts.displayName(account), ok, error, info: fresh,
     points_delta: pd.delta, points_before: pd.before, points_after: pd.after,
+    error_code: errorCode,
   };
 }
 
@@ -569,7 +582,7 @@ const routes = [
           // 出站代理（E 包收口补点）：登录时还没有账号，走全局默认代理；
           // 配置非法按查不到信息处理（入库流程不中断）
           try { info = await web.api.userInfo(cookie, { agent: web.agentFor(null) }); } catch (e) { info = null; }
-          const name = (wantName ? decodeURIComponent(wantName) : '') ||
+          const name = (wantName ? safeDecode(wantName) : '') ||
             (info && info.nickname) || '';
 
           const created = accounts.create({ cookie, name });
@@ -1167,8 +1180,8 @@ const routes = [
     handler: ({ res, req }) => {
       const q = (k) => (req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1];
       const limit = Math.min(1000, parseInt(q('limit') || '200', 10) || 200);
-      const accountId = q('account_id') ? Number(decodeURIComponent(q('account_id'))) : null;
-      const type = q('type') ? decodeURIComponent(q('type')) : null;
+      const accountId = q('account_id') ? Number(safeDecode(q('account_id'))) : null;
+      const type = q('type') ? safeDecode(q('type')) : null;
       const days = Math.min(180, Math.max(1, parseInt(q('days') || '30', 10) || 30));
       const since = Date.now() - days * 86400000;
 

@@ -11,6 +11,7 @@ const pointsAgg = require('../../points-agg');
 // 余额变动流水（施工包 C / GAP F4）：时间线/曲线/速率三个只读视图
 const balanceHist = require('../../balance-hist');
 const { sendJSON } = require('../router');
+const { safeDecode } = require('../qs');
 
 const CACHE_TTL_MS = 60 * 1000;
 let cache = { at: 0, data: null };
@@ -302,7 +303,7 @@ const routes = [
     method: 'GET',
     path: '/balance-timeline',
     handler: ({ res, req }) => {
-      const q = (k) => decodeURIComponent((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
+      const q = (k) => safeDecode((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
       // limit<=0 在 balance-hist 里的语义是「不限」，但 `parseInt('0') || 200`
       // 会把它改成 200：余额趋势页请求整窗（limit=0）时只拿到最新 200 行，
       // 图与窗口消耗都少算。只有参数**缺省**才用 200，显式 0 原样透传。
@@ -324,7 +325,7 @@ const routes = [
     method: 'GET',
     path: '/balance-curve',
     handler: ({ res, req }) => {
-      const q = (k) => decodeURIComponent((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
+      const q = (k) => safeDecode((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
       const r = balanceHist.curve({
         account: q('account') || null,
         from: Number(q('from')) || 0,
@@ -340,7 +341,7 @@ const routes = [
     method: 'GET',
     path: '/balance-rate',
     handler: ({ res, req }) => {
-      const q = (k) => decodeURIComponent((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
+      const q = (k) => safeDecode((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
       const hours = parseInt(q('hours'), 10) || 0;
       const r = balanceHist.rate({
         account: q('account') || null,
@@ -390,6 +391,26 @@ const routes = [
       }
     },
   },
+  {
+    // 实测倍率账本（2026-12-24，P1 成本可视化 / issue #32）：
+    // 「从哪天开始变贵、涨了多少、哪个后端最贵」的时间序列视图。
+    //
+    // 为什么挂在积分页而不是模型页：模型页给的是**当前值**（一格 tooltip），
+    // 而 issue #32 的诉求是「大概十一月初的时候 2w5 积分还是有 8 亿 token」
+    // 这种**跨周对比**——那需要一条序列，不是一格数字。
+    //
+    // 只读本地缓存，零上游调用、零积分消耗（与 /balance-* 三个视图同一纪律）。
+    method: 'GET',
+    path: '/rate-ledger',
+    handler: ({ res, req }) => {
+      const backend = safeDecode((req.url.match(/[?&]backend=([^&]*)/) || [])[1] || '');
+      const ledger = require('../../dumate-rate-ledger').ledger();
+      if (!backend) return sendJSON(res, 200, ledger);
+      const row = ledger.rows.find((r) => r.backend === backend || (r.aliases || []).includes(backend));
+      return sendJSON(res, row ? 200 : 404, row ? { ok: true, ...row } : { ok: false, error: `账本里没有「${backend}」的实测记录`, count: ledger.rows.length });
+    },
+  },
 ];
 
 module.exports = { routes };
+
