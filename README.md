@@ -28,9 +28,11 @@ Claude Code ──── Anthropic ────────┼──→ DuMate2A
 - **五通道前缀分流** —— 靠模型名前缀显式路由，未知前缀直接 400，不静默回落；另有 `qianfan/` 千帆原生透传（唯一支持 JSON mode 的端点）、`qwen-acp/` 千问 ACP 会话、`traebao/` TRAE 宝链路、`dm-auto-model/` 搭子自动三档
 - **零客户端依赖** —— 五条通道凭证均自持；千问与 Qoder 的签名是纯本地算法，WorkBuddy 的浏览器只是授权面，都不需要官方客户端常驻
 - **网关零第三方依赖** —— 只用 Node 内置模块（`playwright-core` 仅管理端浏览器登录器使用）
-- **深色控制台** —— 仪表盘、用量统计（含请求日志）、积分明细（含余额趋势）、模型管理、媒体与搜索、聊天测试台、运维（日志 + 告警）、数据管理（备份 + 存储）、账户管理（admin / viewer 双角色）
-- **签到与积分** —— 签到幂等、可定时、支持补签；抽奖消耗不可逆，只留手动
+- **深色控制台** —— 仪表盘、用量统计（含请求日志）、积分明细（含余额趋势与倍率账本）、模型管理、媒体与搜索、聊天测试台、运维（日志 + 告警 + 告警事件流水）、通道风控、数据管理（备份 + 存储）、账户管理（admin / viewer 双角色）
+- **签到与积分** —— 签到幂等、可定时、支持补签；签到失败会把上游业务码与已实测码的提示一并带出（如 410105 会提示该升级网关版本），不再只给一句「签到失败」；抽奖消耗不可逆，只留手动
 - **账号迁移工具** —— 备份与还原、账号导入导出、五通道软删除回收站（30 天可恢复）
+- **失败面可诊断** —— 429 带来源标记（错误体 `source` + 响应头 `X-Dumate-Rate-Limit-Source` + 请求日志 `rate_limit_source`），一眼分清「上游限流」与「网关自己挡的」；客户端主动中断按 499 `client_cancelled` 单列（请求日志 `type=cancel`、用量统计 `cancelled` 桶），不混进失败率；上游长时间零字节时发 `102 Processing` 保活（流式默认开；非流式按 3 秒延迟窗口，`DUMATE_INFO_KEEPALIVE_NONSTREAM=0` 可整段关），避免分钟级等待被客户端/代理先掐断
+- **积分与告警可回溯** —— 余额趋势 + 倍率账本（实测倍率历史与漂移）；可开低频自动倍率重测（默认关，管理端打开，每账号每日有上限，漂移 ≥15% 触发 `rate_drift` 告警）；告警事件流水落 `data/alert-events.jsonl`（fired / silence / resolved 三种结局 + auto / manual 触发来源），告警恢复后仍能回看
 
 ## 快速开始
 
@@ -119,7 +121,7 @@ docker compose logs | grep -A3 "初始管理员"   # 首次启动的管理员口
 端口默认只绑宿主回环（`127.0.0.1:` 前缀），要局域网/公网访问改映射地址或上反向代理。鉴权强制开启——启动后在管理端「API Key」页签发，或设 `DUMATE2API_KEY`。客户端用 `Authorization: Bearer`、`x-api-key` 或 Gemini SDK 默认的 `x-goog-api-key` 头都认（Google 官方 REST 的 `?key=` 查询参数也认；头优先）。
 
 - 数据（凭证、埋点、密钥）在 named volume `dumate2api-data`，升级镜像不丢；**凭证敏感，不要导出、不要打进镜像**
-- 容器内可用：五条通道全部功能 + 管理端。搭子走网页凭证；千问 / TRAE / Qoder / WorkBuddy 走 OAuth（WorkBuddy 是打开授权链接 + 服务端轮询，容器内照常可用）
+- 容器内可用：五条通道全部功能 + 管理端。搭子走网页凭证；千问 / TRAE / Qoder 走 OAuth；WorkBuddy 走浏览器授权（服务端轮询）——点授权链接后用服务端轮询拿 token，容器内照常可用（`src/workbuddy/login.js` 的 `startLogin` / `pollLogin`）
 - 容器内不可用：Windows 桌面后端链路（`DUMATE_DUMATE_SOURCE=auto` 无意义）；搭子「浏览器登录」抓 cookie（需要本机浏览器，改用「粘贴 cookie」）
 
 ## 五条通道
@@ -130,7 +132,7 @@ docker compose logs | grep -A3 "初始管理员"   # 首次启动的管理员口
 | **千问办公**（QwenWork） | 云端网关，进程内直连 | 自持（OAuth Device Flow） | **否**（签名纯本地） |
 | **TRAE Work** | 云端网关，进程内直连 | 自持（OAuth，国内 / 国际双区域） | 否 |
 | **Qoder** | 云端网关，进程内直连 | 自持（OAuth Device Flow，国内 / 国际） | **否**（签名纯本地） |
-| **WorkBuddy** | 云端网关，进程内直连 | 自持（浏览器授权 / 导入客户端认证文件 / 粘贴 token） | **否**（浏览器只是授权面） |
+| **WorkBuddy** | 云端网关，进程内直连 | 自持（浏览器授权——服务端轮询，见 `src/workbuddy/login.js`；或导入客户端认证文件 / 粘贴 token） | **否**（浏览器只是授权面） |
 
 | 调用方传的模型名 | 路由到 |
 |---|---|
@@ -148,7 +150,7 @@ docker compose logs | grep -A3 "初始管理员"   # 首次启动的管理员口
 
 > **WorkBuddy** 是腾讯 Copilot 系 AI 编程助手（与 CodeBuddy 同源），**双区域独立账号池**：国内 WorkBuddy（`copilot.tencent.com`）与国际 WorkBuddy AI（`workbuddy.ai`），端点、模型表、凭证域都不通用。模型名前缀 `workbuddy/`（如 `workbuddy/glm-5.3`），上游是标准 OpenAI SSE，流式原样透传；图像输入透传天然支持。要点：
 >
-> - **登录走浏览器授权**（账号管理页「浏览器登录」）：浏览器只是授权面，token 由上游按 CLI 形态签发——多账号即每个账号各走一遍（换账号或无痕窗口），不依赖官方客户端的单一登录态
+> - **登录走浏览器授权**（账号管理页「浏览器登录」）：浏览器只是授权面，token 由上游按 CLI 形态签发——多账号即每个账号各走一遍（换账号或无痕窗口），不依赖官方客户端的单一登录态。实现是点授权链接 + 服务端轮询结果（`src/workbuddy/login.js` 的 `startLogin` / `pollLogin`）
 > - **签到仅国内版**（幂等、可定时）；国际版如实显示「不支持」，不是错误
 > - **风控连坐保护**：账号级受限（11140）默认**不换号**、整区域暂停一段时间——出口指纹被上游扫到时，换号等于把同一指纹挨个报给风控；宁可少服务一会儿，也别把账号送走
 > - **国内 CLI 对话当前不实时扣套餐**（公测/活动口径）：计费探针 `delta=null` 是如实测量，不是故障；FEFO 临期优先仍有意义（套餐包会到期作废）
@@ -192,6 +194,10 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 | `GET /v1/models` / `GET /v1/models/{id}` / `GET /health` / `GET /v1/usage` | 模型列表 / 单模型检索（带 `anthropic-version` 时返回 Anthropic Models 形状与分页）/ 健康检查 / key 用量 |
 
 > **9084 遗留入口（网页凭证独立网关）**：同名 OpenAI / Anthropic / Google 端点保持同口径——含 Anthropic Models API（`/v1/models` 带 `anthropic-version` 形状/分页与单模型检索）、Anthropic `count_tokens`、Google 清单/单模型/`:countTokens`、413/502 按协议错误封套、全站暂停与失败请求日志；Key 自查 `GET /v1/usage`（与 9080 同一份聚合与额度视图）；鉴权与模型清单/单取按 key 的 `channel` / `model_allowlist` / `region` 同口径过滤；它只打云端搭子通道（`cloud_upstream`），不含 Responses / 媒体 / 语音端点。
+
+> **429 的来源标记**：429 错误体多一个 `source` 字段——`upstream` = 上游限流（我们透传或翻译），`gateway` = 本网关闸门挡的（全池软冷却短路 / Key 每日配额 / 直连通道选号失败）；同时带响应头 `X-Dumate-Rate-Limit-Source`，请求日志记 `rate_limit_source`。透传上游错误体的分支**体保持逐字节透传**（来源只由头表达），非 429 不引入该字段。
+>
+> **key 用量视图跨进程合并**：`GET /v1/usage` 读的是落盘账本 + 本进程未落盘增量的合并值，9080 / 9084 两个进程看到同一份当日用量；仍有一个防抖周期（5 秒）内的残余偏差，`quota_note` 会如实注明。
 
 **媒体与工具**（通道专属，语义互不抢）：
 
@@ -238,17 +244,19 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 | 页面 | 回答什么问题 |
 |---|---|
 | 仪表盘 | 各通道健康、用量、账号状态、即将过期积分 |
-| 模型管理 | 有哪些模型、上下文/输出上限、倍率、额度还剩多少 |
-| 积分明细 | 积分从哪来、怎么没的；签到详情按月/按年查看，余额趋势（含临期筛选） |
-| 用量统计 / 请求日志 | 同一页两个 tab：趋势（含 TTFB 分布、缓存命中率）与逐条明细（含每条请求花的积分、上游真实模型） |
+| 模型管理 | 有哪些模型、上下文/输出上限、倍率（可开低频自动重测，默认关）、额度还剩多少 |
+| 积分明细 | 积分从哪来、怎么没的；签到详情按月/按年查看，余额趋势（含临期筛选）、倍率账本（实测倍率历史与漂移） |
+| 用量统计 / 请求日志 | 同一页两个 tab：趋势（含 TTFB 分布、缓存命中率）与逐条明细（含每条请求花的积分、上游真实模型）；客户端中断（499）单列，不计入失败率 |
 | 媒体与搜索 | 生图 / TTS / 视频 / 联网搜索 / 图搜的免 key 试调台 |
 | 聊天测试台 | 验证某个模型名能不能跑通（真实计费） |
 | API Key | 签发密钥、子 Key 配额、接入配置一键写入（含 diff 预览） |
 | 登录态 / 账号管理 | 各通道账号池增删、签到任务、导入导出、回收站 |
-| 通道风控 | 并发 / 最小间隔 / 重试 / 限流上限，面板值热生效（网关无需重启） |
-| 运维 | 运行日志（SSE 实时 + 按天归档导出）与告警 / `/metrics` |
+| 通道风控 | 并发 / 最小间隔 / 重试 / 限流上限，面板值热生效（网关无需重启）；搭子通道只露并发与最小间隔、不露 `retryMax`（`KNOBS_BY_CHANNEL` 口径——搭子链路没有 repair 环节，露出来就是假旋钮） |
+| 运维 | 运行日志（SSE 实时 + 按天归档导出）、告警（含 fired / silence / resolved 事件流水）与 `/metrics` |
 | 数据管理 | 备份与还原（分区导出、脱敏可选项）、存储管理（预览后清理） |
 | 账户管理 | 管理员 / 只读（viewer）双角色，操作审计 |
+
+> 管理端 API 的请求级错误回 4xx：请求体超限 `413 body_too_large`、非法百分号编码 `400 invalid_encoding`，未知异常仍是 `500 internal_error`（形状沿用 `{error:<code>}`）；URL / query / Cookie 解码失败按「该参数没给」回落默认值，不再冒成 500。
 
 > **五条通道的账各自独立，不能相加**：搭子靠上游账单 + 余额游标，千问是「月度 + 长期」两池，TRAE 是每账号独立 credits，Qoder 是订阅 + 赠送两块（含到期批次账本），WorkBuddy 是套餐剩余额（精确到小数；国内 CLI 对话当前不实时扣套餐）。
 
@@ -269,6 +277,7 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 | `DUMATE_WORKBUDDY_CHECKIN_HOUR` / `_MINUTE` | `0` / `0` | WorkBuddy 国内版自动签到（默认关；**两个都要设**） |
 | `DUMATE_TRAEWORK_LOGIN_PORT` | `18080` | TRAE OAuth 回环回调端口；被占用时明确报错并退回手动粘贴 |
 | `DUMATE_METRICS_TOKEN` | 未设 | 设了才要求 `/api/admin/metrics` 带 `Bearer <token>` |
+| `DUMATE_INFO_KEEPALIVE_NONSTREAM` | 未设（开） | 非流式 1xx（102 Processing）保活开关：设 `0/off/false/no` 整段关闭（python 的 http.client → urllib3 → requests 栈会把 102 当最终响应）；流式不受它管。相关旋钮：`DUMATE_INFO_KEEPALIVE_MS`（默认 5000）、`DUMATE_INFO_KEEPALIVE_GRACE_MS`（非流式延迟窗口，默认 3000）、`DUMATE_GOOGLE_KEEPALIVE_MS`（直连 Google，默认 5000） |
 | `DUMATE_DESENSITIZE` / `DUMATE_TOOL_OUTPUT_CAP` | 未设（关） | 出站提示词合规词脱敏 / 超大工具输出截断（都只对搭子路径生效） |
 | `DUMATE_LANGFUSE` / `_URL` / `_KEY` | 未设（关） | 请求埋点导出到 Langfuse（失败吞掉，不影响转发） |
 
@@ -315,7 +324,7 @@ node test/probe-oai.js / probe-anth.js    # 原始 SSE 探针（需网关在线�
 | `*-accounts.json`（qwenwork / traework / qoder / workbuddy） | 直连凭证（含 refresh token） | **高（等同密码）** |
 | `admin-users.json` / `admin.secret` | 管理员口令（scrypt）与会话密钥 | **高** |
 | `*-trash.json` | 五通道回收站（凭据原样保留，30 天可恢复） | **高** |
-| `requests.jsonl` / `activity.jsonl` / `*-credits.jsonl` | 埋点、操作记录、积分归因 | 低（含调用来源 IP/UA，可在通道风控页关闭记录） |
+| `requests.jsonl` / `activity.jsonl` / `*-credits.jsonl` / `alert-events.jsonl` | 埋点、操作记录、积分归因、告警事件流水（fired / silence / resolved） | 低（含调用来源 IP/UA，可在通道风控页关闭记录） |
 
 > `data/` 已在 `.gitignore`。**不要提交，不要放进任何备份镜像**——凭证被复制走是直接可用的。凭证文件创建时自动收紧权限（POSIX 0600 / Windows ACL），但这不替代「不要外传」的纪律。管理端「数据管理」页导出备份默认脱敏，含凭据需显式确认。
 
