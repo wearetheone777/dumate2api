@@ -13,7 +13,6 @@
 | **P2-6 交互窗口节流（P31 探针已出结论，待拍板是否收口）** | **2026-12-27 真机探针（owner 已授权，`probe-dumate-window.js`，18 次请求/2.35 积分）**：official 头 + 网页凭证下，17 次最小 chat 请求全部 200、**零 429**——最短间隔 4s、同会话 6s/8s、同账号 2 并发与 **4 并发**、流式/非流式、~1500 token 长输入都通过。**社区「账号级 90s 窗口」未复现**，成功路径上也不存在按账号/按 session 的窗口，故「同 `session_key` 豁免」无对象可豁免。唯一可见的限流信号是**流式响应**上的 `x-ratelimit-{limit,remaining}-{requests,tokens}` 四个头（非流式不带）：读数与单账号用量不成比例（8s 掉 156 次请求 / 26.8M token）、不同后端实例上限差 10 倍（200060/1001M vs 20060/101M），判定是**上游节点/共享桶**读数，不能当账号配额或节流判据；且网关当前把它们全丢了（`src/` 无 `x-ratelimit` 引用）。**建议：不实现 90s 窗口（默认或开关默认值都不要）；要摊平消耗用现成 `src/throttle.js` 的 `dumate.inflightMax`（默认 4）/`minIntervalMs`（默认 0），面板热改即可；可选下一步只做 `x-ratelimit-*` 埋点可观测**。**→ 2026-12-28：`x-ratelimit` 可观测已落地（P33，只记录不改行为：流式响应头四个值进 `requests.jsonl` 的 `up_ratelimit_*` 字段 + 管理端请求日志详情展示；头不存在不写字段、非流式不产生、无新开关），P2-6 本身仍待拍板。** **2026-12-28（P34）：冷却已按业界口径改造**——首次 429 容忍（不冷却），第 2 次起 `30s·2^(连续次数-1)` 指数退避（带 Retry-After 时夹 `[10s,300s]`）、封顶 300s、0~10% 抖动，连续成功 3 次才清零；网关侧 429 不冷却账号。5 分钟固定冷却不再是默认行为 未测到（不补猜）：429 触发条件与恢复时长、`nircikt` 的「2 分钟 25 次」计数阈值（会换来数小时冷却，超预算未做） | `docs/LANDING-2026-12-27-P31.md`；`docs/LANDING-2026-12-27-P28.md`；`docs/LANDING-2026-12-28-P33.md`、`docs/LANDING-2026-12-28-P34.md`；`probe-dumate-window.js` |
 | **P2-5 剩余真机项** | 四协议入口 + 单模型 + Google countTokens 的未鉴权 401 已补进 `verify-live-smoke.js`（零计费）；真调模型的 `verify-ccswitch.js` 仍只在有网关且 `--live` 时跑，9084 真机冒烟按「在跑才验」跳过 | `docs/TEST-INDEX.md` 的 verify-live-smoke 条 |
 | **能力扩展池**（逐条单独立项，不在当前批次） | 生图参考图 BOS 上传（`bos/upload`，搭子 ASR 侧已有参考实现）、视频分镜 / 首尾帧（`video_elements/async`）、MCP connector 写入侧、IM 桥、记忆库、云端 Agent SSE、企业版（无企业账号无法验证）、新号福利/兑换码（ToS 风险，需单独决策） | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-7 |
-| **非流式 1xx 保活默认值**（P23-1 新） | 实测 python 栈（标准库 http.client → urllib3 → requests）把 102 当最终响应直接结束（200ms 级、正文空，违反 RFC 9110 §15.2），curl / wget / Node http / undici 全部安全。当前缺省**开**（P22 口径），已提供 DUMATE_INFO_KEEPALIVE_NONSTREAM=0 整段关闭且实测有效。是否把默认改为关，取决于部署侧是否服务 python 客户端——需拍板 | docs/LANDING-2026-12-25-P23.md |
 
 ## 已知缺口（有代码证据，暂无法离线闭环）
 
@@ -46,6 +45,13 @@
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 
 ## 已收口（本文件登记，不再重复做）
+- **P38 批：非流式 1xx 保活默认值改关（2026-12-28，分支 feat/p38-20261227，owner 2026-12-27 拍板）**：
+  `DUMATE_INFO_KEEPALIVE_NONSTREAM` 默认从「开」翻成「关」，语义收口为**白名单开**——
+  只有显式 `1/on/true/yes` 才发非流式 102，未设置/空/`0/off/false/no`/任何非法值一律关
+  （fail-safe）。依据仍是 P23 的实测：python 栈把 102 当最终响应、200ms 级返回空正文；
+  流式保活不动，调用点零改动。补 `test/p38-nonstream-keepalive-default.test.js` 5 项
+  （四组语义 + 真实网关端到端，先红后绿），并同步 p22/p23 测试与 verify 脚本的显式打开。
+  详见 docs/LANDING-2026-12-28-P38.md。
 - **P33 批：`x-ratelimit-*` 上游限流余量可观测（2026-12-28，分支 feat/p33-20261227）**：
   搭子**流式**响应头的四个值原样落进 `requests.jsonl`（`up_ratelimit_*`），管理端请求日志
   详情展示；**只记录不改行为**（不降速/不排队/不动 429 与冷却），头不存在不写字段、非流式不产生、
@@ -99,7 +105,7 @@
   - 条目③（一处稳健性）：`/v1/usage` 的 failed 漏 status 0（中断），同一行在请求日志页算 err、在自查端点三个桶都不进 → 中断被算成成功。补判据 + 3 项回归（含「两页必须同判」的跨页一致性断言），先红（1 vs 2）后绿。
   详见 docs/LANDING-2026-12-25-P24.md。
 - **P23 批：1xx 保活的真实客户端验证 + Math.max 展开缺口 + 一处丢计数（2026-12-25，分支 feat/p23-20251225 / .worktrees/feat-p23-20251225）**：
-  - 条目①（P22 明写的「离线无法验真实客户端」）：起延迟 1500ms 的上游桩，让 9080 非流式走延迟 1xx 保活，用**真实第三方客户端**逐个实测——curl 8.5（-v 里 5 行 102 Processing，退出码 0、最终 200、正文完好）、curl --http1.0（网关按规范不发 1xx）、GNU wget 1.21、Node http、undici、裸 socket **全部安全**；**python 栈（http.client 3.12 → urllib3 2.x → requests 2.31）把 102 当最终响应**，176~267ms 就返回 status=102 + 空正文。归因是 CPython 只跳过 100 Continue，上层只是继承。按 RFC 9110 §15.2 这是客户端违规，但网关不能因此把请求做废：新增 DUMATE_INFO_KEEPALIVE_NONSTREAM（0/off/false/no = 关，缺省保持 P22 口径），关掉时 startDeferredInfoKeepalive 返回同形状 no-op 句柄，9080 一处 + 9084 三处调用点零改动；实测关掉后 python 栈恢复 200 + 正文。**「降低频率」不是解法**（发过一个就够它结束）；默认值是否改关已挂待拍板；
+  - 条目①（P22 明写的「离线无法验真实客户端」）：起延迟 1500ms 的上游桩，让 9080 非流式走延迟 1xx 保活，用**真实第三方客户端**逐个实测——curl 8.5（-v 里 5 行 102 Processing，退出码 0、最终 200、正文完好）、curl --http1.0（网关按规范不发 1xx）、GNU wget 1.21、Node http、undici、裸 socket **全部安全**；**python 栈（http.client 3.12 → urllib3 2.x → requests 2.31）把 102 当最终响应**，176~267ms 就返回 status=102 + 空正文。归因是 CPython 只跳过 100 Continue，上层只是继承。按 RFC 9110 §15.2 这是客户端违规，但网关不能因此把请求做废：新增 DUMATE_INFO_KEEPALIVE_NONSTREAM（0/off/false/no = 关，缺省保持 P22 口径），关掉时 startDeferredInfoKeepalive 返回同形状 no-op 句柄，9080 一处 + 9084 三处调用点零改动；实测关掉后 python 栈恢复 200 + 正文。**「降低频率」不是解法**（发过一个就够它结束）；默认值是否改关已挂待拍板（**2026-12-28 P38 已拍板改关，见本文件「已收口」首条**）；
   - 条目②（BACKLOG 里的未复现项）：先给证据——RangeError 精确落在 src/key-usage.js:88 的 Math.max(...hit.map(...))；机制上限随栈预算变化（--stack-size 600/984/1600 → 76318/125470/204318，深栈再降 13%），而账本轮转 32MB、最短一行 348B → 单 key 最密约 9.6 万行，**小栈/深栈部署落进重叠区会真 500**。改 reduce 单次遍历取最大，语义逐字不变（缺失/非法 ts 仍落 0、空窗口仍 null），补 4 项回归（机制/边界/20 万行回归/语义等价）；
   - 条目③（一处稳健性）：src/admin/routes/reqlogs.js 的 /sessions 自 P21-2 起就在累加 s.cancelled、failed 也排除了 499，但映射响应时**没有这个字段**——取消数在会话页等于没生效，turns 与 failed 之间永远差一截（列表页按 type=cancel、/v1/usage 按 cancelled 都能看出来）。补 cancelled 字段（无 499 时恒 0，只增字段不改口径），补 2 项回归，先红（3 红）后绿；
   - 查证但不成立：reqlogs.js 列表 note 的 Math.round(32*1024*1024/1024/1024) 恒为 0（展示文案问题，不影响判定/结构/计数，登记不改）、web-pool 773/912 的 4xx 分类、key-quota 的 check/evaluate 判据、undici 对 1xx 的处理。

@@ -16,6 +16,10 @@
 //   - 裸 socket：把线上字节原样抓下来当证据（帧序列 + 最终状态码）。
 //
 // 退出码：0 = 应当安全的客户端全部安全（python 栈的非合规另行报告）；1 = 有应当安全的客户端被误判。
+//
+// P38（2026-12-28）：DUMATE_INFO_KEEPALIVE_NONSTREAM 默认改为**关**。这个脚本验的是
+// 「保活打开时」各客户端的兼容性，所以显式设置 =1；默认关的行为由
+// test/p38-nonstream-keepalive-default.test.js 锁。
 'use strict';
 const {
   startDelayedStack, viaNodeHttp, viaUndiciFetch, viaCurl, viaWget,
@@ -33,7 +37,11 @@ function pad(s, n) {
 }
 
 async function main() {
-  const stack = await startDelayedStack({ delayMs: 1500, tag: 'p23-1xx-verify' });
+  const stack = await startDelayedStack({
+    delayMs: 1500,
+    tag: 'p23-1xx-verify',
+    env: { DUMATE_INFO_KEEPALIVE_NONSTREAM: '1' }, // P38：默认关，这里验「开着时」的矩阵
+  });
   if (!stack.gw.up) {
     console.error('网关未就绪：' + (stack.gw.reason || ''));
     await stack.close();
@@ -103,7 +111,7 @@ async function main() {
     + (bad === 0 ? '全部把 1xx 当 interim 忽略，最终 200 与正文完好' : bad + ' 个被误判（见 FAIL）'));
   console.log('  已知非合规（python http.client / urllib3 / requests）：'
     + (misjudged.length ? '把 102 当最终响应提前结束 —— ' + misjudged.join(', ') : '本次未见（可能已修复或未安装）'));
-  console.log('  处置：非流式保活可整段关闭 —— DUMATE_INFO_KEEPALIVE_NONSTREAM=0（流式不受影响）。');
+  console.log('  处置：非流式保活 P38 起默认关；本脚本显式 DUMATE_INFO_KEEPALIVE_NONSTREAM=1 验矩阵（流式不受影响）。');
   process.exit(bad === 0 ? 0 : 1);
 }
 
