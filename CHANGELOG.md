@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **P31 批：搭子「交互窗口节流」真机探针——只取证、不实现（2026-12-27，owner 已授权一次真机探测）**：新增一次性探针 `probe-dumate-window.js`（official 头 + 网页凭证 + 最小请求；临时数据目录只读副本、不喂池、不写生产 `pool-state.json`；硬上限 `--max-requests`，输出里无 cookie/token/uid/accountId/deviceId）。实测 **18 次请求（A 号 15 / B 号 3）、2.35 积分、零 429**：最短间隔 4s、同会话 6s/8s、同账号 2 并发与 4 并发、流式/非流式、~1500 token 长输入全部 **200**——社区「账号级 90s 交互窗口」在本环境**未复现**，成功路径上不存在按账号或按 session 的窗口（故「同 `session_key` 豁免」无对象）。唯一可见的限流信号是**流式响应**的 `x-ratelimit-{limit,remaining}-{requests,tokens}` 四个头（非流式不带），但读数与单账号用量不成比例（8s 掉 156 次请求 / 26.8M token）、不同后端实例（realmodel `-1017`/`-1214`）上限差 10 倍，属**上游节点/共享桶**读数，不能当账号配额；网关当前把它们全丢弃（`src/` 无 `x-ratelimit` 引用）。**结论与建议**：不实现 90s 窗口，要摊平消耗用现成 `throttle` 的 `inflightMax`/`minIntervalMs`（默认 4/0），可选下一步只做 `x-ratelimit-*` 埋点可观测；429 的触发条件/恢复时长与「2 分钟 25 次」计数阈值明确列为**未测到**（后者会换来数小时冷却，超预算）。`docs/BACKLOG.md` 的 P2-6 行已回写为有证据的结论。详见 docs/LANDING-2026-12-27-P31.md。
+
 ### Fixed
 
 - **P32 批：两处非请求面的 `new Date(x).toISOString()` 空值守卫（2026-12-28）**：P26「已知缺口」登记的最后一条稳健性欠账。`GET /api/admin/qwenwork/status` 与 `GET /api/admin/keepalive/health` 把账号库（`data/qwenwork-accounts.json`）与保活状态里的时间字段直接交给 `new Date(x).toISOString()`——坏串（手改坏、外部写入非法值）抛 `RangeError: Invalid time value`：前者被 handler 自己的 try/catch 收成 `{error:'Invalid time value'}`，整段账号信息丢失（通道被误报成不可用）；后者冒到路由层回 500 `internal_error`。按 `src/admin/routes/system.js` 的既有写法加 `Number.isFinite` 守卫，并保留原来的「falsy → null」语义（0 / 空串照旧回 null，不会变成 1970）：非法值回落 `null`，与「没有时间戳」的正常分支同形状；正常数值时间戳逐字产出同一个 ISO 串。补 `test/unit/p32-null-timestamp-guard.test.js` 5 项（先红后绿：修前 3 项红——qwenwork 断言 `error:''` 实得 `'Invalid time value'`、keepalive 直接抛 RangeError）。验收：`npm test` 2652/2652、`verify-release-hygiene` 6/6。详见 docs/LANDING-2026-12-28-P32.md。
