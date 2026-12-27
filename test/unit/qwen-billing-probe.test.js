@@ -12,7 +12,11 @@ const credits = require('../../src/qwenwork/credits');
 const authStore = require('../../src/qwenwork/auth');
 const { routes } = require('../../src/admin/routes/qwenwork');
 
-const route = routes.find((r) => r.path === '/billing-check' && r.method === 'GET');
+// 审计 2026-12-28：/billing-check 改为 POST（防 GET 预取触发真实扣费）
+const route = routes.find((r) => r.path === '/billing-check' && r.method === 'POST');
+
+// 端点现在要求 model 在模型表内（非 ACP）。离线桩住模型表，避免真打上游。
+qw.listModelEntries = async () => [{ key: 'flash' }, { key: 'pro' }];
 
 /** 用 res 桩跑一次 handler，返回解析后的响应体 */
 async function call(url) {

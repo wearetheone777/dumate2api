@@ -96,3 +96,17 @@ test('原子写：落盘是合法 JSON（无半写）', () => {
   const j = JSON.parse(raw); // 不抛即合法
   assert.ok(Array.isArray(j.disabled));
 });
+
+test('setOverride：value 类型/范围校验（审计 2026-12-28）', () => {
+  // context 必须是正整数
+  assert.throws(() => ov.setOverride('pro', 'context', 'abc'), /正整数/);
+  assert.throws(() => ov.setOverride('pro', 'context', -1), /正整数/);
+  assert.throws(() => ov.setOverride('pro', 'context', 0), /正整数/);
+  assert.throws(() => ov.setOverride('pro', 'context', 10000001), /正整数/);
+  // vision / reasoning 必须是布尔
+  assert.throws(() => ov.setOverride('pro', 'vision', 'yes'), /布尔/);
+  assert.throws(() => ov.setOverride('pro', 'reasoning', 1), /布尔/);
+  // 合法值可写入
+  ov.setOverride('pro', 'context', 500000);
+  assert.strictEqual(ov.overrideOf('pro').context, 500000);
+});
