@@ -13,9 +13,17 @@
 > 全局状态/时钟/定时竞速五类风险逐条审计均不成立；文件数与来源见 `docs/LANDING-2026-12-25-P20.md`。
 
 **通用前提**：下列脚本**全部离线**——不需要起任何服务，多数也不需要账号与网络。
-**唯一例外是 live 脚本**（`verify-ccswitch.js` / `verify-live-smoke.js` / `verify-web-gateway-live.js`）：默认不进离线回归，
+**唯一例外是 live 脚本**（`verify-ccswitch.js` / `verify-live-smoke.js` /
+`verify-web-gateway-live.js` / `verify-web-gateway-tools-live.js`）：默认不进离线回归，
 `node test/run-all.js --live` 才跑，且先在 `test/helpers/live-gate.js` 探目标端口——
 未监听记 skip 不记 fail。
+
+**live 集里的两条会真调模型、消耗积分**（P39）：`verify-ccswitch.js`（2 次请求）与
+`verify-web-gateway-tools-live.js`（1 次请求），合计封顶 3 次，额度登记在
+`test/helpers/live-gate.js` 的 `REAL_REQUEST_BUDGET`。两道闸保证默认不花积分：
+`selectVerifyScripts()` 在不带 `--live` 时把 live 脚本全部排除；脚本自身还要求
+`DUMATE_LIVE=1`（`run-all --live` 会给 live 子进程带上）。**不带 `--live` 跑全量回归
+一条真实请求都不会发**，离线单测 `test/unit/p39-live-real-budget.test.js` 锁这一条。
 每个用例自带 `DUMATE_POOL_STATE` 临时文件隔离；读 livecfg 的模块在测试里必须钉住
 `DUMATE_ADMIN_DATA`，否则本机面板配置会让断言机器相关。
 
@@ -104,7 +112,10 @@
 | `node test/verify-release-hygiene.js` | 发版卫生（P0-2，5 条规则 + 注入式自检，纯静态只读）：`package.json` 版本 == CHANGELOG 最新发布小节号（忽略 `[Unreleased]`）；`[Unreleased]` 链接指向 `compare/v<最新发布>...HEAD`；最新小节与 2.x 各节都有底部链接定义且指向 `releases/tag/v<版本>`；README 的 `dumate2api-v<版本>` 示例 == 当前版本。2026-12-24 修漂移前先红（`[Unreleased]` 指 v2.4.0、缺 `[2.5.0]` / `[2.3.0]` 链接）。**每改版本号/CHANGELOG/README 下载行先跑它** |
 | `node test/verify-live-smoke.js` | 9080 真机冒烟（P2-5 + P3 批 C 项 + P36 封套契约，**零计费**：不调用任何转发上游的端点）。**端口未监听 → 打印 SKIP 并 exit 0**（不是失败）；无 Key 时只验 `/health` 身份 + 未鉴权必需 401（**四协议入口全验**：chat/responses/messages/Anthropic 裸 `/messages`/google `:generateContent`/`:countTokens` + `GET /v1/models/{id}` + 带 `anthropic-version` 的 `/v1/models`），**逐条断言错误封套**：OpenAI 路径（含 Google 的 401——P5 刻意保持 OpenAI 形状）`error.type='authentication_error'` + `error.code='unknown_key'`；Anthropic 路径 `type:'error'` + `error.type='authentication_error'` + `code='unknown_key'`；两者都必须**没有** `error.source`（issue #35：source 只在 429 出现）。`DUMATE_LIVE_KEY=<key>` 加验 `/v1/models`、`/v1beta/models` 同源（== `/v1/models` 去掉 `dumate-points`）、`count_tokens`、单模型检索（id 一致）、Google `:countTokens`（totalTokens > 0）、重复 `/v1` 前缀 404 `duplicated_v1_prefix`。端口 `--port` > `DUMATE2API_PORT` > 9080 |
 | `node test/verify-web-gateway-live.js` | 9084 遗留多网关真机冒烟（P36，**零计费**，独立端口闸门：`--port` > `DUMATE_WEB_GATEWAY_PORT` > 9084，主机 `DUMATE_WEB_GATEWAY_HOST`）。**端口未监听 → SKIP exit 0**，9084 单独在跑也能测（不被 9080 拖累）。`/health` 身份（service + `role='web-gateway'`）；**先用无鉴权 `GET /v1/models` 探鉴权是否启用**——401 才继续发 POST 探针（chat / messages / google generateContent / google models 的 401 封套与 `unknown_key` 断言），200 时只验清单形状并 skip 闸门检查、**一个 POST 都不发**（9084 默认不强制鉴权，POST 会真打上游）；`DUMATE_LIVE_KEY` 加验 `/v1/models` 明细与 `id/object` 形状、`/v1beta/models` 同源、Anthropic Models 分页形状；Key 的通道/区域约束把清单过滤空时 skip 不 fail |
-| `node --test test/unit/live-smoke.test.js` | 上面两个 live 脚本的离线自证（5 项）：假网关下 SKIP 出口、全绿（含四协议入口未鉴权 401 封套 + 单模型检索 + Google countTokens 断言）、缺 Key 的 skip 分支、`/v1beta/models` 写歪必须红（`missing`/`extra`）、`live-gate` 端口探测与目标解析（含 9084 独立端口 env） |
+| `node test/verify-ccswitch.js` | 9080 两条客户端路径的**真实调用**冒烟（P39 重写，**会消耗积分**：恰好 2 次请求）。默认不发——要 `DUMATE_LIVE=1`（`run-all --live` 自动带）+ `DUMATE_LIVE_KEY`；端口未监听/没 Key/没开 `DUMATE_LIVE` 一律 exit 0 + 明确 skip。零计费段：`/health`、`/v1/models`（并断言冒烟用的模型名在清单里可发现）。真实段：① `POST /v1/chat/completions` 非流式，断言 `choices[0].message.content` 非空 + `usage.prompt_tokens>0`；② `POST /v1/messages` **流式**（Claude Code 的实际发法），断言 `message_start` 开头 / `message_stop` 收尾 / 无 `event: error` / 回包 model 是请求名 / **usage 取 `message_delta`**（`message_start` 里那份是 0 占位）。`max_tokens=16`（网关会抬到 `DUMATE_MIN_MAX_TOKENS` 下限，那只是上限）。模型默认 `qwen38-flash`（实测单价最低且有云端目录条目），`DUMATE_LIVE_MODEL` 可换。端口 `--port` > `DUMATE2API_PORT` > 9080 |
+| `node test/verify-web-gateway-tools-live.js` | 9084 的**真实工具调用往返**（P39，**会消耗积分**：恰好 1 次请求，默认 skip）。先 `/health` 确认对端是 `role='web-gateway'`；再发一条带 `tools`（`get_weather`）+ `tool_choice:{type:'auto'}` 的非流式 `/v1/messages`，断言上游的 tool_call 被翻成 `tool_use` 块（`name` 对、`input` 是对象、`id` 非空、**没有 `[Tool Use:` 文本降级**）、`stop_reason='tool_use'`、`usage.input_tokens>0`。上游只回文本 → 判「工具往返未通」并如实红。模型默认 `model-text`（Claude Code 实际用的入口名，工具能力有真机历史；最便宜档留给不带工具的 ccswitch）。9084 开了鉴权却没给 Key → skip（环境没配好不算链路错）。端口 `--port` > `DUMATE_WEB_GATEWAY_PORT` > 9084 |
+| `node --test test/unit/p39-live-real-budget.test.js` | 上面两条真调模型脚本的离线自证（12 项，假网关）：预算表之和 ≤ 3 且每个会真调模型的脚本都登记了；`selectVerifyScripts` 不带 `--live` 时 live 脚本一个都不跑；`liveOptIn` 只认 `1/on/true/yes`（写错值不会开始花积分）；ccswitch 端口未监听 SKIP / 没 Key 0 请求 / **有 Key 但没 `DUMATE_LIVE=1` 0 请求** / 开了恰好 2 个 POST 且 `max_tokens ≤ 32` / 上游回空正文必须红；工具脚本开了恰好 1 个 POST、请求真的带 `tools`+`tool_choice` / 上游只回文本必须红 / 没开 0 请求 |
+| `node --test test/unit/live-smoke.test.js` | 上面两个 live 脚本的离线自证（5 项）：假网关下 SKIP 出口、全绿（含四协议入口未鉴权 401 封套 + 单模型检索 + Google countTokens 断言）、缺 Key 的 skip 分支、`/v1beta/models` 写歪必须红（`missing`/`extra`）、`live-gate` 端口探测与目标解析（含 9084 独立端口 env、P39 起 `verify-ccswitch.js` 跟随 `DUMATE2API_PORT`） |
 | `node --test test/unit/web-gateway-live-smoke.test.js` | 9084 live 脚本的离线自证（5 项）：端口未监听 SKIP exit 0；鉴权启用时全绿（四类 401 封套 + 只读清单 + 同源 + Anthropic 分页）；**鉴权未启用时只验清单且 POST 计数必须为 0**（零计费硬约束）；Anthropic 401 错回 OpenAI 封套必须红；Key 约束过滤空清单 → skip 不 fail |
 | `node --test test/unit/google-count-tokens.test.js` | Google `:countTokens`（P3 批 A 项，9 项）：`estimateGoogleTokens` 纯函数（公式逐项：text 字符数/4 + content +4、systemInstruction/tools/functionCall/functionResponse 计入、inlineData 图片固定 258、空体 0、`generateContentRequest` 包裹等价）；临时网关 HTTP（200 `{totalTokens:7}`、带斜杠原样与 `%2F` 编码都 200、无 Key 401、坏 JSON 400 Google 形状）；绑定通道的 Key 下坏百分号编码在 countTokens / generateContent / 单模型检索统一 400（不是 500） |
 | `node --test test/unit/model-retrieve.test.js` | 单模型检索（P3 批 B 项，2 组）：`GET /v1/models/{id}` 与清单同一条（created 外全等）、斜杠 id 原样/`%2F` 都能取、未知 404 `model_not_found`、坏编码 400 不 500、无 Key 401；`GET /v1beta/models/{name}` 同条、dumate-points 404、未知 404 `NOT_FOUND`、坏编码 400 |

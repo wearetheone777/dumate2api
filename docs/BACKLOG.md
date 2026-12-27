@@ -44,13 +44,20 @@
 - **倍率自动重测的默认值（2026-12-28 拍板）**：保持**出厂关闭**、漂移阈值 15% 不变。理由：探针本身是计费请求，等真实有人被烧到再开；开启路径与日上限已在 P1-2 落地，需要时管理端一键打开。
 - **v2.5.1 已发布（2026-12-27）**：PR #36 合入 `main`（`91f4e9e`）、tag `v2.5.1`、Release 出包（zip + sha256），正文按 CHANGELOG 的 2.5.1 段改写；`develop` 已并流并推送。issue #32 / #34 / #35 均已回复并按已修复关闭。
 - **P2-6 交互窗口节流（2026-12-28 收口，owner 拍板）**：社区传说的「账号级 90s 窗口」经 P31 真机探针证伪（18 次请求零 429、同账号 2/4 并发正常），owner 决定**不实现**——默认值与开关都不加；要摊平消耗继续用 `throttle` 的 `dumate.inflightMax`（默认 4）与 `minIntervalMs`（默认 0），面板热改即可。`x-ratelimit-*` 已进埋点（P33）供后续判定共享桶。详见 docs/LANDING-2026-12-27-P31.md、docs/LANDING-2026-12-28-P33.md。
-- **P2-5 live 真机冒烟收口（2026-12-28，P36，分支 feat/p36-20261227）**：`verify-live-smoke.js`
-  强化为**逐协议断言 401 封套**（OpenAI / Anthropic 两类形状 + `error.code='unknown_key'` +
-  401 不得带 `source`）；新增 `test/verify-web-gateway-live.js` 覆盖 **9084 入口**（独立端口闸门、
-  `/health` 身份、鉴权 401 封套、模型清单同源与 Anthropic 分页，零计费；9084 默认不强制鉴权时
-  只读清单、**一个 POST 都不发**），`test/helpers/live-gate.js` 登记 9084 目标。**仍未自动化**：
-  真调模型的 `verify-ccswitch.js` 保持原状（消费积分），9084 真实工具调用往返需手动发带 tools
-  的请求。详见 `docs/LANDING-2026-12-28-P36.md`。
+- **P2-5 live 真机冒烟收口（2026-12-28，P36 + P39，分支 feat/p36-20261227 / feat/p39-20261227）**：
+  P36 把 `verify-live-smoke.js` 强化为**逐协议断言 401 封套**（OpenAI / Anthropic 两类形状 +
+  `error.code='unknown_key'` + 401 不得带 `source`），新增 `test/verify-web-gateway-live.js`
+  覆盖 **9084 入口**（独立端口闸门、`/health` 身份、鉴权 401 封套、模型清单同源与 Anthropic 分页，
+  零计费；9084 默认不强制鉴权时只读清单、**一个 POST 都不发**），`test/helpers/live-gate.js`
+  登记 9084 目标。P39 把**真调模型**那一段也纳入 `--live`：`verify-ccswitch.js` 重写为带断言、
+  2 次真实请求（OpenAI chat + Anthropic 流式），新增 `verify-web-gateway-tools-live.js` 验
+  **9084 工具调用往返**（1 次请求，2026-12-27 真机实测**通了**：`model-text` 344/40 tokens、
+  `tool_use` + `stop_reason='tool_use'`）；预算 3 次封顶（`REAL_REQUEST_BUDGET`）、默认不发
+  （`DUMATE_LIVE=1` 才发）。**仍未自动化**：① 两条真调模型用例都只走**非流式，工具那条**——
+  9080 的 `/v1/responses`（Codex 真实 wire_api）与流式工具调用（Claude Code 流式 tool_use）
+  没有 live 断言，预算放不下；② 真实消耗无法从余额差精确读出（同账号其它客户端流量会混入，
+  本次 15s 空窗实测余额掉 6.28），只能按 token × 实测单价折算。详见
+  `docs/LANDING-2026-12-28-P36.md` 与 `docs/LANDING-2026-12-28-P39.md`。
 - **P37 批：`/health` 新增 `gatewayPaused`（2026-12-28，分支 feat/p37-20261227）**：
   `/health`（含 `/ping`）**只新增** `gatewayPaused: boolean`，值来自 `traeRuntime.Load()`
   每请求热读；`status` 恒 `'ok'`、HTTP 仍 200、既有字段逐字不变（暂停不改 liveness）；

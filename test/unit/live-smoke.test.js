@@ -192,11 +192,14 @@ test('live-gate：端口探测与目标解析（run-all --live 的 skip 判据�
     assert.strictEqual(await isPortOpen(await closedPort()), false);
     assert.deepStrictEqual(
       Object.keys(LIVE_TARGETS).sort(),
-      ['verify-ccswitch.js', 'verify-live-smoke.js', 'verify-web-gateway-live.js'],
+      ['verify-ccswitch.js', 'verify-live-smoke.js', 'verify-web-gateway-live.js', 'verify-web-gateway-tools-live.js'],
     );
-    // 写死端口的脚本按写死值探（verify-ccswitch.js 硬编码 9080）
+    // verify-ccswitch.js 自 P39 起跟随 DUMATE2API_PORT（默认仍是 9080）
     assert.deepStrictEqual(liveTarget('verify-ccswitch.js', {}), {
-      port: 9080, host: '127.0.0.1', label: '网关 :9080 127.0.0.1:9080',
+      port: 9080, host: '127.0.0.1', label: '网关 127.0.0.1:9080',
+    });
+    assert.deepStrictEqual(liveTarget('verify-ccswitch.js', { DUMATE2API_PORT: '19080' }), {
+      port: 19080, host: '127.0.0.1', label: '网关 127.0.0.1:19080',
     });
     // 读 env 的脚本跟随 DUMATE2API_PORT / DUMATE2API_HOST
     assert.deepStrictEqual(liveTarget('verify-live-smoke.js', { DUMATE2API_PORT: '19999', DUMATE2API_HOST: '0.0.0.0' }), {
