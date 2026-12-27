@@ -11,7 +11,6 @@
 | **P25 新登记：合并读数的 5 秒残余窗口** | P25-2 把 `/v1/usage` 的额度视图改成「`key-quota.json` 落盘账本 + 本进程 pending」，跨进程偏低已消除；但**另一进程最近一个防抖周期（5 秒）内还没落盘的增量**仍看不到（`quota_note` 已如实说明这一点）。彻底消除要让两进程共享内存/实时 IPC，收益远小于引入的复杂度与故障面 | docs/LANDING-2026-12-25-P25.md |
 | **v2.5.1 发版决策** | 17 处角色守卫极性反转已修在本地（v2.5.0 带病发布：admin 写入口点了没反应、viewer 绕过前端守卫）。是否打补丁版 / 何时推送 PR 合并，需用户明确授权；本仓库约定 push/PR/tag 都要用户点头。**issue #34（2026-12-25）就是这条的线上报障**：2.5 版本「导入账号」弹窗点不动、手动贴 cookie 确认无效（`startBrowserLogin`/`saveManual` 在 v2.5.0 里的极性是反的）；P27 已复核并把「修前 17 处 / 修后 0 处」证据写进落地记录。**2026-12-27：v2.5.1 发版候选已在本地备好**（分支 `release/v2.5.1`，P27 / P28 / P29 三批合流 + 版本号 2.5.1 + 全量离线回归全绿），push / tag / Release 仍待 owner 明确授权 | `docs/LANDING-2026-12-24-P2.md`、`docs/LANDING-2026-12-27-P27.md`、`docs/LANDING-2026-12-27-P30.md` |
 | **P2-6 交互窗口节流（P31 探针已出结论，待拍板是否收口）** | **2026-12-27 真机探针（owner 已授权，`probe-dumate-window.js`，18 次请求/2.35 积分）**：official 头 + 网页凭证下，17 次最小 chat 请求全部 200、**零 429**——最短间隔 4s、同会话 6s/8s、同账号 2 并发与 **4 并发**、流式/非流式、~1500 token 长输入都通过。**社区「账号级 90s 窗口」未复现**，成功路径上也不存在按账号/按 session 的窗口，故「同 `session_key` 豁免」无对象可豁免。唯一可见的限流信号是**流式响应**上的 `x-ratelimit-{limit,remaining}-{requests,tokens}` 四个头（非流式不带）：读数与单账号用量不成比例（8s 掉 156 次请求 / 26.8M token）、不同后端实例上限差 10 倍（200060/1001M vs 20060/101M），判定是**上游节点/共享桶**读数，不能当账号配额或节流判据；且网关当前把它们全丢了（`src/` 无 `x-ratelimit` 引用）。**建议：不实现 90s 窗口（默认或开关默认值都不要）；要摊平消耗用现成 `src/throttle.js` 的 `dumate.inflightMax`（默认 4）/`minIntervalMs`（默认 0），面板热改即可；可选下一步只做 `x-ratelimit-*` 埋点可观测**。**→ 2026-12-28：`x-ratelimit` 可观测已落地（P33，只记录不改行为：流式响应头四个值进 `requests.jsonl` 的 `up_ratelimit_*` 字段 + 管理端请求日志详情展示；头不存在不写字段、非流式不产生、无新开关），P2-6 本身仍待拍板。** **2026-12-28（P34）：冷却已按业界口径改造**——首次 429 容忍（不冷却），第 2 次起 `30s·2^(连续次数-1)` 指数退避（带 Retry-After 时夹 `[10s,300s]`）、封顶 300s、0~10% 抖动，连续成功 3 次才清零；网关侧 429 不冷却账号。5 分钟固定冷却不再是默认行为 未测到（不补猜）：429 触发条件与恢复时长、`nircikt` 的「2 分钟 25 次」计数阈值（会换来数小时冷却，超预算未做） | `docs/LANDING-2026-12-27-P31.md`；`docs/LANDING-2026-12-27-P28.md`；`docs/LANDING-2026-12-28-P33.md`、`docs/LANDING-2026-12-28-P34.md`；`probe-dumate-window.js` |
-| **P2-5 剩余真机项** | 四协议入口 + 单模型 + Google countTokens 的未鉴权 401 已补进 `verify-live-smoke.js`（零计费）；真调模型的 `verify-ccswitch.js` 仍只在有网关且 `--live` 时跑，9084 真机冒烟按「在跑才验」跳过 | `docs/TEST-INDEX.md` 的 verify-live-smoke 条 |
 | **能力扩展池**（逐条单独立项，不在当前批次） | 生图参考图 BOS 上传（`bos/upload`，搭子 ASR 侧已有参考实现）、视频分镜 / 首尾帧（`video_elements/async`）、MCP connector 写入侧、IM 桥、记忆库、云端 Agent SSE、企业版（无企业账号无法验证）、新号福利/兑换码（ToS 风险，需单独决策） | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-7 |
 
 ## 已知缺口（有代码证据，暂无法离线闭环）
@@ -44,6 +43,13 @@
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 
 ## 已收口（本文件登记，不再重复做）
+- **P2-5 live 真机冒烟收口（2026-12-28，P36，分支 feat/p36-20261227）**：`verify-live-smoke.js`
+  强化为**逐协议断言 401 封套**（OpenAI / Anthropic 两类形状 + `error.code='unknown_key'` +
+  401 不得带 `source`）；新增 `test/verify-web-gateway-live.js` 覆盖 **9084 入口**（独立端口闸门、
+  `/health` 身份、鉴权 401 封套、模型清单同源与 Anthropic 分页，零计费；9084 默认不强制鉴权时
+  只读清单、**一个 POST 都不发**），`test/helpers/live-gate.js` 登记 9084 目标。**仍未自动化**：
+  真调模型的 `verify-ccswitch.js` 保持原状（消费积分），9084 真实工具调用往返需手动发带 tools
+  的请求。详见 `docs/LANDING-2026-12-28-P36.md`。
 - **P37 批：`/health` 新增 `gatewayPaused`（2026-12-28，分支 feat/p37-20261227）**：
   `/health`（含 `/ping`）**只新增** `gatewayPaused: boolean`，值来自 `traeRuntime.Load()`
   每请求热读；`status` 恒 `'ok'`、HTTP 仍 200、既有字段逐字不变（暂停不改 liveness）；
