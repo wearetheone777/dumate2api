@@ -186,24 +186,32 @@ const routes = [
         return sendJSON(res, 400, { error: '请求体必须是对象' });
       }
       const problems = [];
+      // 别名键的字符集（审计 2026-12-28，admin-verified #91）：模型名会进路由
+      // 与请求日志，允许空格/控制字符会让映射名无法被调用方准确表达，也污染日志。
+      const ALIAS_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+      const nonEmptyStr = (x) => typeof x === 'string' && x.trim() !== '';
       if (body.aliases !== undefined) {
         if (typeof body.aliases !== 'object' || Array.isArray(body.aliases)) {
           problems.push('aliases 必须是对象');
         } else {
           for (const [k, v] of Object.entries(body.aliases)) {
-            if (!String(k).trim()) problems.push('别名不能为空');
-            if (!String(v || '').trim()) problems.push(`别名 ${k} 的目标为空`);
+            if (!ALIAS_RE.test(String(k))) problems.push(`别名 ${k} 含非法字符（只允许字母数字 . _ : -，≤64）`);
+            if (!nonEmptyStr(v)) problems.push(`别名 ${k} 的目标为空`);
           }
         }
       }
       if (body.exposed !== undefined) {
         if (!Array.isArray(body.exposed) || !body.exposed.length) {
           problems.push('exposed 至少保留一个模型');
+        } else if (!body.exposed.every(nonEmptyStr)) {
+          problems.push('exposed 的元素必须是非空字符串');
         }
       }
       if (body.upstream_models !== undefined) {
         if (!Array.isArray(body.upstream_models) || !body.upstream_models.length) {
           problems.push('upstream_models 至少保留一个模型');
+        } else if (!body.upstream_models.every(nonEmptyStr)) {
+          problems.push('upstream_models 的元素必须是非空字符串');
         }
       }
       if (body.cloud_aliases !== undefined) {
@@ -213,7 +221,13 @@ const routes = [
           // 严格校验目标：toCloudModel 的映射分支要求目标在 cloud_upstream 里
           // 才生效——指到清单外的名字等于映射静默失效（兜底回 model-text），
           // 配置错误要在保存时挡住，不能等回落 404 了才发现。
-          const cloudSet = new Set(modelmap.DEFAULT_CLOUD_UPSTREAM);
+          // 校验基准用**当前运行时**的 cloud_upstream（审计 2026-12-28，#92）：
+          // 同文件 save 可写 cloud_upstream，用内置 DEFAULT_CLOUD_UPSTREAM 会与
+          // 实际生效的清单不一致。请求体自带 cloud_upstream 时优先用它。
+          const cur = body.cloud_upstream && Array.isArray(body.cloud_upstream)
+            ? body.cloud_upstream
+            : modelmap.load().cloud_upstream;
+          const cloudSet = new Set(cur || modelmap.DEFAULT_CLOUD_UPSTREAM);
           for (const [k, v] of Object.entries(body.cloud_aliases)) {
             if (!String(k).trim()) problems.push('云端映射的本地名不能为空');
             if (!cloudSet.has(String(v || ''))) {
