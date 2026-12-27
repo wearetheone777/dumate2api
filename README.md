@@ -1,5 +1,7 @@
 # dumate2api
 
+> **交流群：QQ 群 `1070104991`**（搜群号直接进，不需要验证）—— 装不上、报错、429 排查、版本更新都在群里，提问前先看文末[「交流与反馈」](#交流与反馈)。
+
 > 架构与代码详解见 [ARCHITECTURE.md](ARCHITECTURE.md)，开发约定与踩坑清单见 [CLAUDE.md](CLAUDE.md)，面向使用者的完整说明见 **[用户使用手册](docs/USER_MANUAL.md)**。
 
 ![license](https://img.shields.io/badge/license-MIT-green)
