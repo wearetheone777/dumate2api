@@ -15,6 +15,9 @@ const { safeDecode } = require('../qs');
 
 const CACHE_TTL_MS = 60 * 1000;
 let cache = { at: 0, data: null };
+// single-flight（审计 2026-12-28，admin-verified #89）：仪表盘会同时请求
+// /points 与 /accounts，两边都要积分；无单飞时缓存未命中各自打一次上游。
+let inflightPoints = null;
 
 function upstreamJSON(port, urlPath, timeout = 8000) {
   return new Promise((resolve) => {
@@ -238,6 +241,14 @@ async function fetchPoints(opts = {}) {
 // 上游查询），并发两轮除了加倍上游压力没有任何收益。
 let observeInFlight = false;
 
+/** 余额查询单飞：并发调用复用同一个 in-flight 请求（审计 2026-12-28，#89）。 */
+function getPoints(force = false) {
+  if (inflightPoints) return inflightPoints;
+  const p = fetchPoints({ force }).finally(() => { inflightPoints = null; });
+  inflightPoints = p;
+  return p;
+}
+
 const routes = [
   {
     method: 'GET',
@@ -249,7 +260,7 @@ const routes = [
       }
       // force 必须透传给 fetchPoints：否则 refresh=1 只跳过本层早退，fetchPoints
       // 仍会命中同一个缓存，然后 cache.at 被刷新成现在——点刷新拿到旧数还延长了 TTL
-      const out = await fetchPoints({ force });
+      const out = await getPoints(force);
       if (!out.ok) return sendJSON(res, 502, { error: out.error });
       cache = { at: Date.now(), data: out.data };
       return sendJSON(res, 200, { ...out.data, cached: false });
@@ -269,7 +280,7 @@ const routes = [
       let activePoints = null;
       let pointsError = null;
       try {
-        const out = await fetchPoints();
+        const out = await getPoints();
         if (out.ok) activePoints = { left: out.data.left, total: out.data.total, used: out.data.used };
         else pointsError = out.error;
       } catch (e) {
@@ -326,11 +337,15 @@ const routes = [
     path: '/balance-curve',
     handler: ({ res, req }) => {
       const q = (k) => safeDecode((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
+      // 上限钳制（审计 2026-12-28，admin-verified #90）：maxPoints 原先无上限，
+      // 传 1e9 会让降采样内存爆掉；钳到 [1, 2000]。
+      const mpRaw = parseInt(q('maxPoints'), 10);
+      const maxPoints = Number.isFinite(mpRaw) && mpRaw > 0 ? Math.min(mpRaw, 2000) : 400;
       const r = balanceHist.curve({
         account: q('account') || null,
         from: Number(q('from')) || 0,
         to: Number(q('to')) || 0,
-        maxPoints: parseInt(q('maxPoints'), 10) || 400,
+        maxPoints,
       });
       require('../auth').audit('admin', 'balance_curve_read', q('account') || 'all', `${r.total} 点`);
       return sendJSON(res, 200, { ok: true, ...r });
@@ -343,9 +358,13 @@ const routes = [
     handler: ({ res, req }) => {
       const q = (k) => safeDecode((req.url.match(new RegExp(`[?&]${k}=([^&]*)`)) || [])[1] || '');
       const hours = parseInt(q('hours'), 10) || 0;
+      // windowMs 钳制（审计 2026-12-28，admin-verified #90）：允许负值/超大值会让
+      // 速率计算窗口无界；限定 (0, 7 天]，非法回落 1 天。
+      const wmRaw = hours > 0 ? hours * 3600000 : Number(q('windowMs'));
+      const windowMs = Number.isFinite(wmRaw) && wmRaw > 0 ? Math.min(wmRaw, 7 * 86400000) : 86400000;
       const r = balanceHist.rate({
         account: q('account') || null,
-        windowMs: hours > 0 ? hours * 3600000 : (Number(q('windowMs')) || 86400000),
+        windowMs,
       });
       require('../auth').audit('admin', 'balance_rate_read', q('account') || 'all', `窗口 ${Math.round(r.window_ms / 3600000)}h`);
       return sendJSON(res, 200, { ok: true, ...r });
