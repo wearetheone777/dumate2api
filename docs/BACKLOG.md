@@ -44,6 +44,8 @@
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
+- **CI（Node 22）把 2 个 pending 用例判成 cancelled（2026-12-27，PR #36）**：
+  PR #36 两条 CI 均红但汇总 `fail 0 / cancelled 2`。按 CI 口径在 **Node 22（22.24.0）** 稳定复现，定位 `test/unit/body-limit.test.js` 的 `waitForBodyEnd…` 与 `drain()…`：`waitForBodyEnd()` 的兜底计时器是 `unref()` 的（生产上由 socket 持有事件循环），测试假流不占句柄 → Node 22 运行器把「事件循环已空、Promise 仍 pending」判 cancelled（Node 26 不会）。该函数是 P7-C（`58dc55d`，v2.5.0 之后）才加的，属 develop 从未进 CI 的提交，**不是 P27/P28/P29 引入**。修法只动测试：ref'd 保活句柄 + 每例 10s timeout，断言不变。证据与复验命令见 docs/LANDING-2026-12-27-P30.md §10。
 - **P29 批：告警事件历史流水（#32「事后能翻账」）（2026-12-27，分支 feat/p29-20261227）**：
   - P1-2 的 `rate_drift` 告警只存 `alerts-state.json` 的活跃快照，恢复后即删，事后翻不到。
     补 `data/alert-events.jsonl` 只追加流水：`assess()` 把 **fired / silence / resolved**
