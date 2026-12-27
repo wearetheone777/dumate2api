@@ -6,6 +6,7 @@
 ![node](https://img.shields.io/badge/node-%3E%3D18-brightgreen)
 ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Docker-blue)
 ![deps](https://img.shields.io/badge/gateway%20deps-0-brightgreen)
+![QQ群](https://img.shields.io/badge/QQ群-1070104991-1EBAFC)
 
 **五条上游 → 三协议网关（含 Responses）。** 把百度搭子（DuMate）、千问办公、TRAE Work、Qoder、WorkBuddy 统一转成 **OpenAI / Anthropic / Google 兼容 API**，供 Codex CLI、Claude Code、cc-switch 等客户端使用；附带深色控制台管理账号、签到、积分与请求埋点，另有 **MCP stdio / CLI** 两种免 HTTP 的使用形态。
 
@@ -327,6 +328,16 @@ node test/probe-oai.js / probe-anth.js    # 原始 SSE 探针（需网关在线�
 | `requests.jsonl` / `activity.jsonl` / `*-credits.jsonl` / `alert-events.jsonl` | 埋点、操作记录、积分归因、告警事件流水（fired / silence / resolved） | 低（含调用来源 IP/UA，可在通道风控页关闭记录） |
 
 > `data/` 已在 `.gitignore`。**不要提交，不要放进任何备份镜像**——凭证被复制走是直接可用的。凭证文件创建时自动收紧权限（POSIX 0600 / Windows ACL），但这不替代「不要外传」的纪律。管理端「数据管理」页导出备份默认脱敏，含凭据需显式确认。
+
+## 交流与反馈
+
+QQ 群：**1070104991**（搜群号直接进，不需要验证）
+
+- 提问前先看 [Releases](https://github.com/wearetheone777/dumate2api/releases)，并把 **版本号 / 操作系统 / 用的客户端** 一起贴上
+- 遇到 429 请附响应头 `X-Dumate-Rate-Limit-Source`：`upstream` 是上游限流，`gateway` 是网关自己挡的
+- 签到报错请把带业务码的提示全文贴上（`410105` = 该升级网关版本）
+- 群文件放发行包镜像，与 Releases 内容一致
+- 群里不要发账号、cookie、token
 
 ## 许可证
 
