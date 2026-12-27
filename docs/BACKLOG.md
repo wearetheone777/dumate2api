@@ -46,6 +46,14 @@
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 
 ## 已收口（本文件登记，不再重复做）
+- **P35 批：三处「时间戳/数值未守卫」缺口（2026-12-28，分支 feat/p35-20261227）**：
+  P32 在 `docs/LANDING-2026-12-28-P32.md` §4 登记、按「只修一处稳健性」纪律留下的三处同类点已收口：
+  `points-agg` 的 `granted_at`（`aggregateByDay` + `aggregateBySource`，外部数据可达、坏值抛 RangeError）、
+  `langfuse-export` 的 `entry.ts`（坏值抛 RangeError 打挂整批导出）、`task-caps` 的 `beijingDay` /
+  `dayStartMs`（前者抛、后者静默 NaN 让按日比较走错分支）。口径同 P32：`Number.isFinite` 守卫 +
+  按各端点既有语义回落（跳过该条 / 回当前时刻），正常路径逐字不变。补
+  `test/unit/p35-timestamp-guards.test.js` 7 项（先红后绿：修前 4 项红）。其余同类点只在落地记录里
+  **登记未修**。详见 docs/LANDING-2026-12-28-P35.md。
 - **P33 批：`x-ratelimit-*` 上游限流余量可观测（2026-12-28，分支 feat/p33-20261227）**：
   搭子**流式**响应头的四个值原样落进 `requests.jsonl`（`up_ratelimit_*`），管理端请求日志
   详情展示；**只记录不改行为**（不降速/不排队/不动 429 与冷却），头不存在不写字段、非流式不产生、

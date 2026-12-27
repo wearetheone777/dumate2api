@@ -23,14 +23,24 @@ const LIMITS = Object.freeze({
 });
 const KINDS = Object.keys(LIMITS);
 
+// 毫秒参数守卫（P35，与 P32 的 Number.isFinite 同口径）：`Number(坏值)` 是
+// NaN，交给 `new Date(NaN).toISOString()` 直接抛 RangeError；`dayStartMs` 则
+// 把 NaN 静默带进比较（`now >= NaN` 恒 false，日志按日过滤会悄悄全漏）。
+// 非有限值回落到函数本来就有、也被调用方默认使用的「当前时刻」；显式 0 仍是
+// 合法时刻（1970），不当成「没给」。
+function finiteMs(ms) {
+  const t = Number(ms);
+  return Number.isFinite(t) ? t : Date.now();
+}
+
 /** 北京时间日期键（YYYY-MM-DD） */
 function beijingDay(ms = Date.now()) {
-  return new Date(Number(ms) + BJ_OFFSET_MS).toISOString().slice(0, 10);
+  return new Date(finiteMs(ms) + BJ_OFFSET_MS).toISOString().slice(0, 10);
 }
 
 /** 当天北京时间 00:00 的毫秒时间戳（日志按日过滤用） */
 function dayStartMs(ms = Date.now()) {
-  return (Math.floor((Number(ms) + BJ_OFFSET_MS) / DAY_MS)) * DAY_MS - BJ_OFFSET_MS;
+  return (Math.floor((finiteMs(ms) + BJ_OFFSET_MS) / DAY_MS)) * DAY_MS - BJ_OFFSET_MS;
 }
 
 function readAll() {

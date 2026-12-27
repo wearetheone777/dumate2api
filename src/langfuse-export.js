@@ -28,11 +28,22 @@ function configured() {
   try { new URL(URL_RAW); return true; } catch (e) { return false; }
 }
 
+// 时间戳守卫（P35，与 P32 的 Number.isFinite 同口径）：requests.jsonl 的 ts
+// 若是坏值，`new Date(ts).toISOString()` 抛 RangeError 会把整批导出打挂。
+// 按原来的 `ts || Date.now()` 口径把非法值回落当前时刻——导出路径的既定
+// 语义是「失败只影响这一条」，不是整批失败，也不该让坏值把进程带崩。
+function toMs(v) {
+  if (!v) return null;
+  const t = typeof v === 'number' ? v : Date.parse(v);
+  return Number.isFinite(t) ? t : null;
+}
+
 function buildEvent(entry) {
   if (!entry || typeof entry !== 'object') return null;
   if (QWEN_ONLY && String(entry.channel || '') !== 'qwenwork') return null;
   const id = String(entry.req_id || `${entry.ts}-${Math.random().toString(36).slice(2)}`);
-  const ts = new Date(entry.ts || Date.now()).toISOString();
+  const baseMs = toMs(entry.ts) ?? Date.now();
+  const ts = new Date(baseMs).toISOString();
   const status = Number(entry.status) || 0;
   const usage = {
     input: Number(entry.input_tokens) || 0,
@@ -68,7 +79,7 @@ function buildEvent(entry) {
           traceId: `trace-${id}`,
           name: 'chat.completion',
           startTime: ts,
-          endTime: new Date((entry.ts || Date.now()) + (Number(entry.ms) || 0)).toISOString(),
+          endTime: new Date(baseMs + (Number(entry.ms) || 0)).toISOString(),
           model: entry.mapped_model || entry.model || undefined,
           usage,
           // 状态未知（0）或 >=400 都标 ERROR：埋点收尾失败时 status 会是 0，

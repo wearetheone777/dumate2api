@@ -14,6 +14,15 @@ function num(v) {
   return Number.isFinite(n) ? n : 0;
 }
 
+// 时间戳守卫（P35，与 P32 的 Number.isFinite 同口径）：上游给的 granted_at
+// 可能是坏值（坏日期串 / NaN / 非有限数值）。`new Date(坏值).toISOString()`
+// 抛 RangeError 会把整个积分聚合端点打挂；这里只在「能解析成有效时刻」时
+// 返回日期键，否则按「没有发放日」回 null——与缺字段的既有分支同一形状。
+function isoDay(v) {
+  const t = new Date(v).getTime();
+  return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : null;
+}
+
 function normalize(p) {
   const total = num(p.total);
   const used = num(p.used);
@@ -52,7 +61,8 @@ function aggregateBySource(packages) {
     s.total += p.total;
     s.used += p.used;
     s.left += p.left;
-    const day = p.granted_at ? new Date(p.granted_at).toISOString().slice(0, 10) : null;
+    // 坏值 → null（与「没有发放日」同分支）；0 / 空串仍按原 falsy 口径回 null
+    const day = p.granted_at ? isoDay(p.granted_at) : null;
     if (day) {
       s.active_days.add(day);
       if (!s.first_at || p.granted_at < s.first_at) s.first_at = p.granted_at;
@@ -71,7 +81,9 @@ function aggregateByDay(packages) {
   const byDay = {};
   for (const p of packages) {
     if (!p.granted_at) continue;
-    const k = new Date(p.granted_at).toISOString().slice(0, 10);
+    // 坏日期与缺日期同一处置：这一条不进每日曲线，但不影响其它包
+    const k = isoDay(p.granted_at);
+    if (!k) continue;
     if (!byDay[k]) byDay[k] = { day: k, granted: 0, used: 0, count: 0 };
     byDay[k].granted += p.total;
     byDay[k].used += p.used;
