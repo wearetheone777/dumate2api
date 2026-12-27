@@ -847,6 +847,9 @@ function forwardWithFallback(portOrTarget, path, method, headers, body, clientRe
   // 于是非流式也补，但走 startDeferredInfoKeepalive 的**延迟窗口**（默认 3s）：
   // 快请求（实测 p50 1.4s / p90 3.7s）在窗口内就返回、一个 1xx 都不发，兼容性面
   // 收窄到「本来就要被超时掐断的那一小截」。
+  // P38（2026-12-28）：python 栈把 102 当最终响应的风险胜过保活收益，owner 拍板
+  // 非流式默认关——未显式设 DUMATE_INFO_KEEPALIVE_NONSTREAM=1|on|true|yes 时
+  // startDeferredInfoKeepalive 返回 no-op 句柄，这里调用方式不变。
   // 自停由 startInfoKeepalive 内部判（headersSent / 连接已收 / HTTP/1.0），
   // 所以这里不必在每一条 callback 分支里收尾。
   if (clientReq && clientReq._res) {
