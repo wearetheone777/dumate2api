@@ -28,7 +28,12 @@
 | 9084 `sendJSON` 在 `headersSent` 后静默 return | P21 查证：当前**不可达**（所有上游失败出口都在发头之前判定，已发头后的收尾走 `safeEnd`），但若将来在发头后新增出口，表现会是「连接挂住」而不是抛错（9080 的同名函数在这种情况下会抛 `ERR_HTTP_HEADERS_SENT`，P16-3 已为此加了 `safeSendErrorJSON`）。本批不改，只登记 | `src/web-gateway.js` 的 `sendJSON` |
 | 可选后续（P8 探针记录，未立项） | `/health` 恒 200 且 `status:'ok'`，未暴露 `gatewayPaused` 字段（P7 有意语义，加字段需同步监控口径） | `src/server.js` `/health` |
 
-## 本地领先远端（未推送，全部只在本地）
+## 本地领先远端（未推送）
+
+- **当前（2026-12-27，v2.5.1 已发布）**：PR #36 已合入 `main`（合并提交 `91f4e9e`），tag `v2.5.1` 已推、Release 已出包（`dumate-v2.5.1.zip` + `.sha256`）。本地 `develop` 已 `--ff-only` 快进到 `91f4e9e`，**与 `origin/main` 双向 0 差异（已并流）**；相对 `origin/develop`（`b094666`）领先 **108** 个提交——`origin/develop` 未随本次发版更新，要不要补推待 owner 明确点头。原先「只在本地」的三批（P27 / P28 / P29）、发版提交与 P30 发版候选都已随 v2.5.1 发布，不再有未发布的本地内容。
+- 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
+
+### 历史：v2.5.1 发布前的领先记录（保留原文，数字是当时的）
 
 - `develop` 已本地快进合入 P2–P8 链（P6 批 + P7 批 `feat/p7-gateway-hardening-20261225` + P8 批 `feat/p8-gateway-semantics-20261225`；当前 @ 本地 `develop` 最新提交，仍未 push）；P6/P7/P8 工作树（`.worktrees/feat-p6-protocol-parity-20261225`、`.worktrees/feat-p7-gateway-hardening-20261225`、`.worktrees/feat-p8-gateway-semantics-20261225`）保留未删。
 - P21 批（`feat/p21-20251225` / `.worktrees/feat-p21-20251225`）合回后 `develop` 领先 `origin/develop` **85** 个提交（83 + 本批 2），仍未 push。
@@ -36,12 +41,10 @@
 - P23 批（feat/p23-20251225 / .worktrees/feat-p23-20251225）合回后 develop 领先 origin/develop **89** 个提交（87 + 本批 2），仍未 push。
 - P25 批（feat/p25-20251225 / .worktrees/feat-p25-20251225）合回后 develop 领先 origin/develop **95** 个提交（93 + 本批 2），仍未 push。
 - P26 批（feat/p26-20251225 / .worktrees/feat-p26-20251225）合回后 develop 领先 origin/develop **97** 个提交（95 + 本批 2），仍未 push。
-- P27 批（issue #34，2026-12-27，分支 `feat/p27-20261227` / 工作树 `p27-issue34`）：**未合并回 develop**——2.5 导入问题的复核（引用 P2 修复）与 1.0 签到的可观测化只在分支上；详见 `docs/LANDING-2026-12-27-P27.md`。
-- P30 批（v2.5.1 发版候选，2026-12-27，分支 `release/v2.5.1` / Orca 工作树 `release-v251`）：P27 / P28 / P29 按序合并 + 版本号 2.5.1 + 三处文档冲突手工解决 + 全量离线回归全绿；**未合并回 develop、未 push、未打 tag**，对外动作等 owner 点头。详见 `docs/LANDING-2026-12-27-P30.md`。
+- P27 批（issue #34，2026-12-27，分支 `feat/p27-20261227` / 工作树 `p27-issue34`）：**未合并回 develop**——2.5 导入问题的复核（引用 P2 修复）与 1.0 签到的可观测化只在分支上；详见 `docs/LANDING-2026-12-27-P27.md`。→ **2026-12-27 已随 v2.5.1 发布。**
+- P30 批（v2.5.1 发版候选，2026-12-27，分支 `release/v2.5.1` / Orca 工作树 `release-v251`）：P27 / P28 / P29 按序合并 + 版本号 2.5.1 + 三处文档冲突手工解决 + 全量离线回归全绿；**未合并回 develop、未 push、未打 tag**，对外动作等 owner 点头。详见 `docs/LANDING-2026-12-27-P30.md`。→ **2026-12-27 已随 v2.5.1 发布**（见上方「当前」）。
 - P9–P20 各批工作树（`.worktrees/feat-p9-*` … `.worktrees/feat-p20-20251225`）仍在本地，分支保留未删；P20 合回后 `develop` 领先 `origin/develop` **82** 个提交，仍未 push。
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
-- 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
-- 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ## 已收口（本文件登记，不再重复做）
 - **CI（Node 22）把 2 个 pending 用例判成 cancelled（2026-12-27，PR #36）**：
