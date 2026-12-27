@@ -538,9 +538,24 @@ const routes = [
     // 配置备份导出（2026-11-07 清单项 14）：**配置类**文件合并成单 JSON 下载；
     // 账本（requests/credits 等，最大的 11MB+）不进包，只给行数清单——
     // 备份的目的是「换机/重装时把配置带走」，账本要整目录拷贝。
-    method: 'GET',
+    //
+    // **安全口径（审计 2026-12-28，admin-verified #82）**：
+    //   1. 改成 **POST**——GET 会被跨站顶层导航 / 预取触发，且此前对 viewer 放行；
+    //   2. handler 内显式 **admin-only**（router 只拦非 GET，GET 不拦；改 POST 后
+    //      虽已被 router 拦，这里仍再判一次，避免日后 route 加 write 白名单时漏掉）；
+    //   3. 每次导出**落审计**（此前无任何痕迹）；
+    //   4. 默认**输出脱敏**：keys.json 的 plain（明文 API key）与 admin-users.json
+    //      的 hash（口令哈希）替换成占位符；确需可恢复的完整备份时由请求体
+    //      `{ includeSecrets: true }` 显式索取（迁移场景，仍限 admin）。脱敏后的
+    //      包仍能恢复大部分配置，但不含可用的明文 key / 口令哈希。
+    method: 'POST',
     path: '/backup',
-    handler: async ({ res }) => {
+    handler: async ({ res, body, user }) => {
+      // admin 闸门：不被 router 的「非 GET 即 admin」默认规则兜底，显式判一次
+      if (!(user && user.role === 'admin')) {
+        return require('../router').sendJSON(res, 403, { error: 'admin_only' });
+      }
+      const includeSecrets = !!(body && body.includeSecrets === true);
       const fs = require('fs');
       const path = require('path');
       const { DATA_DIR } = require('../store');
@@ -548,11 +563,29 @@ const routes = [
 // recordClientInfo / retention）。旧的 hot-config.json 在本仓库没有任何
 // 读取方，留着只会在备份里带出一份永远不生效的文件；仍保留它以便恢复旧备份。
       const CONFIG_FILES = ['model-map.json', 'keepalive.json', 'notify.json', 'keys.json', 'livecfg.json', 'hot-config.json', 'admin-users.json'];
+      const REDACTED = '(已脱敏)';
+      const redactConfig = (name, data) => {
+        if (includeSecrets || !data || typeof data !== 'object') return data;
+        if (name === 'keys.json' && Array.isArray(data.keys)) {
+          // hash 是 sha256，可直接用于鉴权校验、无法离线爆破出原 key，保留；
+          // plain 才是可被直接拿来用的明文 key，抹掉
+          return { ...data, keys: data.keys.map((k) => (k && k.plain ? { ...k, plain: REDACTED } : k)) };
+        }
+        if (name === 'admin-users.json') {
+          // 口令哈希可离线爆破；脱敏后这份备份无法用于恢复登录，需含凭据版
+          const out = {};
+          for (const [u, rec] of Object.entries(data)) {
+            out[u] = rec && typeof rec === 'object' && rec.hash ? { ...rec, hash: REDACTED } : rec;
+          }
+          return out;
+        }
+        return data;
+      };
       const config = {};
       for (const f of CONFIG_FILES) {
         const p = path.join(DATA_DIR, f);
         if (fs.existsSync(p)) {
-          try { config[f] = JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { config[f] = { __error: e.message }; }
+          try { config[f] = redactConfig(f, JSON.parse(fs.readFileSync(p, 'utf8'))); } catch (e) { config[f] = { __error: e.message }; }
         }
       }
       const ledgers = {};
@@ -561,6 +594,10 @@ const routes = [
           ledgers[f] = fs.readFileSync(path.join(DATA_DIR, f), 'utf8').split('\n').filter(Boolean).length;
         } catch (e) { ledgers[f] = -1; }
       }
+      // 审计：只记条目数与是否含凭据，不记任何内容
+      try {
+        require('../auth').audit(user.username, 'config_backup', includeSecrets ? '含凭据' : '脱敏', `${Object.keys(config).length} 个文件`);
+      } catch (e) { /* 审计失败不影响导出 */ }
       res.writeHead(200, {
         'Content-Type': 'application/json',
         'Content-Disposition': `attachment; filename="dumate2api-backup-${new Date().toISOString().slice(0, 10)}.json"`,
@@ -569,7 +606,10 @@ const routes = [
       });
       return res.end(JSON.stringify({
         exported_at: new Date().toISOString(),
-        note: 'keys.json 含 API key 明文与 admin-users.json 含密码哈希——备份文件请按敏感凭据保管；账本（jsonl）请直接拷贝 data/ 目录',
+        redacted: !includeSecrets,
+        note: includeSecrets
+          ? '本文件含 API key 明文与 admin-users.json 口令哈希——请按敏感凭据保管；账本（jsonl）请直接拷贝 data/ 目录'
+          : '本文件已脱敏（key 明文与口令哈希替换为占位符），不可用于恢复登录/密钥；需要完整备份请显式 includeSecrets=true。账本（jsonl）请直接拷贝 data/ 目录',
         config,
         ledgers,
       }, null, 2));

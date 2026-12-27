@@ -571,10 +571,13 @@ async function relaunchUpstream() {
 }
 
 async function downloadBackup() {
+  if (!isAdmin.value) return
   if (opsBusy.backup) return
   opsBusy.backup = true
   try {
-    const res = await client.get('/system/backup', { responseType: 'blob' })
+    // POST + 显式 includeSecrets：这是一次「换机迁移」的完整备份，需要可恢复的
+    // 明文 key/口令哈希。端点已改为 POST + admin-only + 审计（审计 2026-12-28）。
+    const res = await client.post('/system/backup', { includeSecrets: true }, { responseType: 'blob' })
     const url = URL.createObjectURL(res.data)
     const a = document.createElement('a')
     a.href = url
