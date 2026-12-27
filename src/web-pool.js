@@ -16,7 +16,8 @@
 // src/pool.js（落盘 data/pool-state.json,重启恢复）。本模块只保留 token 缓存
 // 这个纯网关运行态,每次调用结果按 upstream-errors.classify 的类别喂给池：
 //   成功      → pool.noteSuccess（清熔断/软退避/防误杀计数）
-//   429       → 软冷却（有界指数退避,冷却中不叠加）
+//   429       → 软冷却（P34 容忍口径：首次不冷却，之后 30s 起指数退避、封顶
+//               5min、0~10% 抖动；冷却中不叠加。策略在 src/soft-429.js）
 //   401       → session_dead 连续计数,达阈才禁用（防误杀）
 //   402/余额  → 硬冷却到下一次签到窗口（B 包签到→解冻闭环可自动恢复）
 //   403+模型  → (账号,模型) 级负缓存
@@ -396,11 +397,22 @@ function markSuccess(id) {
 // { status, code, message, model } —— 类别判据统一在 upstream-errors.classify,
 // 类别决定池动作（软冷却/硬冷却/模型负缓存/防误杀计数/熔断）。
 // 返回 true 表示本次触发了禁用（session_dead 达阈）。
+//
+// 两条 P34 纪律（只改 429 的冷却口径，不动并发/选号）：
+//   1. **网关侧 429 绝不冷却账号**：Key 每日配额、直连通道选号失败、全池软冷却
+//      短路这些 429 是本地闸门造的，不是账号的事实。它们本来就不经过这里；
+//      `rateLimitSource: 'gateway'` 的守卫是第二道网——未来某条路径把它们喂进来
+//      时，也不会写冷却、不会把 err_total（拒绝次数）算到账号头上。
+//   2. **上游 429 走容忍口径**：`softPolicy: 'tolerant'` 让 pool.js 用
+//      src/soft-429.js（首次容忍、之后 30s 起指数退避、封顶 5min、0~10% 抖动）
+//      取代旧的「首次就 5 分钟」。直连四通道经 channel-pool 调 pool.noteError
+//      时不带这个标记，保持旧口径不变。
 function markFailure(id, info) {
+  if (info && typeof info === 'object' && info.rateLimitSource === 'gateway') return false;
   const cls = (typeof info === 'string' || info instanceof Error)
     ? classify({ status: 0, message: info instanceof Error ? info.message : info })
     : classify(info);
-  return pool.noteError(id, cls);
+  return pool.noteError(id, cls, { softPolicy: 'tolerant' });
 }
 
 // 流式正文空闲看门狗阈值（ms）：上游可能先回 200 SSE 再只发 `: keepalive`，
@@ -969,6 +981,9 @@ function snapshot() {
       cooling: ps.cooling,
       cool_kind: ps.cool_kind,
       cool_remaining_s: ps.cool_remaining_s,
+      // P34：容忍口径的连续 429 计数（0 = 没有连续限流；1 = 首次已容忍）。
+      // 只读观测，判断「为什么还没冷却 / 退避到第几档」时看它。
+      soft_429_streak: ps.soft_429_streak,
       cooldown_until: ps.until || 0,
       cooldown_reason: ps.cooling ? ps.cooldown_reason : '',
       disabled: ps.disabled,

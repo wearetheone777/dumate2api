@@ -15,6 +15,9 @@ process.env.DUMATE_ADMIN_DATA = TMP;
 process.env.DUMATE_POOL_STATE = path.join(TMP, 'pool-state.json');
 delete process.env.DUMATE_PROXY;
 delete process.env.DUMATE_DUMATE_STREAM_IDLE_MS;
+// P34：429 冷却改成容忍 + 指数 + 抖动；本文件的断言要精确时长，抖动关掉。
+// 抖动区间由 test/unit/p34-tolerated-429.test.js 的纯函数用例单独锁。
+process.env.DUMATE_SOFT_429_JITTER = '0';
 
 const pool = require('../../src/web-pool');
 const statePool = require('../../src/pool').pool;
@@ -110,61 +113,70 @@ const gwCalls = () => reqlog.filter((r) => r.path.includes('/chat/completions'))
 
 const SSE_OK = 'data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n';
 
-test('callWithFailover：guard-retry-after-ms 优先于 retry-after → 软冷却 + 429 + retryAfterMs', async () => {
+test('callWithFailover：guard-retry-after-ms 优先于 retry-after → 第 2 次 429 按显式头冷却', async () => {
   seedAccounts([7101]);
   resetScript();
-  script.push(
-    TOKEN_OK('TK7101'),
-    () => ({
-      status: 429,
-      headers: { 'guard-retry-after-ms': '7000', 'retry-after': '2' },
-      body: JSON.stringify({ error: { code: 'user_rate_limit_exceeded', message: 'too many' } }),
-    }),
-  );
-  const r = await pool.callWithFailover('/chat/completions', 'POST',
-    { model: 'model-text', messages: [{ role: 'user', content: 'hi' }] }, { model: 'model-text' });
+  const limited = () => ({
+    status: 429,
+    headers: { 'guard-retry-after-ms': '25000', 'retry-after': '2' },
+    body: JSON.stringify({ error: { code: 'user_rate_limit_exceeded', message: 'too many' } }),
+  });
+  script.push(TOKEN_OK('TK7101'), limited, limited);
+  const body = { model: 'model-text', messages: [{ role: 'user', content: 'hi' }] };
+  // P34：首次 429 容忍（不冷却），第二次才冷却——两次的 Retry-After 都应是
+  // guard 头的 25s（而不是 retry-after 的 2s）。
+  const first = await pool.callWithFailover('/chat/completions', 'POST', body, { model: 'model-text' });
+  assert.strictEqual(first.status, 429, '全账号 429 不再折叠成 502');
+  assert.strictEqual(first.retryAfterMs, 25000, `按 guard 毫秒（不是 retry-after 的 2s）→ ${first.retryAfterMs}`);
+  assert.strictEqual(statePool.status(7101).cooling, false, '首次 429 容忍');
+  const r = await pool.callWithFailover('/chat/completions', 'POST', body, { model: 'model-text' });
   assert.strictEqual(r.ok, false);
-  assert.strictEqual(r.status, 429, '全账号 429 不再折叠成 502');
-  assert.ok(r.retryAfterMs > 6000 && r.retryAfterMs <= 7000,
-    `按 guard 毫秒（不是 retry-after 的 2s）→ ${r.retryAfterMs}`);
+  assert.strictEqual(r.status, 429);
+  assert.ok(r.retryAfterMs > 20000 && r.retryAfterMs <= 25000,
+    `第 2 次按显式头冷却 → ${r.retryAfterMs}`);
   assert.ok(String(r.raw || '').includes('too many'), '末次上游错误体随结果带出');
   assert.strictEqual(r.json && r.json.error && r.json.error.message, 'too many');
   const st = statePool.status(7101);
-  assert.strictEqual(st.cooling, true, '账号进入冷却');
+  assert.strictEqual(st.cooling, true, '第 2 次后账号进入冷却');
   assert.strictEqual(st.cool_kind, 'soft', '是软冷却（429 语义）');
-  assert.ok(st.until - Date.now() > 5000, '冷却时长采用显式头');
+  assert.ok(st.until - Date.now() > 20000, '冷却时长采用显式头');
 });
 
-test('callWithFailover：多账号全 429 → 429 + 最小 retryAfterMs，账号各自冷却', async () => {
+test('callWithFailover：多账号连续全 429 → 首次都容忍，第 2 轮各自冷却 + 最小 retryAfterMs', async () => {
   seedAccounts([7102, 7103]);
   resetScript();
-  script.push(
-    TOKEN_OK('TK7102'), () => ({ status: 429, headers: { 'guard-retry-after-ms': '5000' }, body: '{"error":{"message":"r1"}}' }),
-    TOKEN_OK('TK7103'), () => ({ status: 429, headers: { 'guard-retry-after-ms': '6000' }, body: '{"error":{"message":"r2"}}' }),
-  );
-  const r = await pool.callWithFailover('/chat/completions', 'POST',
-    { model: 'model-text', messages: [] }, { model: 'model-text', maxAttempts: 2 });
-  assert.strictEqual(r.status, 429);
-  assert.strictEqual(r.attempts, 2, '两个账号都尝试过');
-  assert.ok(r.retryAfterMs >= 4000 && r.retryAfterMs <= 5000,
-    `返回最早可重试时长（约 5s）→ ${r.retryAfterMs}`);
-  assert.ok(statePool.status(7102).cooling && statePool.status(7103).cooling);
-  assert.strictEqual(gwCalls(), 2);
+  const limited = (ms) => () => ({ status: 429, headers: { 'guard-retry-after-ms': String(ms) }, body: '{"error":{"message":"r"}}' });
+  script.push(TOKEN_OK('TK7102'), limited(5000), TOKEN_OK('TK7103'), limited(6000));
+  const body = { model: 'model-text', messages: [] };
+  const r1 = await pool.callWithFailover('/chat/completions', 'POST', body, { model: 'model-text', maxAttempts: 2 });
+  assert.strictEqual(r1.status, 429);
+  assert.strictEqual(r1.attempts, 2, '两个账号都尝试过');
+  assert.ok(r1.retryAfterMs >= 5000 && r1.retryAfterMs <= 6000, `首次容忍时按上游头回时长 → ${r1.retryAfterMs}`);
+  assert.strictEqual(statePool.status(7102).cooling, false, '首次 429 两个号都容忍');
+  assert.strictEqual(statePool.status(7103).cooling, false);
+
+  // 第 2 轮：都吃 429 → 各自冷却（RA 5000/6000 被抬到下限 10s）
+  script.push(limited(5000), limited(6000));
+  const r2 = await pool.callWithFailover('/chat/completions', 'POST', body, { model: 'model-text', maxAttempts: 2 });
+  assert.strictEqual(r2.status, 429);
+  assert.ok(r2.retryAfterMs >= 9000 && r2.retryAfterMs <= 10000, `返回最早可重试时长（约 10s）→ ${r2.retryAfterMs}`);
+  assert.ok(statePool.status(7102).cooling && statePool.status(7103).cooling, '第 2 轮各自冷却');
+  assert.strictEqual(gwCalls(), 4);
 });
 
 test('全池软冷却时直接 429（非流式/流式同口径），不发起上游请求', async () => {
   seedAccounts([7104]);
   resetScript();
-  script.push(
-    TOKEN_OK('TK7104'),
-    () => ({ status: 429, headers: { 'guard-retry-after-ms': '8000' }, body: '{"error":{"message":"limit"}}' }),
-  );
-  const first = await pool.callWithFailover('/chat/completions', 'POST',
-    { model: 'model-text', messages: [] }, { model: 'model-text', maxAttempts: 1 });
+  const limited = () => ({ status: 429, headers: { 'guard-retry-after-ms': '8000' }, body: '{"error":{"message":"limit"}}' });
+  script.push(TOKEN_OK('TK7104'), limited, limited);
+  const body = { model: 'model-text', messages: [] };
+  // P34：两次上游 429 之后才进冷却（首次容忍）。
+  const first = await pool.callWithFailover('/chat/completions', 'POST', body, { model: 'model-text', maxAttempts: 1 });
   assert.strictEqual(first.status, 429);
+  const pre = await pool.callWithFailover('/chat/completions', 'POST', body, { model: 'model-text' });
+  assert.strictEqual(pre.status, 429);
   resetScript();
-  const second = await pool.callWithFailover('/chat/completions', 'POST',
-    { model: 'model-text', messages: [] }, { model: 'model-text' });
+  const second = await pool.callWithFailover('/chat/completions', 'POST', body, { model: 'model-text' });
   assert.strictEqual(second.status, 429);
   assert.ok(second.retryAfterMs > 0, '冷却中给出剩余可重试时长');
   assert.ok(/限流冷却/.test(second.error), `错误说明可读 → ${second.error}`);
@@ -296,9 +308,10 @@ test('流式 429：onStatus 带响应头，结果 429 + retryAfterMs + 上游错
   assert.strictEqual(chunks.length, 0, '4xx 错误体不交给终端 onChunk');
   assert.ok(String(r.raw || '').includes('slow down'), '末次错误体随结果带出');
   assert.strictEqual(r.json && r.json.error && r.json.error.message, 'slow down');
+  // P34：首次 429 容忍（旧口径这里已进 5 分钟软冷却）。
   const st = statePool.status(7110);
-  assert.strictEqual(st.cooling, true);
-  assert.strictEqual(st.cool_kind, 'soft');
+  assert.strictEqual(st.cooling, false, '首次 429 不冷却');
+  assert.strictEqual(st.soft_429_streak, 1, '连续 429 计数 = 1（第 2 次才冷却）');
 });
 
 process.on('exit', () => {

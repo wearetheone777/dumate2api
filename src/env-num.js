@@ -17,4 +17,16 @@ function intEnv(name, def, { min = -Infinity, max = Infinity } = {}) {
   return n;
 }
 
-module.exports = { intEnv };
+/** 浮点版（比例/系数类旋钮，如抖动上限）：同 intEnv 的容错口径——未设/空串/
+ *  非法文本/非有限/越界一律回落默认值。不用 parseInt，`0.1` 这类小数要原样保留。 */
+function floatEnv(name, def, { min = -Infinity, max = Infinity } = {}) {
+  const raw = process.env[name];
+  if (raw == null) return def;
+  const s = String(raw).trim();
+  if (!s || !/^-?(?:\d+\.?\d*|\.\d+)$/.test(s)) return def;
+  const n = Number(s);
+  if (!Number.isFinite(n) || n < min || n > max) return def;
+  return n;
+}
+
+module.exports = { intEnv, floatEnv };
