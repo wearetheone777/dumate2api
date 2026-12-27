@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **P39 批：真调模型的 live 冒烟纳入 `--live` 集，硬预算 3 次真实请求（2026-12-28，owner 授权）**：`verify-ccswitch.js` 原是一条手工探测脚本（硬编码 9080、无断言、一次跑 6 个真实请求、`Bearer nokey` 走不通已强制开启的鉴权），现在重写成**带断言、带预算**的 live 用例：零计费段验 `/health` 与 `/v1/models`（并断言冒烟用模型名在清单里可发现），真实段**恰好 2 次**——`POST /v1/chat/completions`（Codex 路径，断言正文非空 + `usage.prompt_tokens>0`）与 `POST /v1/messages` **流式**（Claude Code 的实际发法，断言 `message_start`→`message_stop`、无 `event: error`、usage 取 `message_delta`），`max_tokens=16`，模型默认 `qwen38-flash`（实测单价最低且有云端目录条目），端口跟随 `DUMATE2API_PORT`。新增 `test/verify-web-gateway-tools-live.js` 覆盖 **9084 的真实工具调用往返**（1 次请求）：带 `tools` 的非流式 `/v1/messages`，断言上游 tool_call 被翻成 `tool_use`（name/input/id 形状 + **不得是 `[Tool Use:` 文本降级**）+ `stop_reason='tool_use'`；上游只回文本即判「工具往返未通」并如实红。`test/helpers/live-gate.js` 新增 `REAL_REQUEST_BUDGET`（两脚本合计封顶 3 次，`run-all` 开跑前打印额度）、`liveOptIn`（只有 `DUMATE_LIVE=1/on/true/yes` 才真调模型）、`selectVerifyScripts`（不带 `--live` 时 live 脚本全部排除），`run-all --live` 给 live 子进程带 `DUMATE_LIVE=1`。**默认行为不变：不带 `--live` 一条真实请求都不发**（离线单测 `test/unit/p39-live-real-budget.test.js` 12 项锁住两道闸 + 「上游回空/只回文本必须红」）。真机验收（临时数据目录、临时端口，零污染真实 `data/`）：ccswitch 11 项全过（qwen38-flash，66/47 + 66/35 tokens）、9084 工具往返 7 项全过（model-text，344/40 tokens，**tool_use 往返真的通了**），合计 3 次真实请求。详见 docs/LANDING-2026-12-28-P39.md。
+
 ## [2.5.2] - 2026-12-28
 
 > 自 2.5.1 起 24 个提交（57 文件、+4289/−181）：P33–P38 六批，加上未随 v2.5.1 发布的
