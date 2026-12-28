@@ -119,11 +119,11 @@ npm run admin              # 启动管理端（默认 9081）
 npm test                   # 全量单测（test/*.test.js + test/unit/*.test.js）——**离线**，不需要任何运行中的服务
 npm run test:smoke         # 旧 smoke 断言套件（node test/smoke.js），直接打 9080，需先起网关
 npm run verify             # 全量回归聚合器（node test/run-all.js）：unit + 顶层 test/*.test.js + 全部离线 verify 脚本，全绿才算过
-node test/run-all.js --live        # 追加 live 脚本：先探端口，未监听 skip；真调模型的脚本合计最多 3 次真实请求
+node test/run-all.js --live        # 追加 live 脚本：先探端口，未监听 skip；真调模型的脚本合计最多 5 次真实请求
 node test/verify-live-smoke.js     # 9080 真机冒烟（零计费只读；无网关自动 SKIP；逐协议断言 401 封套）
 node test/verify-web-gateway-live.js # 9084 真机冒烟（零计费；独立端口闸门；未启鉴权时不发 POST）
-node test/verify-ccswitch.js       # 9080 两条客户端路径的真实调用（2 次请求，要 DUMATE_LIVE=1 + Key）
-node test/verify-web-gateway-tools-live.js # 9084 真实工具往返（1 次请求，要 DUMATE_LIVE=1）
+node test/verify-ccswitch.js       # 9080 三条客户端路径的真实调用（3 次请求，要 DUMATE_LIVE=1 + Key）
+node test/verify-web-gateway-tools-live.js # 9084 真实工具往返（2 次：非流式 + 流式，要 DUMATE_LIVE=1）
 node test/run-all.js --only qoder  # 只跑名字含 qoder 的 verify 脚本
 npm run mcp                # MCP stdio 模式（挂进 Claude Desktop 等 MCP 宿主）
 npm run cli "问题"         # CLI 单次问答 / 交互 REPL（进程内走 web-pool，不经 HTTP 鉴权）
@@ -140,7 +140,7 @@ cd web && npm run build    # 前端构建（vue-tsc 类型检查 + vite build �
 
 **单测与 verify 全部离线**：每个用例自带 `DUMATE_POOL_STATE` 临时文件隔离（读 livecfg 的模块在测试里必须钉住 `DUMATE_ADMIN_DATA`，否则本机面板配置会让断言机器相关）。**覆盖面**：`npm test` = 顶层 `test/*.test.js` + `test/unit/*.test.js`；`npm run verify`（`node test/run-all.js`）现包含同一批单测 + 顶层测试 + 全部 `verify-*.js`（2026-12-17 前漏了顶层约 17 个，只有 `npm test` 跑它们；PR/push CI `.github/workflows/ci.yml` 与 release 共用这条命令，并在 UTC / Asia/Shanghai 双时区各跑一遍）。全量跑偶有因并发负载/环境串扰失败的，**单跑复核——单跑绿就不是回归**（多次验证过的模式）。
 
-**发版卫生由 `test/verify-release-hygiene.js` 守门**（`run-all` 自动发现，5 条规则 + 注入式自检）：`package.json` 版本 == CHANGELOG 最新发布小节；`[Unreleased]` 链接指向 `compare/v<最新发布>...HEAD`；最新发布小节（及 2.x 各节）有底部链接定义；README 的 `dumate2api-v<版本>` 示例 == 当前版本。**合并回 develop 后立刻把版本号 / CHANGELOG / README 带回**——v2.3.0 与 v2.4.0 两次发版都没带，这就是它存在的原因。live 脚本（`verify-ccswitch.js` / `verify-live-smoke.js` / `verify-web-gateway-live.js` / `verify-web-gateway-tools-live.js`）默认不进离线回归；`--live` 时先在 `test/helpers/live-gate.js` 探端口，未监听记 skip（9084 走自己的 `DUMATE_WEB_GATEWAY_PORT`，与 9080 互不拖累）。**其中两条会真调模型、消耗积分**（P39）：`verify-ccswitch.js` 2 次 + `verify-web-gateway-tools-live.js` 1 次，合计顶格 3 次，额度登记在 `live-gate.js` 的 `REAL_REQUEST_BUDGET`；`run-all --live` 会给 live 子进程带 `DUMATE_LIVE=1`，而脚本自身没有它只做零计费检查并 skip——**不带 `--live` 时一条真实请求都不会发**（`test/unit/p39-live-real-budget.test.js` 锁住）。**未完成的待办池在 `docs/BACKLOG.md`（入库，新克隆可见）**，`docs/*PLAN*.md` 是本地底稿、不入库。
+**发版卫生由 `test/verify-release-hygiene.js` 守门**（`run-all` 自动发现，5 条规则 + 注入式自检）：`package.json` 版本 == CHANGELOG 最新发布小节；`[Unreleased]` 链接指向 `compare/v<最新发布>...HEAD`；最新发布小节（及 2.x 各节）有底部链接定义；README 的 `dumate2api-v<版本>` 示例 == 当前版本。**合并回 develop 后立刻把版本号 / CHANGELOG / README 带回**——v2.3.0 与 v2.4.0 两次发版都没带，这就是它存在的原因。live 脚本（`verify-ccswitch.js` / `verify-live-smoke.js` / `verify-web-gateway-live.js` / `verify-web-gateway-tools-live.js`）默认不进离线回归；`--live` 时先在 `test/helpers/live-gate.js` 探端口，未监听记 skip（9084 走自己的 `DUMATE_WEB_GATEWAY_PORT`，与 9080 互不拖累）。**其中两条会真调模型、消耗积分**（P39，P41 扩量）：`verify-ccswitch.js` 3 次（chat + Anthropic 流式 + Responses 非流式）+ `verify-web-gateway-tools-live.js` 2 次（非流式 + 流式工具调用），合计顶格 5 次，额度登记在 `live-gate.js` 的 `REAL_REQUEST_BUDGET`；`run-all --live` 会给 live 子进程带 `DUMATE_LIVE=1`，而脚本自身没有它只做零计费检查并 skip——**不带 `--live` 时一条真实请求都不会发**（`test/unit/p39-live-real-budget.test.js` 锁住）。**未完成的待办池在 `docs/BACKLOG.md`（入库，新克隆可见）**，`docs/*PLAN*.md` 是本地底稿、不入库。
 
 **`test/traework-login.js` 是不开管理端也能验证 TRAE 通道的入口**：`login` 生成授权链接（粘回调落盘）→ `checkin` 签到并查额度 → `chat "你好"` 发一条对话。凭证由它自己走 OAuth 换取，不依赖 TRAE 客户端。排查「TRAE 到底通不通」时比在界面里点更快。
 

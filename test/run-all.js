@@ -18,7 +18,8 @@
 //
 // P39（2026-12-28）：--live 集里现在有**会消耗积分**的脚本（verify-ccswitch.js /
 // verify-web-gateway-tools-live.js）。两条硬约束：
-//   1. 真实请求总数封在 3 次以内，脚本各自只发自己那份（REAL_REQUEST_BUDGET）；
+//   1. 真实请求总数封在 5 次以内（P41 从 3 扩到 5），脚本各自只发自己那份
+//      （REAL_REQUEST_BUDGET）；
 //   2. live 子进程带 `DUMATE_LIVE=1`——那是脚本发真实请求的显式开关。不带 --live
 //      时这些脚本根本不进集合（selectVerifyScripts），所以默认一条真实请求都不发。
 'use strict';
