@@ -24,6 +24,11 @@ export interface WebAccount {
     total_times: number | null
     sign_in_days: string[]
     month_points: number | null
+    /** 双端签到（2026-12-29 P45）：网页端与 PC 端各自独立、每天各能领一次 */
+    ends?: {
+      web: EndCheckin
+      pc: EndCheckin
+    }
   }
   lottery: {
     remaining: number | null
@@ -35,6 +40,15 @@ export interface WebAccount {
   points_at: number | null
   cookie_len: number
   cookie_summary: CookieSummary
+}
+
+/** 双端签到单端状态（搭子通道；其余通道无此结构） */
+export interface EndCheckin {
+  last_result: string
+  last_at: number | null
+  total_times: number | null
+  sign_in_days: string[]
+  month_points: number | null
 }
 
 export interface LoginUrlInfo {
@@ -52,6 +66,14 @@ export interface AccountStatus {
     total_times?: number | null
     sign_in_days?: string[]
     month_points?: number | null
+    /** PC 端（console.bce.baidu.com）独立状态：双端各领一次 */
+    pc?: {
+      has_issued?: boolean
+      total_times?: number | null
+      sign_in_days?: string[]
+      month_points?: number | null
+      error?: string
+    }
     error?: string
   }
   lottery: {
@@ -73,6 +95,13 @@ export interface AccountStatus {
   tasks: any[] | { error: string }
 }
 
+/** 双端签到单端结果（2026-12-29 P45） */
+export interface CheckinEndResult {
+  state: 'claimed' | 'done' | 'failed'
+  points: number | null
+  error: string
+}
+
 export interface CheckinResult {
   id: number
   name: string
@@ -80,6 +109,9 @@ export interface CheckinResult {
   already?: boolean
   error?: string
   expired?: boolean
+  /** 双端各自结果：网页端与 PC 端各一行 */
+  web?: CheckinEndResult
+  pc?: CheckinEndResult
 }
 
 export interface PoolAccount {

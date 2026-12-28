@@ -1470,9 +1470,27 @@
           <template v-else-if="column.key === 'account'">{{ record.account }}</template>
           <template v-else-if="column.key === 'detail'">
             <template v-if="record.type === 'checkin'">
-              {{ opCheckinText(record.result) }}
-              <a-tag v-if="!record.ok" color="red" class="ml-1">失败</a-tag>
-              <span v-if="record.error" class="text-xs text-red-600 ml-1">{{ record.error }}</span>
+              <!-- 双端签到（2026-12-29 P45）：活动记录显示两端两行，各自积分差额与失败原因 -->
+              <template v-if="record.web || record.pc">
+                <div v-if="record.web" class="flex items-center gap-1">
+                  <span class="text-xs text-slate-400">网页端</span>
+                  {{ opEndText(record.web.result) }}
+                  <span v-if="record.web.points != null" class="num">+{{ record.web.points }}</span>
+                  <span v-if="record.web.error" class="text-xs text-red-600">{{ record.web.error }}</span>
+                </div>
+                <div v-if="record.pc" class="flex items-center gap-1">
+                  <span class="text-xs text-slate-400">PC 端</span>
+                  {{ opEndText(record.pc.result) }}
+                  <span v-if="record.pc.points != null" class="num">+{{ record.pc.points }}</span>
+                  <span v-if="record.pc.error" class="text-xs text-red-600">{{ record.pc.error }}</span>
+                </div>
+                <a-tag v-if="!record.ok" color="red" class="ml-1">失败</a-tag>
+              </template>
+              <template v-else>
+                {{ opCheckinText(record.result) }}
+                <a-tag v-if="!record.ok" color="red" class="ml-1">失败</a-tag>
+                <span v-if="record.error" class="text-xs text-red-600 ml-1">{{ record.error }}</span>
+              </template>
             </template>
             <template v-else-if="record.type === 'task'">
               {{ record.title }}
@@ -2290,6 +2308,13 @@ function exportOpsCsv() {
 function opCheckinText(r?: string) {
   return r === 'claimed' ? '签到成功'
     : r === 'already' ? '今日已签（本次未发放）'
+    : r === 'failed' ? '签到失败' : '—'
+}
+
+/** 双端签到单端状态文案（state 是 claimed/done/failed，与活动记录字段一致） */
+function opEndText(r?: string) {
+  return r === 'claimed' ? '签到成功'
+    : r === 'done' ? '今日已签'
     : r === 'failed' ? '签到失败' : '—'
 }
 

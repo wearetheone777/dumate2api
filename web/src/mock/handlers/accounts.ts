@@ -19,7 +19,13 @@ const ACCOUNTS: any[] = [
   {
     id: 1, name: '周小舟', created_at: NOW - 60 * DAY, updated_at: NOW - 3 * HOUR, enabled: true,
     uid: 'mock-uid-0001', nickname: '小舟', last_login_ok_at: NOW - 2 * DAY, last_error: '', proxy: '',
-    checkin: { last_at: NOW - 5 * HOUR, last_result: 'success', total_times: 32, sign_in_days: ['2026-12-17', '2026-12-16', '2026-12-15'], month_points: 150 },
+    checkin: {
+      last_at: NOW - 5 * HOUR, last_result: 'success', total_times: 32, sign_in_days: ['2026-12-17', '2026-12-16', '2026-12-15'], month_points: 150,
+      ends: {
+        web: { last_result: 'claimed', last_at: NOW - 5 * HOUR, total_times: 32, sign_in_days: ['2026-12-17', '2026-12-16', '2026-12-15'], month_points: 150 },
+        pc: { last_result: 'done', last_at: NOW - 4 * HOUR, total_times: 21, sign_in_days: ['2026-12-17', '2026-12-16'], month_points: 300 },
+      },
+    },
     lottery: { remaining: 3, last_at: NOW - 6 * HOUR, last_result: 'none', my_prizes: [] },
     points: { left: 1234.56, total: 2000, used: 765.44 }, points_at: NOW - 3 * HOUR,
     cookie_len: 2048, cookie_summary: cookieSummary('0001'),
@@ -28,7 +34,13 @@ const ACCOUNTS: any[] = [
     id: 2, name: 'iMac-备用号', created_at: NOW - 45 * DAY, updated_at: NOW - 8 * HOUR, enabled: true,
     uid: 'mock-uid-0002', nickname: '阿舟', last_login_ok_at: NOW - 4 * DAY, last_error: '上游 429：请求过于频繁',
     proxy: '',
-    checkin: { last_at: NOW - 6 * HOUR, last_result: 'success', total_times: 24, sign_in_days: ['2026-12-16'], month_points: 100 },
+    checkin: {
+      last_at: NOW - 6 * HOUR, last_result: 'success', total_times: 24, sign_in_days: ['2026-12-16'], month_points: 100,
+      ends: {
+        web: { last_result: 'claimed', last_at: NOW - 6 * HOUR, total_times: 24, sign_in_days: ['2026-12-16'], month_points: 100 },
+        pc: { last_result: 'failed', last_at: NOW - 6 * HOUR, total_times: 15, sign_in_days: ['2026-12-15'], month_points: null },
+      },
+    },
     lottery: { remaining: 0, last_at: null, last_result: 'none', my_prizes: [] },
     points: { left: 0, total: 800, used: 800 }, points_at: NOW - 8 * HOUR,
     cookie_len: 1980, cookie_summary: cookieSummary('0002'),
@@ -36,7 +48,13 @@ const ACCOUNTS: any[] = [
   {
     id: 3, name: LONG_NAME, created_at: NOW - 20 * DAY, updated_at: NOW - 30 * 60_000, enabled: false,
     uid: 'mock-uid-0003', nickname: '超长昵称', last_login_ok_at: NOW - 9 * DAY, last_error: '', proxy: '',
-    checkin: { last_at: NOW - 10 * DAY, last_result: 'error', total_times: 8, sign_in_days: [], month_points: 20 },
+    checkin: {
+      last_at: NOW - 10 * DAY, last_result: 'error', total_times: 8, sign_in_days: [], month_points: 20,
+      ends: {
+        web: { last_result: 'failed', last_at: NOW - 10 * DAY, total_times: 8, sign_in_days: [], month_points: 20 },
+        pc: { last_result: 'failed', last_at: null, total_times: null, sign_in_days: [], month_points: null },
+      },
+    },
     lottery: { remaining: 1, last_at: null, last_result: 'none', my_prizes: [] },
     points: { left: 42, total: 60, used: 18 }, points_at: NOW - 10 * DAY,
     cookie_len: 1872, cookie_summary: cookieSummary('0003'),
@@ -194,14 +212,26 @@ export default [
     path: /^\/web-accounts\/(\d+)\/checkin$/,
     handler: (req: MockRequest) => {
       const a = find(Number(req.match?.[1]))
-      const gained = a?.points ? 50 : 50
-      return { id: a?.id ?? 0, name: a?.name ?? '', ok: true, already: false, gained }
+      // 双端签到（2026-12-29 P45）：网页端 +200、PC 端 +300，各自独立结果
+      return {
+        id: a?.id ?? 0, name: a?.name ?? '', ok: true, already: false,
+        web: { state: 'claimed', points: 200, error: '' },
+        pc: { state: 'claimed', points: 300, error: '' },
+      }
     },
   },
   {
     method: 'POST',
     path: '/web-accounts/checkin-all',
-    handler: () => ({ ok: true, results: ACCOUNTS.filter((a) => a.enabled).map((a) => ({ id: a.id, name: a.name, ok: true, already: false, gained: 50 })), total: ACCOUNTS.length, okCount: ACCOUNTS.filter((a) => a.enabled).length }),
+    handler: () => ({
+      ok: true,
+      results: ACCOUNTS.filter((a) => a.enabled).map((a) => ({
+        id: a.id, name: a.name, ok: true, already: false,
+        web: { state: 'claimed', points: 200, error: '' },
+        pc: { state: 'claimed', points: 300, error: '' },
+      })),
+      total: ACCOUNTS.length, okCount: ACCOUNTS.filter((a) => a.enabled).length,
+    }),
   },
   {
     method: 'POST',

@@ -106,8 +106,15 @@
             <div class="mt-3 grid grid-cols-2 gap-2 text-sm">
               <div>
                 <div class="text-xs text-slate-400">今日签到</div>
-                <div>
-                  <a-tag :color="checkinColor(a.checkin.last_result)">
+                <div class="flex flex-col gap-1">
+                  <!-- 双端签到（2026-12-29 P45）：网页端与 PC 端各一行，各自独立 -->
+                  <a-tag v-if="a.checkin.ends" :color="checkinColor(a.checkin.ends.web.last_result)">
+                    网页端 · {{ checkinText(a.checkin.ends.web.last_result) }}
+                  </a-tag>
+                  <a-tag v-if="a.checkin.ends" :color="checkinColor(a.checkin.ends.pc.last_result)">
+                    PC 端 · {{ checkinText(a.checkin.ends.pc.last_result) }}
+                  </a-tag>
+                  <a-tag v-else :color="checkinColor(a.checkin.last_result)">
                     {{ checkinText(a.checkin.last_result) }}
                   </a-tag>
                 </div>
@@ -554,20 +561,31 @@
                「未签到 / 正常 / 0 次」，把一次读取故障说成结论。 -->
           <a-alert v-if="detail.checkin?.error" type="warning" show-icon class="mb-4"
             :message="`签到数据读取失败：${detail.checkin.error}`" />
-          <a-descriptions v-else title="签到" :column="2" size="small" bordered class="mb-4">
-            <a-descriptions-item label="今日状态">
+          <a-descriptions v-else title="签到（双端）" :column="2" size="small" bordered class="mb-4">
+            <a-descriptions-item label="网页端">
               <a-tag :color="detail.checkin.has_issued ? 'green' : 'orange'">
                 {{ detail.checkin.has_issued ? '已签到' : '未签到' }}
               </a-tag>
+              <span class="ml-2 text-xs text-slate-400">
+                累计 {{ detail.checkin.total_times ?? '—' }} 次 ·
+                本月 {{ detail.checkin.sign_in_days?.length ?? 0 }} 天 ·
+                {{ detail.checkin.month_points ?? '—' }} 积分
+              </span>
             </a-descriptions-item>
-            <a-descriptions-item label="累计签到">
-              {{ detail.checkin.total_times ?? '—' }} 次
-            </a-descriptions-item>
-            <a-descriptions-item label="本月已签">
-              {{ detail.checkin.sign_in_days?.length ?? 0 }} 天
-            </a-descriptions-item>
-            <a-descriptions-item label="本月获得">
-              {{ detail.checkin.month_points ?? '—' }} 积分
+            <a-descriptions-item label="PC 端">
+              <template v-if="detail.checkin.pc && !detail.checkin.pc.error">
+                <a-tag :color="detail.checkin.pc.has_issued ? 'green' : 'orange'">
+                  {{ detail.checkin.pc.has_issued ? '已签到' : '未签到' }}
+                </a-tag>
+                <span class="ml-2 text-xs text-slate-400">
+                  累计 {{ detail.checkin.pc.total_times ?? '—' }} 次 ·
+                  本月 {{ detail.checkin.pc.sign_in_days?.length ?? 0 }} 天 ·
+                  {{ detail.checkin.pc.month_points ?? '—' }} 积分
+                </span>
+              </template>
+              <span v-else class="text-xs text-slate-400">
+                {{ detail.checkin.pc?.error || '未查询' }}
+              </span>
             </a-descriptions-item>
           </a-descriptions>
 
@@ -697,7 +715,7 @@ import QoderAccounts from '@/components/qoder/QoderAccounts.vue'
 import WorkBuddyAccounts from '@/components/workbuddy/WorkBuddyAccounts.vue'
 import SessionBrowser from '@/components/SessionBrowser.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
-import type { WebAccount, AccountStatus, PoolData, PoolAccount } from '@/api/webaccounts'
+import type { WebAccount, AccountStatus, PoolData, PoolAccount, CheckinEndResult } from '@/api/webaccounts'
 import { isAdmin } from '@/stores/auth'
 import { fmtNum, fmtTime } from '@/utils/format'
 import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS, pageCount, clampPage, pageSlice } from '@/utils/paging'
@@ -1381,8 +1399,13 @@ async function checkin(a: WebAccount) {
   busy[a.id] = true
   try {
     const { data } = await client.post(`/web-accounts/${a.id}/checkin`)
-    if (data.ok) message.success(data.already ? `${a.name} 今日已签到` : `${a.name} 签到成功`)
-    else message.error(`${a.name} 签到失败：${data.error}`)
+    // 双端签到（2026-12-29 P45）：结果按端分列，一端失败也能看到另一端的结果
+    const parts = [
+      data.web ? `网页端${endWord(data.web)}` : null,
+      data.pc ? `PC 端${endWord(data.pc)}` : null,
+    ].filter(Boolean)
+    if (data.ok) message.success(`${a.name} 签到成功（${parts.join('、')}）`)
+    else message.error(`${a.name} 签到：${parts.join('、') || data.error || '失败'}`)
     await load()
   } catch (e: any) {
     // 网络断/接口 500 也要有回执，不能只在按钮转圈结束后什么都没发生
@@ -1390,6 +1413,13 @@ async function checkin(a: WebAccount) {
   } finally {
     busy[a.id] = false
   }
+}
+
+/** 单端结果的一句话形态（claimed 带积分差额、done 为已签、failed 带原因） */
+function endWord(e: CheckinEndResult) {
+  if (e.state === 'claimed') return ` +${e.points ?? 0} 分`
+  if (e.state === 'done') return ' 已签'
+  return ` 失败：${e.error || '未说明原因'}`
 }
 
 async function checkinAll() {
@@ -1406,9 +1436,15 @@ async function checkinAll() {
       return
     }
     // 原来的 toast 只给 ok/fail 计数：失败账号名、错误原因、「今日已签」
-    // 全部丢失。逐条结果写进批量卡的可展开明细，与 runTasks 同口径
-    checkinDetail.value = (data.results || []).map((r: any) =>
-      `${r.name || r.account || '账号'}：${r.already ? '今日已签' : r.ok ? '签到成功' : `失败——${r.error || '未说明原因'}`}`)
+    // 全部丢失。逐条结果写进批量卡的可展开明细，与 runTasks 同口径。
+    // 双端签到（2026-12-29 P45）：逐端列结果，一端失败不影响看到另一端
+    checkinDetail.value = (data.results || []).map((r: any) => {
+      const parts = [
+        r.web ? `网页端${endWord(r.web)}` : null,
+        r.pc ? `PC 端${endWord(r.pc)}` : null,
+      ].filter(Boolean)
+      return `${r.name || r.account || '账号'}：${parts.join('、') || (r.already ? '今日已签' : r.ok ? '签到成功' : `失败——${r.error || '未说明原因'}`)}`
+    })
     if (fail_count) message.warning(`签到完成：成功 ${ok_count}，失败 ${fail_count}（失败明细见下方）`)
     else message.success(`全部签到成功（${ok_count} 个账号）`)
     await load()
