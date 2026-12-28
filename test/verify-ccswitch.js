@@ -1,12 +1,13 @@
 // test/verify-ccswitch.js - 9080 真机链路冒烟（P39：会真调模型，严格限量）
 //
 // 定位：离线全绿 ≠ 链路真通。这条脚本用**最少的真实请求**证明
-// 「Codex（OpenAI chat）与 Claude Code（Anthropic /messages）两条客户端路径
-// 真的能拿到回答」，其余检查全部零计费。
+// 「Codex（OpenAI chat + Responses 两个 wire_api）与 Claude Code
+// （Anthropic /messages）三条客户端路径真的能拿到回答」，其余检查全部零计费。
 //
-// 四条约束（P39 定的，别放宽）：
-//   1. **真实请求只有 2 次**：OpenAI chat 一次 + Anthropic 流式一次。预算登记在
-//      `test/helpers/live-gate.js` 的 REAL_REQUEST_BUDGET（离线单测锁住总数 ≤ 3）。
+// 四条约束（P39 定的，P41 只把次数从 2 加到 3，其余不放宽）：
+//   1. **真实请求只有 3 次**：OpenAI chat 一次 + Anthropic 流式一次 +
+//      Responses（非流式）一次。预算登记在 `test/helpers/live-gate.js` 的
+//      REAL_REQUEST_BUDGET（离线单测锁住总数 ≤ 5）。
 //      `max_tokens` 给 16——注意网关的预算下限（DUMATE_MIN_MAX_TOKENS，默认 65536）
 //      会把它抬上去，那只是上限，短回答不会真花掉 65536；**成本按实际生成计**。
 //   2. **默认不发**：真调模型要 `DUMATE_LIVE=1`（`run-all --live` 会自动带）。
@@ -146,8 +147,8 @@ function summary() {
     skip(`真调模型 ${BUDGET} 项`, '未设 DUMATE_LIVE=1（单独跑要显式开；run-all --live 会自动带上）');
     return summary();
   }
-  if (BUDGET < 2) {
-    check('预算登记允许 2 次真实请求', false, `REAL_REQUEST_BUDGET['${SCRIPT}']=${BUDGET}`);
+  if (BUDGET < 3) {
+    check('预算登记允许 3 次真实请求', false, `REAL_REQUEST_BUDGET['${SCRIPT}']=${BUDGET}`);
     return summary();
   }
 
@@ -207,8 +208,47 @@ function summary() {
     Number(anthUsage.input_tokens) > 0,
     `usage=${JSON.stringify(anthUsage)}`);
 
+  // 4c. Codex 的真实 wire_api：Responses（非流式）。
+  // 注意 `stream` 的缺省值是 **true**（Codex 默认流式，见 handleOpenAIResponses 的
+  // `reqBody.stream !== false`）——非流式断言必须显式发 `stream:false`，否则拿回的
+  // 是 SSE，下面按 JSON 取的字段会全空。
+  realRequests++;
+  const resp = await req('POST', '/v1/responses', {
+    model: MODEL,
+    input: [{
+      type: 'message',
+      role: 'user',
+      content: [{ type: 'input_text', text: '只回复两个字：收到' }],
+    }],
+    max_output_tokens: MAX_TOKENS,
+    temperature: 0,
+    stream: false,
+  }, auth());
+  const rj = resp.json || {};
+  const outItems = Array.isArray(rj.output) ? rj.output : [];
+  const msgItem = outItems.find((it) => it && it.type === 'message');
+  const outText = (msgItem && Array.isArray(msgItem.content) ? msgItem.content : [])
+    .filter((p) => p && p.type === 'output_text')
+    .map((p) => String(p.text || ''))
+    .join('');
+  const rUsage = rj.usage || {};
+  check('POST /v1/responses 200（非流式）', resp.status === 200,
+    `status=${resp.status} body=${resp.text.slice(0, 240)}`);
+  check("Responses 形状：object='response' 且 status='completed'",
+    rj.object === 'response' && rj.status === 'completed',
+    `object=${JSON.stringify(rj.object)} status=${JSON.stringify(rj.status)}`);
+  check('Responses 形状：output 里有 assistant message 且 output_text 非空',
+    !!msgItem && msgItem.role === 'assistant' && outText.trim().length > 0
+      && typeof rj.output_text === 'string' && rj.output_text.trim().length > 0,
+    `msgItem=${String(JSON.stringify(msgItem)).slice(0, 160)} output_text=${String(JSON.stringify(rj.output_text)).slice(0, 80)}`);
+  check('Responses 形状：回包 model 是请求的名字', rj.model === MODEL,
+    `model=${JSON.stringify(rj.model)}`);
+  check('Responses 形状：usage.input_tokens > 0', Number(rUsage.input_tokens) > 0,
+    `usage=${JSON.stringify(rUsage)}`);
+
   console.log(`\n实际消耗：OpenAI chat in/out = ${tokensIn}/${tokensOut} tokens；`
     + `Anthropic 流 in/out = ${Number(anthUsage.input_tokens) || 0}/${Number(anthUsage.output_tokens) || 0} tokens`
+    + `；Responses in/out = ${Number(rUsage.input_tokens) || 0}/${Number(rUsage.output_tokens) || 0} tokens`
     + `（正文 ${JSON.stringify(textOut).slice(0, 60)}）`);
   return summary();
 })().catch((e) => {

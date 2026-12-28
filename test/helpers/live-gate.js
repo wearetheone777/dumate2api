@@ -7,7 +7,8 @@
 // P39（2026-12-28）加了两件东西，都在这一个文件里收口：
 //
 //   1. **真实请求预算**（REAL_REQUEST_BUDGET）：live 集里有脚本会真调模型、消耗
-//      积分。预算按脚本声明、总数封在 3 次以内，离线单测锁住
+//      积分。预算按脚本声明、总数封在 5 次以内（P41 从 3 扩到 5：ccswitch 补
+//      9080 `/v1/responses`，工具脚本补流式 tool_use），离线单测锁住
 //      （`test/unit/p39-live-real-budget.test.js`）。脚本自己也按这份额度发请求，
 //      不在脚本里另写一个数字。
 //   2. **显式打开**（liveOptIn）：真调模型的脚本要求 `DUMATE_LIVE=1` 才发请求。
@@ -58,15 +59,15 @@ const LIVE_TARGETS = {
   },
 };
 
-// 真调模型的脚本 → 该脚本最多发几次真实请求（P39 硬性预算）。
+// 真调模型的脚本 → 该脚本最多发几次真实请求（P39 硬性预算，P41 扩到 5）。
 // 零计费脚本（verify-live-smoke / verify-web-gateway-live）刻意不登记：
 // 它们一条真实请求都不发，登记成 0 只会让人以为「额度被占了」。
-// 合计上限 3 由 REAL_REQUEST_BUDGET_TOTAL 表达，离线单测断言两者一致。
+// 合计上限 5 由 REAL_REQUEST_BUDGET_TOTAL 表达，离线单测断言两者一致。
 const REAL_REQUEST_BUDGET = {
-  'verify-ccswitch.js': 2,
-  'verify-web-gateway-tools-live.js': 1,
+  'verify-ccswitch.js': 3,
+  'verify-web-gateway-tools-live.js': 2,
 };
-const REAL_REQUEST_BUDGET_TOTAL = 3;
+const REAL_REQUEST_BUDGET_TOTAL = 5;
 
 function batchBudget() {
   const per = { ...REAL_REQUEST_BUDGET };

@@ -52,12 +52,14 @@
   登记 9084 目标。P39 把**真调模型**那一段也纳入 `--live`：`verify-ccswitch.js` 重写为带断言、
   2 次真实请求（OpenAI chat + Anthropic 流式），新增 `verify-web-gateway-tools-live.js` 验
   **9084 工具调用往返**（1 次请求，2026-12-27 真机实测**通了**：`model-text` 344/40 tokens、
-  `tool_use` + `stop_reason='tool_use'`）；预算 3 次封顶（`REAL_REQUEST_BUDGET`）、默认不发
-  （`DUMATE_LIVE=1` 才发）。**仍未自动化**：① 两条真调模型用例都只走**非流式，工具那条**——
-  9080 的 `/v1/responses`（Codex 真实 wire_api）与流式工具调用（Claude Code 流式 tool_use）
-  没有 live 断言，预算放不下；② 真实消耗无法从余额差精确读出（同账号其它客户端流量会混入，
-  本次 15s 空窗实测余额掉 6.28），只能按 token × 实测单价折算。详见
-  `docs/LANDING-2026-12-28-P36.md` 与 `docs/LANDING-2026-12-28-P39.md`。
+  `tool_use` + `stop_reason='tool_use'`）；预算 5 次封顶（`REAL_REQUEST_BUDGET`，P41 从 3 扩量）、
+  默认不发（`DUMATE_LIVE=1` 才发）。**P41（2026-12-29）补齐 P39 剩下的两项**：① 9080 的
+  `/v1/responses`（Codex 真实 wire_api，非流式）与 9084 的**流式**工具调用（Claude Code 实际
+  发法）都已进 `--live`（ccswitch 3 次 + 工具脚本 2 次，顶格 5 次；`qwen38-flash` 经 1 次
+  真机探针确认支持 tools，两条工具断言改用它）；② 真实消耗仍无法从余额差精确读出（同账号
+  其它客户端流量会混入，本次 15s 空窗实测余额掉 6.28），只能按 token × 实测单价折算。详见
+  `docs/LANDING-2026-12-28-P36.md`、`docs/LANDING-2026-12-28-P39.md` 与
+  `docs/LANDING-2026-12-29-P41.md`。
 - **P37 批：`/health` 新增 `gatewayPaused`（2026-12-28，分支 feat/p37-20261227）**：
   `/health`（含 `/ping`）**只新增** `gatewayPaused: boolean`，值来自 `traeRuntime.Load()`
   每请求热读；`status` 恒 `'ok'`、HTTP 仍 200、既有字段逐字不变（暂停不改 liveness）；
