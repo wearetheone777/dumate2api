@@ -201,6 +201,7 @@
 | `DUMATE_MEDIA_POLL_INTERVAL_MS` | `1500` | 生图轮询间隔（ms） |
 | `DUMATE_MEDIA_VIDEO_POLL_TIMEOUT_MS` | `900000` | 视频生成轮询总超时（ms）——视频是分钟级任务，与生图的 120s 分开。超时回 504 + taskId，任务在上游继续 |
 | `DUMATE_MEDIA_VIDEO_POLL_INTERVAL_MS` | `10000` | 视频轮询间隔（ms） |
+| `DUMATE_MEDIA_REF_MAX_BYTES` | `10485760`（10 MiB） | 参考图（图生图）上传的字节上限（`src/media-bos.js`）。管理端 `POST /api/admin/media/reference-image` 与模块直调都按此判 413；类型白名单按魔数判定（PNG / JPEG / WEBP），不受此变量影响 |
 
 ## Langfuse 埋点导出
 

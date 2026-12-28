@@ -16,6 +16,14 @@ export interface MediaImageItem {
   b64_json?: string
 }
 
+export interface MediaRefImage {
+  ok: boolean
+  url?: string
+  bytes?: number
+  format?: string
+  error?: string
+}
+
 export interface MediaSearchItem {
   title: string
   link: string
@@ -39,13 +47,20 @@ const VIDEO_TIMEOUT = 920_000
 export const mediaApi = {
   meta: () => client.get<MediaMeta>('/media/meta').then((r) => r.data),
 
-  image: (payload: { prompt: string; model?: string; size?: string; n?: number; quality?: string }, signal?: AbortSignal) =>
+  image: (payload: { prompt: string; model?: string; size?: string; n?: number; quality?: string; image_urls?: string[] }, signal?: AbortSignal) =>
     client
       .post<{ ok: boolean; model?: string; taskId?: string; data?: MediaImageItem[]; error?: string }>(
         '/media/image',
         payload,
         { timeout: LONG, signal },
       )
+      .then((r) => r.data),
+
+  // 参考图（图生图）上传：base64 → BOS 预签名 URL，作为生图 image_urls 入参。
+  // 上传本身零计费（BOS 存储），生图那一步才消耗积分。
+  referenceImage: (payload: { image_base64: string; mime_type?: string }, signal?: AbortSignal) =>
+    client
+      .post<MediaRefImage>('/media/reference-image', payload, { timeout: 120_000, signal })
       .then((r) => r.data),
 
   tts: (payload: { text: string; voice?: string; format?: string }, signal?: AbortSignal) =>

@@ -48,6 +48,24 @@
               <span v-if="imageWaited" class="text-xs text-slate-400 num">{{ imageWaited }}</span>
               <span v-else-if="imageElapsed" class="text-xs text-slate-400 num">{{ imageElapsed }}</span>
             </div>
+            <!-- 参考图（图生图）：上传为 BOS 预签名 URL，生成时作为 image_urls 入参；
+                 上游也直接认 dataURL（2026-12-29 真机探针），这里走 URL 是为了让
+                 上传与生成两步各自可单独重试、失败原因可分辨 -->
+            <div class="flex flex-wrap items-center gap-2">
+              <input type="file" accept="image/png,image/jpeg,image/webp" aria-label="选择参考图"
+                :disabled="refBusy || !isAdmin" @change="onRefImageFile" />
+              <a-button v-if="isAdmin" size="small" :loading="refBusy"
+                :disabled="!refB64 || refBusy" @click="runRefImageUpload">上传参考图</a-button>
+              <template v-if="refUrl">
+                <a :href="refUrl" target="_blank" rel="noreferrer" class="text-xs text-slate-400 num max-w-full truncate" :title="refUrl">参考图已上传 {{ refBytes }}B</a>
+                <a-button size="small" type="link" :disabled="refBusy" @click="clearRefImage">清除</a-button>
+              </template>
+              <span v-else-if="refFileName" class="text-xs text-slate-500 max-w-full truncate" :title="refFileName">{{ refFileName }}</span>
+            </div>
+            <div v-if="refUrl" class="flex items-center gap-2">
+              <img :src="refUrl" alt="参考图" referrerpolicy="no-referrer" class="ref-thumb" />
+            </div>
+            <a-alert v-if="refError" type="error" show-icon :message="refError" class="mt-1" />
             <a-alert v-if="imageError" type="error" show-icon :message="imageError" class="mt-1" />
             <div v-if="imageUrls.length" class="image-grid">
               <a v-for="(u, i) in imageUrls" :key="i" :href="u" target="_blank" rel="noreferrer">
@@ -212,6 +230,14 @@ const imageError = ref('')
 const imageUrls = ref<string[]>([])
 const imageTaskId = ref('')
 const imageElapsed = ref('')
+// 参考图（图生图）：本地 base64 → 上传换 BOS 预签名 URL → 生成时作为 image_urls
+const refB64 = ref('')
+const refUrl = ref('')
+const refBytes = ref(0)
+const refFileName = ref('')
+const refBusy = ref(false)
+const refError = ref('')
+let refFileSeq = 0
 
 // 搭子 ASR（P1-4）
 const asrBusy = ref(false)
@@ -399,6 +425,8 @@ async function runImage() {
       model: imageForm.model || undefined,
       size: imageForm.size,
       n: imageForm.n,
+      // 参考图：已上传的 BOS 预签名 URL 直接作为 image_urls 入参
+      image_urls: refUrl.value ? [refUrl.value] : undefined,
     }, ctl.signal)
     if (!r.ok) {
       imageError.value = withActionHint(r.error || '生成失败')
@@ -417,6 +445,55 @@ async function runImage() {
     imageBusy.value = false
     taskCtls.delete(ctl)
   }
+}
+
+function onRefImageFile(e: Event) {
+  const f = (e.target as HTMLInputElement).files?.[0]
+  const seq = ++refFileSeq
+  refError.value = ''
+  refB64.value = ''
+  refUrl.value = ''
+  refBytes.value = 0
+  refFileName.value = ''
+  if (!f) return
+  refFileName.value = f.name
+  const reader = new FileReader()
+  reader.onload = () => {
+    if (seq !== refFileSeq) return // 已有更新的选择，这次结果作废
+    const s = String(reader.result || '')
+    const i = s.indexOf(',')
+    refB64.value = i >= 0 ? s.slice(i + 1) : s
+  }
+  reader.onerror = () => { if (seq === refFileSeq) refError.value = '读取参考图失败' }
+  reader.readAsDataURL(f)
+}
+async function runRefImageUpload() {
+  if (!isAdmin.value) return
+  if (refBusy.value || !refB64.value) return
+  refBusy.value = true
+  refError.value = ''
+  try {
+    const r = await mediaApi.referenceImage({ image_base64: refB64.value })
+    if (r?.ok && r.url) {
+      refUrl.value = r.url
+      refBytes.value = r.bytes || 0
+      refError.value = ''
+    } else {
+      refError.value = r?.error || '参考图上传失败'
+    }
+  } catch (e: unknown) {
+    refError.value = errMsg(e)
+  } finally {
+    refBusy.value = false
+  }
+}
+function clearRefImage() {
+  refFileSeq += 1 // 作废在途的 FileReader 回调
+  refB64.value = ''
+  refUrl.value = ''
+  refBytes.value = 0
+  refFileName.value = ''
+  refError.value = ''
 }
 
 async function runTts() {
@@ -559,6 +636,15 @@ onMounted(loadMeta)
 .image-grid img {
   width: 100%;
   aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: var(--lab-radius-8);
+  border: 1px solid var(--lab-border);
+  display: block;
+}
+/* 参考图缩略：单张小图，不进 image-grid 的 140px 多列排布 */
+.ref-thumb {
+  width: 96px;
+  height: 96px;
   object-fit: cover;
   border-radius: var(--lab-radius-8);
   border: 1px solid var(--lab-border);
