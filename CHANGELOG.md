@@ -6,6 +6,37 @@
 > [docs/LANDING-ARCHIVE-2026-11.md](docs/LANDING-ARCHIVE-2026-11.md)，
 > 按日期命名的 `CHANGES-*.md` 为当时的单次会话存档，不再逐条搬进本文件。
 
+## [2.5.3] - 2026-12-29
+
+> 自 2.5.2 起 17 个提交（53 文件、+3579/−364）：安全审计 9 项收口、9084 流式请求体缺陷修复、
+> 生图参考图（图生图）、live 真机冒烟预算扩到 5 次。核心三件事——**管理端一批越权/滥用面收口**
+> （TRAE 回调 SSRF、`/backup` 越权、`/models/map` 写入未校验、批量打上游无上限、计费探针可滥用、
+> 日志脱敏、登录锁定绕过）；**9084 流式请求不再 502**（上游恒非流式、出口本地改写 SSE）；
+> **生图支持参考图**（dataURL 直传 + BOS 上传两条路）。
+
+### Added
+
+- **P42 批：生图参考图（图生图）——dataURL 直传 + BOS 上传两条路（2026-12-29，owner 拍板）**：目标是「用户能拿一张参考图去生图」，按「先判最便宜的路」用 2 次真机生图请求（预算 12 次内）走完 A/B 两条路并都成功：**A 路**——`image_generate_v3` 的 `imageUrls` **直接接受 dataURL**（`data:image/...;base64,...`），现有 `src/media.js` 的透传行即可端到端用，零新代码；**B 路**——`sessionToken`（`GET /api/dumate/system/sessionToken`，ASR P1-4 已真机闭环的同一票据端点）→ BOS PUT 图片（BCE V1 签名，复用 `src/dumate-audio.js` 的 `bceAuthorization`/`fetchSessionToken`/`buildPresignedGetUrl`，**不重复造第二套签名**）→ 预签名 GET URL → 生图，同样端到端成功。新增 `src/media-bos.js`（参考图魔数白名单 PNG/JPEG/WEBP、10MB 上限、上传返回可用 URL；`DUMATE_MEDIA_REF_MAX_BYTES` 可覆盖上限）；管理端新增 `POST /api/admin/media/reference-image`（admin-only、大小/类型白名单、400 缺参/坏 base64、413 超限、415 格式不支持、503 无账号、401 取 token 失败、502 BOS 失败，错误码明确；路由 `maxBody` 按 base64 膨胀口径放宽，否则默认 1MB 会先于字节上限把正常图拒掉）；媒体页生图卡加参考图上传最小交互（选图 → 上传换 URL → 生成时作为 `image_urls` 入参，上传与生成两步可分别重试）。生图调用方传 dataURL 或 BOS URL 都直接透传，**不做自动上传**（A 路已是最便宜路径，自动上传只会多一次出网）。测试：`test/unit/media-bos.test.js`（8 项：魔数识别/上限/上传签名头与预签名 URL 形状/401/403/坏图零出网）、`test/unit/media-ref-route.test.js`（10 项：路由层参数校验与错误码、无账号 503、成功形状、鉴权 401）、`test/unit/media-payload.test.js` 补 BOS URL 透传 1 项；真机探针 `test/probe-dumate-refimg.js`（`--yes` 授权门槛，临时数据目录零污染，输出脱敏）。`npm test` 2739/2739、`npm run verify` 68/68、`verify-release-hygiene` 6/6、前端 `vue-tsc` + `vite build` 通过。详见 docs/LANDING-2026-12-29-P42.md。
+
+### Changed
+
+- **P41 批：live 真机冒烟补完 P39 剩余两项，预算 3→5 次（2026-12-29，owner 拍板方案 C）**：`verify-ccswitch.js` 增加第 3 条真实请求 `POST /v1/responses`（**非流式**，Codex 真实 wire_api；必须显式 `stream:false`，网关缺省是流式），断言 `object='response'` + `status='completed'` + `output` 里有 assistant message 且 `output_text` 非空 + 回包 model 是请求名 + `usage.input_tokens>0`；`verify-web-gateway-tools-live.js` 增加第 2 条真实请求（`stream:true` + `tools`），与非流式**同判据**（`tool_use` 块 name/input/id、`stop_reason='tool_use'`、无 `[Tool Use:` 文本降级、usage），外加流式独有的 `content_block_start(type=tool_use)`/`input_json_delta` 拼装与 `message_delta` 里的 `stop_reason`。`test/helpers/live-gate.js` 的 `REAL_REQUEST_BUDGET` 改为 `{verify-ccswitch.js: 3, verify-web-gateway-tools-live.js: 2}`、`REAL_REQUEST_BUDGET_TOTAL = 5`；离线单测 `test/unit/p39-live-real-budget.test.js` 扩到 14 项（3 个 POST 含 responses 形状、2 个 POST 含流式、Responses 空 output / 仅流式回文本都必须红，两道闸不变）。模型：先用**恰好 1 次**真机探针确认 `qwen38-flash` 支持 tools（200 + `tool_calls: get_weather {"city":"北京"}` + `finish_reason='tool_calls'`，360 in / 50 out tokens），两条工具断言默认模型随之从 `model-text` 改为 `qwen38-flash`（`model-text` 是 Claude Code 实际入口名、工具能力有更长的真机历史，可用 `DUMATE_LIVE_MODEL` 换）。**本批同时发现并修掉一个 9084 缺陷**（行为变更/可用性修复，详见下方 Fixed 的独立条目）：流式请求曾把 `stream:true` 原样发给整包缓冲的上游导致一律 502，现改为上游恒非流式、出口本地改写 SSE。真机复验（临时数据目录 + 临时端口，真实 `data/` 零写入）：ccswitch 16 项全过（66/21 + 66/21 + 66/28 tokens）、工具往返 15 项全过（非流式 360/43、流式 360/54，两条都拿到 `tool_use` + `stop_reason='tool_use'`）。详见 docs/LANDING-2026-12-29-P41.md。
+- **P39 批：真调模型的 live 冒烟纳入 `--live` 集，硬预算 3 次真实请求（2026-12-28，owner 授权）**：`verify-ccswitch.js` 原是一条手工探测脚本（硬编码 9080、无断言、一次跑 6 个真实请求、`Bearer nokey` 走不通已强制开启的鉴权），现在重写成**带断言、带预算**的 live 用例：零计费段验 `/health` 与 `/v1/models`（并断言冒烟用模型名在清单里可发现），真实段**恰好 2 次**——`POST /v1/chat/completions`（Codex 路径，断言正文非空 + `usage.prompt_tokens>0`）与 `POST /v1/messages` **流式**（Claude Code 的实际发法，断言 `message_start`→`message_stop`、无 `event: error`、usage 取 `message_delta`），`max_tokens=16`，模型默认 `qwen38-flash`（实测单价最低且有云端目录条目），端口跟随 `DUMATE2API_PORT`。新增 `test/verify-web-gateway-tools-live.js` 覆盖 **9084 的真实工具调用往返**（1 次请求）：带 `tools` 的非流式 `/v1/messages`，断言上游 tool_call 被翻成 `tool_use`（name/input/id 形状 + **不得是 `[Tool Use:` 文本降级**）+ `stop_reason='tool_use'`；上游只回文本即判「工具往返未通」并如实红。`test/helpers/live-gate.js` 新增 `REAL_REQUEST_BUDGET`（两脚本合计封顶 3 次，`run-all` 开跑前打印额度）、`liveOptIn`（只有 `DUMATE_LIVE=1/on/true/yes` 才真调模型）、`selectVerifyScripts`（不带 `--live` 时 live 脚本全部排除），`run-all --live` 给 live 子进程带 `DUMATE_LIVE=1`。**默认行为不变：不带 `--live` 一条真实请求都不发**（离线单测 `test/unit/p39-live-real-budget.test.js` 12 项锁住两道闸 + 「上游回空/只回文本必须红」）。真机验收（临时数据目录、临时端口，零污染真实 `data/`）：ccswitch 11 项全过（qwen38-flash，66/47 + 66/35 tokens）、9084 工具往返 7 项全过（model-text，344/40 tokens，**tool_use 往返真的通了**），合计 3 次真实请求。详见 docs/LANDING-2026-12-28-P39.md。
+
+### Fixed
+
+- **安全审计 9 项（2026-12-28，admin-verified，本版最优先收口）**：一次管理端安全审计暴露的 9 处越权/滥用/稳健性缺口全部修复，按用户能看懂的口径逐条如下：
+  - **TRAE 登录回调 SSRF / refreshToken 外发**：`/login/callback` 曾把回调自带的 host 直接当换票目标并 POST refreshToken——构造一个回调地址即可把账号的 refreshToken 发到攻击者服务器。现在回调 host 走白名单（仅 `trae.cn` / `trae.com.cn` / `trae.ai` / `traeapi.us` / `mchost.guru`，仅 https，拒绝仿冒后缀），路由与换票两处校验，域外一律拒绝、不回退猜测；顺带给 `/credits`、`/checkin`、`/billing-check` 快照加并发上限 + 每条超时 + 逐条兜底。
+  - **`/backup` 越权导出**：`GET /system/backup` 曾对 viewer 放行、导出明文 API key 与口令哈希且无审计。改为 **POST + 显式 admin 判定 + 每次导出落审计 + 默认脱敏**（明文/哈希默认打码，需 `{includeSecrets:true}` 才给完整备份，仅供迁移）。
+  - **`/models/map` 写入未校验**：模型映射的别名键与 `exposed` / `upstream_models` 元素此前不校验，可写入非法形状。现在别名键限定 `^[A-Za-z0-9._:-]{1,64}$`、元素须为非空字符串；cloud 映射基准改用**运行时清单**而非内置默认，避免写入与实际可用模型脱节。
+  - **全账号批量打上游无上限**：`/credits`、一键签到/抽奖、成长任务、签到日历等曾用裸 `Promise.all` / 串行遍历，一个慢账号拖垮整批、无超时无兜底。新增 `src/admin/routes/bulk.js`（并发上限 `mapLimit`、单条超时 `runBounded` 永不 reject、整体截止 `deadline`），各通道批量端点统一接入、逐条错误行兜底。
+  - **批量上游调用的并发闸工具（配套上一条）**：`bulk.js` 作为批量调用的统一闸门，替代各通道各写一份的裸并发，是上面一批端点能安全并发化的基础。
+  - **计费探针可滥用**：`/billing-check` 曾用 GET、任意 model、可并发重复触发（计费调用）。改为 **POST + model 须在模型表内 + 进行中 409（单飞）**；顺带余额缓存加 single-flight（失败不缓存）、`model-overrides` 覆盖值做类型/范围校验（context 正整数、vision/reasoning 布尔）。
+  - **日志脱敏漏形态**：管理端日志脱敏规则补**裸 JWT（`eyJ…`）**与 **AWS Access Key ID（`AKIA…`）**——无键名的裸密钥此前整行漏过，现在整行丢弃（不进内存环、不落盘）。
+  - **登录锁定绕过**：锁定键由 `ip|username` 改为**纯 IP**（换用户名不再稀释计数）；`ipHits` 超容量时只拒绝新 IP、不再整体 `clear()` 导致洪峰下限流失效；`verifyPwd` 校验 scrypt 参数（`n ∈ [1024, 8×N_COST]` 且为 2 的幂，非法参数按不匹配处理）。
+  - **余额查询缓存无单飞 / 参数无钳制**：`fetchPoints` 加 single-flight（`/points` 与 `/accounts` 并发复用同一请求）；`maxPoints` 钳到 `[1, 2000]`、`windowMs` 限定 `(0, 7天]`，非法查询参数不再放大上游压力。
+- **P41 批：9084 流式请求体的 502 缺陷修复（2026-12-29，行为变更/可用性修复）**：9084（`src/web-gateway.js`）此前把客户端的 `stream:true`（Anthropic 路径还带 `stream_options:{include_usage:true}`）**原样发给整包缓冲的上游调用**——`callWithFailover` → `httpsJSON` 只做 `JSON.parse`，上游回 SSE 文本 → 解析失败 → **流式请求一律 502 `upstream_invalid_json`**。该断点自 9084 建入口起就存在，此前只有非流式覆盖，所以一直没暴露，而流式正是 Claude Code 的默认发法（等于 9084 流式入口实际不可用）。**根因是把「流式」当成了可一路透传的全局开关**：它是对端协议的指令，不是全局开关。现在 OpenAI 与 Anthropic 两条 handler 都把上游请求体**强制非流式**（`stream:false`、删 `stream_options`），客户端要的流式由 `streamOpenAI` / `translateStreamToAnthropic` **从完整结果本地改写成 SSE**。行为变化只发生在「原本必定 502」的流式请求上；上游整包 JSON 才拿得到 `usage`，而按账号统计用量正是该网关的价值。新增 `test/unit/web-gateway-stream-upstream-body.test.js`（2 项）锁住上游请求体（`stream:false` 且无 `stream_options`，客户端仍拿到合法 SSE）。真机复验：9084 流式工具调用 200、SSE 含 `tool_use`、`stop_reason=tool_use`。详见 docs/LANDING-2026-12-29-P41.md。
+
 ## [Unreleased]
 
 ## [2.5.2] - 2026-12-28
@@ -675,7 +706,8 @@
 五通道（搭子 / 千问办公 / TRAE Work / Qoder / WorkBuddy）+ 三协议网关，逐批落地记录见
 [docs/LANDING-ARCHIVE-2026-11.md](docs/LANDING-ARCHIVE-2026-11.md)。
 
-[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.2...HEAD
+[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.3...HEAD
+[2.5.3]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.3
 [2.5.2]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.2
 [2.5.1]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.1
 [2.5.0]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.0

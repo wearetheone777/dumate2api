@@ -15,11 +15,20 @@
 //   - 失败才打印输出尾部，全绿时保持一屏可读
 //   - 需要真机/运行中服务的脚本进 LIVE 白名单，默认跳过（CI/本地快速回归都安全）
 //   - `--live` 下先探目标端口：未监听记 skip（不是 fail），见 helpers/live-gate.js
+//
+// P39（2026-12-28）：--live 集里现在有**会消耗积分**的脚本（verify-ccswitch.js /
+// verify-web-gateway-tools-live.js）。两条硬约束：
+//   1. 真实请求总数封在 5 次以内（P41 从 3 扩到 5），脚本各自只发自己那份
+//      （REAL_REQUEST_BUDGET）；
+//   2. live 子进程带 `DUMATE_LIVE=1`——那是脚本发真实请求的显式开关。不带 --live
+//      时这些脚本根本不进集合（selectVerifyScripts），所以默认一条真实请求都不发。
 'use strict';
 const { spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { LIVE_TARGETS, liveTarget, isPortOpen } = require('./helpers/live-gate');
+const {
+  LIVE_TARGETS, liveTarget, isPortOpen, selectVerifyScripts, batchBudget,
+} = require('./helpers/live-gate');
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -35,12 +44,13 @@ const ONLY = onlyIdx >= 0 ? String(argv[onlyIdx + 1] || '') : '';
 const PER_SCRIPT_TIMEOUT_MS = 180000;
 const PER_UNIT_TIMEOUT_MS = 300000;
 
-function sh(cmd, args, timeoutMs) {
+function sh(cmd, args, timeoutMs, env) {
   return spawnSync(cmd, args, {
     cwd: ROOT,
     encoding: 'utf8',
     timeout: timeoutMs,
     maxBuffer: 32 * 1024 * 1024,
+    ...(env ? { env: Object.assign({}, process.env, env) } : {}),
   });
 }
 
@@ -53,9 +63,9 @@ let pass = 0;
 let skipped = 0;
 const failures = [];
 
-function runStep(label, cmd, args, timeoutMs) {
+function runStep(label, cmd, args, timeoutMs, env) {
   const t0 = Date.now();
-  const r = sh(cmd, args, timeoutMs);
+  const r = sh(cmd, args, timeoutMs, env);
   const secs = ((Date.now() - t0) / 1000).toFixed(1);
   if (r.status === 0) {
     pass++;
@@ -84,14 +94,22 @@ const topFiles = fs.readdirSync(path.join(ROOT, 'test'))
 runStep(`${topFiles.length} 个顶层单测文件`, process.execPath, ['--test', ...topFiles], PER_UNIT_TIMEOUT_MS);
 
 console.log('=== verify（离线脚本，逐个跑）===');
-const verifyFiles = fs.readdirSync(path.join(ROOT, 'test'))
-  .filter((f) => /^verify-.*\.js$/.test(f))
-  .filter((f) => (WITH_LIVE ? true : !LIVE.has(f)))
-  .filter((f) => !ONLY || f.includes(ONLY))
-  .sort();
+const verifyFiles = selectVerifyScripts(
+  fs.readdirSync(path.join(ROOT, 'test')),
+  { withLive: WITH_LIVE, only: ONLY },
+);
+
+if (WITH_LIVE) {
+  const budget = batchBudget();
+  const detail = Object.entries(budget.per).map(([f, n]) => `${f} ${n}`).join(' + ');
+  console.log(`  live：真调模型的脚本最多 ${budget.total} 次真实请求（${detail}）；`
+    + '未提供 DUMATE_LIVE_KEY 时脚本自己 skip，积分不会被消耗');
+}
 
 (async () => {
   for (const f of verifyFiles) {
+    // live 子进程带上「允许真调模型」的显式开关（脚本级第二道闸，见 helpers/live-gate.js）
+    const env = LIVE.has(f) ? { DUMATE_LIVE: '1' } : undefined;
     if (LIVE.has(f)) {
       const target = liveTarget(f);
       const open = await isPortOpen(target.port, target.host);
@@ -101,7 +119,7 @@ const verifyFiles = fs.readdirSync(path.join(ROOT, 'test'))
         continue;
       }
     }
-    runStep(f, process.execPath, [path.join('test', f)], PER_SCRIPT_TIMEOUT_MS);
+    runStep(f, process.execPath, [path.join('test', f)], PER_SCRIPT_TIMEOUT_MS, env);
   }
 
   console.log(`\n${pass} 项通过${skipped ? `，${skipped} 项跳过` : ''}，${failures.length} 项失败${failures.length ? '：\n  - ' + failures.join('\n  - ') : ''}`);

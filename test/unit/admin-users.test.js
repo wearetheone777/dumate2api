@@ -91,3 +91,29 @@ test('parseToken 对篡改的签名返回 null', () => {
   const forged = `${payload}.${'0'.repeat(64)}`;
   assert.equal(auth.parseToken(forged), null);
 });
+
+// ---- 审计 2026-12-28：口令哈希参数校验 + 登录锁定按 IP 聚合 ----
+
+test('verifyPwd 拒绝非 2 的幂 / 过大的 scrypt n（不抛错，只判不匹配）', async () => {
+  // n=100000 不是 2 的幂：Node 会抛 RangeError，旧实现会冒出去；新实现直接判 false
+  assert.equal(await auth.verifyPwd('x', 'scrypt$100000$abcd$deadbeef'), false);
+  // n 超过 8×N_COST（2^18×8=2^21）应拒
+  assert.equal(await auth.verifyPwd('x', `scrypt$${auth.N_COST * 16}$abcd$deadbeef`), false);
+  // n 太小应拒
+  assert.equal(await auth.verifyPwd('x', 'scrypt$2$abcd$deadbeef'), false);
+  // 正常 n=2^18 的正确口令仍可通过（makeHash 产出的就是它）
+  const h = auth.makeHash('password123');
+  assert.ok(await auth.verifyPwd('password123', h));
+});
+
+test('登录锁定按 IP 聚合：换用户名不会稀释计数', () => {
+  const ip = '203.0.113.77'; // 本用例专用，避免与其它用例互相影响
+  for (let i = 0; i < auth.MAX_FAILS; i++) auth.recordFail(ip, `user-${i}`);
+  // 换一个完全不同的用户名，同一 IP 依然被锁（旧实现按 ip|username 分桶会放行）
+  assert.equal(auth.loginBlocked(ip, 'another-user'), true);
+  assert.ok(auth.lockRemaining(ip, 'another-user') > 0);
+  // 其余 IP 不受影响
+  assert.equal(auth.loginBlocked('203.0.113.78', 'another-user'), false);
+  auth.clearFail(ip, 'another-user');
+  assert.equal(auth.loginBlocked(ip, 'another-user'), false);
+});

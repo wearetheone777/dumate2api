@@ -293,8 +293,17 @@ async function handleOpenAIChat(req, res) {
   reqBody.model = modelmap.toCloudModel(reqBody.model);
   reqBody.max_tokens = resolveMaxTokens(reqBody.max_tokens);
 
-  const r = await pool.callWithFailover('/chat/completions', 'POST', reqBody, {
-    timeout: reqBody.stream ? 600000 : 300000,
+  // **上游永远按非流式调用**：callWithFailover 是整包缓冲（httpsJSON 只解析
+  // JSON），客户端要的 stream 由 streamOpenAI 用完整结果改写成 SSE。
+  // 把 stream:true 传上去，上游回 SSE 文本 → JSON.parse 失败 → 502
+  // upstream_invalid_json（P41 真机复验：流式工具请求踩到，9084 的流式路径
+  // 此前一直如此）。所以显式清掉 stream / stream_options。
+  const wantStream = !!reqBody.stream;
+  const upstreamBody = { ...reqBody, stream: false };
+  delete upstreamBody.stream_options;
+
+  const r = await pool.callWithFailover('/chat/completions', 'POST', upstreamBody, {
+    timeout: wantStream ? 600000 : 300000,
     key: req._apiKey || null,
   });
 
@@ -327,9 +336,9 @@ async function handleOpenAIChat(req, res) {
     return sendUpstreamMissingFields(req, res, req.url || '/v1/chat/completions', r);
   }
 
-  if (reqBody.stream) {
-    // 云端返回的是 SSE 文本；这里重新解析再转发，以便统计 usage。
-    // 直接透传流会更省事，但那样就拿不到 token 数，而这个网关的价值之一
+  if (wantStream) {
+    // 上游恒为非流式（见上面的 upstreamBody）：这里把完整结果改写成 SSE，
+    // 以便统计 usage——直接透传流拿不到 token 数，而这个网关的价值之一
     // 就是按账号统计用量。
     return streamOpenAI(r, req, res, startedAt, info);
   }
@@ -404,7 +413,12 @@ async function handleAnthropicMessages(req, res) {
   // 上被提前兜底、前缀丢失）。同文件 OpenAI 路径的映射同一口径。
   // 2026-11-06 改 toCloudModel：9084 打的是云端网关，本地名 glm-5 会 404。
   openaiReq.model = modelmap.toCloudModel(openaiReq.model);
-  if (anthropicReq.stream) openaiReq.stream_options = { include_usage: true };
+  // **上游永远按非流式调用**（与 OpenAI 路径同一口径）：callWithFailover 是
+  // 整包缓冲，客户端要的 stream 由 translateStreamToAnthropic 用完整结果改写
+  // 成 SSE。把 stream:true 传上去，上游回 SSE 文本 → 502 upstream_invalid_json
+  // （P41 真机复验踩到）。stream_options 对非流式上游无意义，一并去掉。
+  openaiReq.stream = false;
+  delete openaiReq.stream_options;
 
   const r = await pool.callWithFailover('/chat/completions', 'POST', openaiReq, {
     timeout: anthropicReq.stream ? 600000 : 300000,

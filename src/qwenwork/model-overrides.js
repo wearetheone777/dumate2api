@@ -113,10 +113,23 @@ function setOverride(modelKey, field, value) {
   if (!['context', 'vision', 'reasoning'].includes(field)) {
     throw new Error(`非法覆盖字段: ${field}`);
   }
+  // 类型/范围校验（审计 2026-12-28，admin-verified #48）：原先 value 原样落 JSON，
+  // `context:"abc"` / 负数 / `vision:"no"` 都能写进去，运行时静默失效。
+  let v = value;
+  if (field === 'context') {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n <= 0 || n > 10000000) {
+      throw new Error('context 需为正整数（≤ 10000000）');
+    }
+    v = n;
+  } else {
+    if (typeof value !== 'boolean') throw new Error(`${field} 需为布尔值`);
+    v = value;
+  }
   const st = load();
   const k = String(modelKey);
   if (!st.overrides[k]) st.overrides[k] = {};
-  st.overrides[k][field] = value;
+  st.overrides[k][field] = v;
   save(st);
   return st;
 }

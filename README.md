@@ -42,7 +42,7 @@ Claude Code ──── Anthropic ────────┼──→ DuMate2A
 **方式一：下载发行包（推荐）**——[Releases](https://github.com/wearetheone777/dumate2api/releases) 里的 `dumate2api-v<版本>.zip` 解压即跑，只需本机有 **Node 18+**（前端已构建、唯一运行期依赖 `playwright-core` 已打进包，不需要 git / pnpm）：
 
 ```bash
-unzip dumate2api-v2.5.2.zip && cd dumate2api-v2.5.2
+unzip dumate2api-v2.5.3.zip && cd dumate2api-v2.5.3
 ./start.sh              # macOS / Linux（Windows 双击 start.bat）
 ```
 
@@ -208,12 +208,16 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 
 | 端点 | 通道 |
 |---|---|
-| `POST /v1/images/generations` · `/v1/audio/speech` · `/v1/videos/generations` | 搭子（生图 / TTS / 视频，异步任务自动轮询） |
+| `POST /v1/images/generations` · `/v1/audio/speech` · `/v1/videos/generations` | 搭子（生图 / TTS / 视频，异步任务自动轮询）。生图支持**参考图（图生图）**：`image_urls` 传 dataURL 或 BOS 预签名 URL 均可（2026-12-29 真机探针两条路都通） |
 | `POST /v1/search/web` · `/v1/search/images` · `/v1/voice/polish` · `/v1/files/upload` | 千问（联网搜索 / 图搜 / 语音润色 / 附件上传） |
 | `POST /v1/search/agenttool` · `/v1/webfetch` · `/v1/embeddings` | WorkBuddy（工具面） |
 | `POST /v1/audio/transcriptions` | **双通道**：`model` 以 `dumate-asr` / `dumate:` 开头走搭子 ASR，其余（缺省、`whisper-1`）仍走 WorkBuddy——保持既有调用方零改动 |
 
-管理端「媒体与搜索」页为**生图 / TTS / 视频 / ASR（搭子）+ 联网搜索 / 图搜（千问）** 这六个卡片提供免 key 试调入口（与聊天测试台同定位，走管理端登录态、真实消耗积分）；语音润色与附件上传目前没有卡片——前者真机 401（上游按账号/灰度开放），后者的 `file_uuid` 需 ACP 会话下发，闭环未成。
+管理端「媒体与搜索」页为**生图（含参考图上传）/ TTS / 视频 / ASR（搭子）+ 联网搜索 / 图搜（千问）** 这六个卡片提供免 key 试调入口（与聊天测试台同定位，走管理端登录态、真实消耗积分）；生图卡可先上传参考图（`POST /api/admin/media/reference-image`，BOS 预签名 URL）再带图生成，参考图上传本身不消耗积分、生图那一步才消耗。语音润色与附件上传目前没有卡片——前者真机 401（上游按账号/灰度开放），后者的 `file_uuid` 需 ACP 会话下发，闭环未成。
+
+**参考图（图生图）怎么用**（两条路 2026-12-29 都真机验过）：
+- **媒体页**：生图卡「选择参考图」→「上传参考图」，拿到 BOS 预签名 URL（缩略图可确认）→ 填提示词「生成」，该 URL 自动作为 `image_urls` 传入。上传不计费，生成才计费。
+- **API**：`POST /v1/images/generations` 带 `image_urls: ["data:image/png;base64,..."]`（**直接贴 dataURL，最省事**）或 `["https://<BOS 预签名 URL>"]`；两种都原样透传，**不需要先上传**。
 
 ## 管理端
 
@@ -252,7 +256,7 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 | 模型管理 | 有哪些模型、上下文/输出上限、倍率（可开低频自动重测，默认关）、额度还剩多少 |
 | 积分明细 | 积分从哪来、怎么没的；签到详情按月/按年查看，余额趋势（含临期筛选）、倍率账本（实测倍率历史与漂移） |
 | 用量统计 / 请求日志 | 同一页两个 tab：趋势（含 TTFB 分布、缓存命中率）与逐条明细（含每条请求花的积分、上游真实模型）；客户端中断（499）单列，不计入失败率 |
-| 媒体与搜索 | 生图 / TTS / 视频 / 联网搜索 / 图搜的免 key 试调台 |
+| 媒体与搜索 | 生图（含参考图上传）/ TTS / 视频 / 联网搜索 / 图搜的免 key 试调台 |
 | 聊天测试台 | 验证某个模型名能不能跑通（真实计费） |
 | API Key | 签发密钥、子 Key 配额、接入配置一键写入（含 diff 预览） |
 | 登录态 / 账号管理 | 各通道账号池增删、签到任务、导入导出、回收站 |

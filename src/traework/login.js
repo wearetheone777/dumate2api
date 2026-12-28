@@ -143,7 +143,16 @@ async function exchangeAndSave(opts) {
   // 国际版带候选回落：连接级失败换下一家；拿到响应（含 4xx）就交上层处置。
   // 主机优先级：回调自带的 host（账号落点，实测 api-sg-central.trae.ai）>
   // 显式 apiHost > 区域候选链
-  const hosts = opts.host ? [opts.host]
+  //
+  // **host 白名单（审计 2026-12-28，admin-verified #54）**：回调携带的 host 会
+  // 直接用作换票目标、并往里 POST refreshToken——等于把凭证外发到「该 host
+  // 指向的任何机器」。所以它必须先过 TRAE 域白名单；域外主机直接拒绝，绝不
+  // 退回候选链去「猜一个」。空串表示回调没带 host，正常走候选链。
+  const cleanHost = c.sanitizeOAuthHost(opts.host);
+  if (cleanHost === null) {
+    return { ok: false, error: '回调 host 不在允许的 TRAE 域白名单内，已拒绝换票（凭证未外发）' };
+  }
+  const hosts = cleanHost ? [cleanHost]
     : opts.apiHost ? [opts.apiHost]
       : c.oauthHostCandidates(region);
   // body 形状是逆向出来的：ClientSecret 必须是 "-"，UserID 空串

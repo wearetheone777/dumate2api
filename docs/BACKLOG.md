@@ -8,8 +8,7 @@
 
 | 事项 | 现状与阻塞 | 入口 |
 |---|---|---|
-| **P25 新登记：合并读数的 5 秒残余窗口** | P25-2 把 `/v1/usage` 的额度视图改成「`key-quota.json` 落盘账本 + 本进程 pending」，跨进程偏低已消除；但**另一进程最近一个防抖周期（5 秒）内还没落盘的增量**仍看不到（`quota_note` 已如实说明这一点）。彻底消除要让两进程共享内存/实时 IPC，收益远小于引入的复杂度与故障面 | docs/LANDING-2026-12-25-P25.md |
-| **能力扩展池**（逐条单独立项，不在当前批次） | 生图参考图 BOS 上传（`bos/upload`，搭子 ASR 侧已有参考实现）、视频分镜 / 首尾帧（`video_elements/async`）、MCP connector 写入侧、IM 桥、记忆库、云端 Agent SSE、企业版（无企业账号无法验证）、新号福利/兑换码（ToS 风险，需单独决策） | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-7 |
+| **能力扩展池**（逐条单独立项，不在当前批次） | 视频分镜 / 首尾帧（`video_elements/async`）、MCP connector 写入侧、IM 桥、记忆库、云端 Agent SSE、企业版（无企业账号无法验证）、新号福利/兑换码（ToS 风险，需单独决策） | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-7 |
 
 ## 已知缺口（有代码证据，暂无法离线闭环）
 
@@ -41,16 +40,27 @@
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 
 ## 已收口（本文件登记，不再重复做）
+- **生图参考图（图生图）BOS 上传（2026-12-29，P42，owner 拍板）**：原「能力扩展池」条目收口。真机探针按「先判最便宜的路」顺序走完两条路：**A 路成立**——`image_generate_v3` 的 `imageUrls` 直接接受 dataURL（`data:image/...;base64,...`），1 次真机生图即通，**无需 BOS 即可用**；**B 路同样端到端可用**——`sessionToken` → BOS PUT 图片 → 预签名 GET URL → 生图，复用 ASR P1-4 的签名机制（`src/media-bos.js`，不重复造第二套签名）。落地：管理端 `POST /api/admin/media/reference-image`（admin-only、魔数白名单、400/413/415/503/401/502 错误码明确）+ 媒体页参考图上传最小交互；生图调用方传 dataURL 或 BOS URL 都直接透传（不自动上传，A 路已是最便宜路径）。详见 docs/LANDING-2026-12-29-P42.md。
+- **P25 五秒残余窗口（2026-12-29 拍板：不修）**：`/v1/usage` 的额度视图已是「`key-quota.json` 落盘账本 + 本进程 pending」，跨进程偏低已消除；残余只影响**显示**——另一进程 `src/key-quota.js:24` 的 `FLUSH_MS = 5000` 防抖周期内还没落盘的增量看不到，而限额执行走各自进程内视图，不受该窗口影响。owner 决定**保持现状**：`quota_note` 里的偏差说明保留，不引入 IPC/共享内存（收益是让一个自查数字精确 5 秒，成本是新的一条跨进程依赖与故障面）。详见 docs/LANDING-2026-12-25-P25.md。
 - **倍率自动重测的默认值（2026-12-28 拍板）**：保持**出厂关闭**、漂移阈值 15% 不变。理由：探针本身是计费请求，等真实有人被烧到再开；开启路径与日上限已在 P1-2 落地，需要时管理端一键打开。
 - **v2.5.1 已发布（2026-12-27）**：PR #36 合入 `main`（`91f4e9e`）、tag `v2.5.1`、Release 出包（zip + sha256），正文按 CHANGELOG 的 2.5.1 段改写；`develop` 已并流并推送。issue #32 / #34 / #35 均已回复并按已修复关闭。
 - **P2-6 交互窗口节流（2026-12-28 收口，owner 拍板）**：社区传说的「账号级 90s 窗口」经 P31 真机探针证伪（18 次请求零 429、同账号 2/4 并发正常），owner 决定**不实现**——默认值与开关都不加；要摊平消耗继续用 `throttle` 的 `dumate.inflightMax`（默认 4）与 `minIntervalMs`（默认 0），面板热改即可。`x-ratelimit-*` 已进埋点（P33）供后续判定共享桶。详见 docs/LANDING-2026-12-27-P31.md、docs/LANDING-2026-12-28-P33.md。
-- **P2-5 live 真机冒烟收口（2026-12-28，P36，分支 feat/p36-20261227）**：`verify-live-smoke.js`
-  强化为**逐协议断言 401 封套**（OpenAI / Anthropic 两类形状 + `error.code='unknown_key'` +
-  401 不得带 `source`）；新增 `test/verify-web-gateway-live.js` 覆盖 **9084 入口**（独立端口闸门、
-  `/health` 身份、鉴权 401 封套、模型清单同源与 Anthropic 分页，零计费；9084 默认不强制鉴权时
-  只读清单、**一个 POST 都不发**），`test/helpers/live-gate.js` 登记 9084 目标。**仍未自动化**：
-  真调模型的 `verify-ccswitch.js` 保持原状（消费积分），9084 真实工具调用往返需手动发带 tools
-  的请求。详见 `docs/LANDING-2026-12-28-P36.md`。
+- **P2-5 live 真机冒烟收口（2026-12-28，P36 + P39，分支 feat/p36-20261227 / feat/p39-20261227）**：
+  P36 把 `verify-live-smoke.js` 强化为**逐协议断言 401 封套**（OpenAI / Anthropic 两类形状 +
+  `error.code='unknown_key'` + 401 不得带 `source`），新增 `test/verify-web-gateway-live.js`
+  覆盖 **9084 入口**（独立端口闸门、`/health` 身份、鉴权 401 封套、模型清单同源与 Anthropic 分页，
+  零计费；9084 默认不强制鉴权时只读清单、**一个 POST 都不发**），`test/helpers/live-gate.js`
+  登记 9084 目标。P39 把**真调模型**那一段也纳入 `--live`：`verify-ccswitch.js` 重写为带断言、
+  2 次真实请求（OpenAI chat + Anthropic 流式），新增 `verify-web-gateway-tools-live.js` 验
+  **9084 工具调用往返**（1 次请求，2026-12-27 真机实测**通了**：`model-text` 344/40 tokens、
+  `tool_use` + `stop_reason='tool_use'`）；预算 5 次封顶（`REAL_REQUEST_BUDGET`，P41 从 3 扩量）、
+  默认不发（`DUMATE_LIVE=1` 才发）。**P41（2026-12-29）补齐 P39 剩下的两项**：① 9080 的
+  `/v1/responses`（Codex 真实 wire_api，非流式）与 9084 的**流式**工具调用（Claude Code 实际
+  发法）都已进 `--live`（ccswitch 3 次 + 工具脚本 2 次，顶格 5 次；`qwen38-flash` 经 1 次
+  真机探针确认支持 tools，两条工具断言改用它）；② 真实消耗仍无法从余额差精确读出（同账号
+  其它客户端流量会混入，本次 15s 空窗实测余额掉 6.28），只能按 token × 实测单价折算。详见
+  `docs/LANDING-2026-12-28-P36.md`、`docs/LANDING-2026-12-28-P39.md` 与
+  `docs/LANDING-2026-12-29-P41.md`。
 - **P37 批：`/health` 新增 `gatewayPaused`（2026-12-28，分支 feat/p37-20261227）**：
   `/health`（含 `/ping`）**只新增** `gatewayPaused: boolean`，值来自 `traeRuntime.Load()`
   每请求热读；`status` 恒 `'ok'`、HTTP 仍 200、既有字段逐字不变（暂停不改 liveness）；

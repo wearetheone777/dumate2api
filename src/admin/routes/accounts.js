@@ -157,7 +157,9 @@ async function backfillNickname(account) {
 async function backfillAll(list) {
   const need = (list || []).filter((a) => a && a.enabled !== false && !a.nickname);
   if (!need.length) return;
-  await Promise.all(need.map((a) => backfillNickname(a)));
+  // 并发上限（审计 2026-12-28，#38）：补昵称也打上游，账号多时全量并发会触发风控。
+  const { mapLimit } = require('./bulk');
+  await mapLimit(need, 4, (a) => backfillNickname(a).catch(() => null));
 }
 
 // 服务端自动发放的登录奖励，补记到操作流里。
@@ -726,7 +728,11 @@ const routes = [
       if (!targets.length) return sendJSON(res, 200, { results: [], ok_count: 0, fail_count: 0 });
       // 签到记录里要写账号名，先补昵称——否则 activity.jsonl 会冻结占位名
       await backfillAll(targets);
-      const results = await Promise.all(targets.map((a) => doCheckin(a)));
+      // 并发上限 + 逐条兜底（审计 2026-12-28，#38/#108）：原先 Promise.all 全量并发，
+      // 单号 reject 会拖垮整批。改 mapLimit + 每条 catch。
+      const { mapLimit } = require('./bulk');
+      const results = await mapLimit(targets, 4, (a) => doCheckin(a)
+        .catch((e) => ({ id: a.id, ok: false, error: e.message })));
       const ok = results.filter((r) => r.ok).length;
       require('../../admin/auth').audit('admin', 'web_checkin_all', '', `${ok}/${results.length}`);
       return sendJSON(res, 200, { results, ok_count: ok, fail_count: results.length - ok });
@@ -878,7 +884,10 @@ const routes = [
       // 回包要带显示名，先补昵称——这条路径也触达上游，没理由不顺手补
       await backfillAll(list);
 
-      const results = await Promise.all(list.map(async (a) => {
+      // 并发上限 + 逐条兜底（审计 2026-12-28，#38）：原先 Promise.all 全量并发。
+      const { mapLimit } = require('./bulk');
+      const results = await mapLimit(list, 4, async (a) => {
+      try {
         // name 给**解析后的显示名**（占位名会被真实昵称顶掉），
         // nickname 保持原义（上游真实昵称，可能为空）——两个都留着，
         // 前端与操作记录各自按需取用
@@ -922,7 +931,10 @@ const routes = [
           last_error: '',
         });
         return { ...data, cached: false };
-      }));
+      } catch (e) {
+        return { id: a.id, name: accounts.displayName(a), nickname: a.nickname || '', ok: false, error: e.message };
+      }
+      });
 
       const ok = results.filter((r) => r.ok);
       // 汇总口径：失败账号不进合计；**查询成功但读数未知（null）的也不进**，
@@ -1013,7 +1025,10 @@ const routes = [
       const list = accounts.load().accounts.filter((a) => a.enabled);
       const out = [];
 
+      // 逐号独立 try/catch（审计 2026-12-28，#38）：此前单号抛错会中断整批，
+      // 其余账号一次都抽不到。抽奖本身跨号串行（并发=1，不会打爆上游）。
       for (const a of list) {
+      try {
         // 出站代理（E 包收口补点）：配置非法该账号出错误行，其余账号照常
         let agent;
         try { agent = web.agentFor(a); } catch (e) {
@@ -1135,6 +1150,9 @@ const routes = [
           won: wonPrizes,
           points_delta: dp.delta,
         });
+      } catch (e) {
+        out.push({ id: a.id, name: accounts.displayName(a), ok: false, error: e.message });
+      }
       }
 
       const total = out.reduce((s, r) => s + (r.drawn || 0), 0);
@@ -1294,7 +1312,9 @@ const routes = [
       //
       // **按天聚合而不是逐包列**：实测搭子单账号有 105 个包、其中 32 个同一天
       // 到期，逐包列出来是一屏噪音；按天合并后是几行，一眼看得出「哪天要损失多少」。
-      const detail = await Promise.all(list.map(async (a) => {
+      // 并发上限（审计 2026-12-28，#38）：原先全量 Promise.all 打上游。
+      const { mapLimit } = require('./bulk');
+      const detail = await mapLimit(list, 4, async (a) => {
         const cachedFresh = a.points && a.points_at && Date.now() - a.points_at < 60_000;
         if (cachedFresh && a.points.expire_at) {
           return {
@@ -1330,7 +1350,7 @@ const routes = [
         };
         accounts.patchInternal(a.id, { points: summary, points_at: Date.now(), last_error: '' });
         return { id: a.id, points: summary, expire_at: summary.expire_at, expiring: summary.expiring };
-      }));
+      });
 
       const byId = new Map(detail.map((d) => [d.id, d]));
       const now = Date.now();

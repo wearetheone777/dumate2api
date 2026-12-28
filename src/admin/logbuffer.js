@@ -41,7 +41,11 @@ function channelOf(text) {
 }
 
 const SENSITIVE_KEY = /(?:^|[^a-z])(token|secret|authorization|cookie|password|passwd|api[_-]?key|refresh[_-]?token|access[_-]?token|private[_-]?key|set-cookie)(?:[^a-z]|$)/i;
-const SECRET_SHAPE = /Bearer\s+\S+|sk-[A-Za-z0-9_-]{8,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----/i;
+// 裸凭据形态（不带敏感键名时也要挡）：Bearer / sk- / GitHub token / PEM 私钥，
+// 以及**无键名的裸 JWT**（`eyJ...` 开头，header.payload 两段）与 **AWS Access
+// Key ID**（`AKIA` + 16 位）——后两者之前整行会被放行（审计 2026-12-28，
+// admin-verified #10）。
+const SECRET_SHAPE = /Bearer\s+\S+|sk-[A-Za-z0-9_-]{8,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|AKIA[0-9A-Z]{16}/i;
 // 形如 `key=value` 且键名敏感：即使整行没有明文标记也要丢。
 // 中文标签同样要认——--reset-admin 的横幅打的是「密码:  <值>」（2026-11-28
 // 实测漏过 ASCII 版判据，整行落进了归档）；带显式分隔符才命中，

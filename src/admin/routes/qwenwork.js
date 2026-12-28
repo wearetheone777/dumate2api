@@ -27,8 +27,14 @@ const { safeDecode } = require('../qs');
 
 // 缓存：余额要打站点接口，仪表盘刷新不该每次都穿透。
 // 按账号分桶——缓存里存的是「谁有多少」，混在一起会张冠李戴。
-let cache = { at: 0, data: new Map() };
+// 余额缓存：data 是 id→{ at, w }；inflight 是同一账号并发查询的 in-flight
+// Promise（single-flight，审计 2026-12-28，admin-verified #44）。
+const cache = { data: new Map() };
+const inflight = new Map();
 const CACHE_MS = 15000;
+// 计费探针单飞（审计 2026-12-28，admin-verified #41）：探针真实扣费，
+// 连点/脚本会反复烧额度——同一时刻只允许一个在跑。
+let billingProbeInflight = false;
 
 /** 月度额度的刷新时刻（active_wallet 的 valid_to，上游唯一给出的额度变更点） */
 function resetAt(w) {
@@ -38,36 +44,46 @@ function resetAt(w) {
   return null;
 }
 
-/** 主账号的余额（带 15s 缓存） */
+/** 主账号的余额（带 15s 缓存 + single-flight） */
 async function walletsOf(account) {
   if (!account) return null;
   const key = String(account.id);
   const hit = cache.data.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.w;
-  // 查余额前先按需换票（判据与 chat.ensureAccount 相同）。
-  //
-  // 为什么必须在这里换：聊天链路的 runOnce 会 ensureAccount，管理端却直接拿
-  // 存档里的 accessToken 去打 /user/wallets。备用账号不被使用，token 到期后
-  // 永远没人续——于是余额读成 0、到期时间标红，界面看起来像「账号失效」，
-  // 其实 refresh token 完全有效、额度也还在（2026-10-21 实测：账号 2 的
-  // access token 18:04 过期后，wallets 全 0，而 account-context 报剩余 100）。
-  //
-  // 换票成功会落盘并清掉 lastError（exchange 返回 lastError:''）——备用号
-  // 上一次的瞬时失败（如 5 天前的 402）也就顺手清掉了，不会一直挂在卡上。
-  // 换票失败不阻断查询：用旧 token 试一次，结果如实上报（余额取不到显示 —）。
-  let acc = account;
-  if (authStore.needsRefresh(account)) {
-    try {
-      const r = await authStore.exchange(account);
-      if (r && r.ok) {
-        acc = authStore.patch(account.id, r.patch) || { ...account, ...r.patch };
-      }
-    } catch (e) { /* 换票异常就用旧凭证试，失败会体现在 w.ok 上 */ }
-  }
-  const w = await credits.fetchWallets({ account: acc });
-  cache.data.set(key, { at: Date.now(), w });
-  cache.at = Date.now();
-  return w;
+  // single-flight：同一账号并发查询（/accounts 与 /credits 同时刷新）复用同一个
+  // in-flight Promise，不再各自穿透打上游（审计 2026-12-28，#44）。
+  const running = inflight.get(key);
+  if (running) return running;
+  const task = (async () => {
+    // 查余额前先按需换票（判据与 chat.ensureAccount 相同）。
+    //
+    // 为什么必须在这里换：聊天链路的 runOnce 会 ensureAccount，管理端却直接拿
+    // 存档里的 accessToken 去打 /user/wallets。备用账号不被使用，token 到期后
+    // 永远没人续——于是余额读成 0、到期时间标红，界面看起来像「账号失效」，
+    // 其实 refresh token 完全有效、额度也还在（2026-10-21 实测：账号 2 的
+    // access token 18:04 过期后，wallets 全 0，而 account-context 报剩余 100）。
+    //
+    // 换票成功会落盘并清掉 lastError（exchange 返回 lastError:''）——备用号
+    // 上一次的瞬时失败（如 5 天前的 402）也就顺手清掉了，不会一直挂在卡上。
+    // 换票失败不阻断查询：用旧 token 试一次，结果如实上报（余额取不到显示 —）。
+    let acc = account;
+    if (authStore.needsRefresh(account)) {
+      try {
+        const r = await authStore.exchange(account);
+        if (r && r.ok) {
+          acc = authStore.patch(account.id, r.patch) || { ...account, ...r.patch };
+        }
+      } catch (e) { /* 换票异常就用旧凭证试，失败会体现在 w.ok 上 */ }
+    }
+    const w = await credits.fetchWallets({ account: acc });
+    // **只缓存成功结果**（审计 2026-12-28，#44）：失败缓存 15s 会让界面在
+    // 恢复后继续显示旧错误；失败下次立即重试。
+    if (w && w.ok) cache.data.set(key, { at: Date.now(), w });
+    else cache.data.delete(key);
+    return w;
+  })().finally(() => inflight.delete(key));
+  inflight.set(key, task);
+  return task;
 }
 
 /**
@@ -136,12 +152,13 @@ function diagnoseAllFailed(a) {
  */
 async function aggregateWallets() {
   const all = authStore.list();
-  const rows = [];
-  for (const a of all) {
+  // 并发上限（审计 2026-12-28，#62）：全账号余额查询原先串行，账号多时整页很慢。
+  const { mapLimit } = require('./bulk');
+  const rows = await mapLimit(all, 4, async (a) => {
     let w = null;
     try { w = await walletsOf(authStore.get(a.id)); } catch (e) { w = null; }
-    rows.push({ a, w });
-  }
+    return { a, w };
+  });
   const ok = rows.filter((r) => r.w && r.w.ok);
   if (!ok.length) {
     const bad = rows.find((r) => r.w && r.w.error);
@@ -442,19 +459,33 @@ const routes = [
      * price_factor），所以没有 ratio——只回答「这一次实际扣了多少、折算
      * 每千 token 多少」。探针消耗真实额度（flash 一次约 0.002~0.01 credits）。
      */
-    method: 'GET',
+    method: 'POST',
     path: '/billing-check',
-    handler: async ({ req, res }) => {
-      const model = safeDecode(((req.url.match(/[?&]model=([^&]*)/) || [])[1] || ''))
-        .replace(/^qwen\//, '').trim();
-      if (!model) return sendJSON(res, 400, { ok: false, error: '缺 model 参数（如 ?model=flash）' });
+    handler: async ({ req, res, body }) => {
+      // 探针会**真实扣费**（审计 2026-12-28，admin-verified #41）：此前是 GET、
+      // 任意 model 直接打上游，跨站顶层导航/浏览器预取都能反复触发烧积分。现在：
+      //   · 改 POST（不再被 GET 预取/跨站导航触发）；
+      //   · model 必须在模型表内（非 ACP 时），挡住拼错/随意名字；
+      //   · 同时只允许一个探针在跑（409），连点/脚本刷不动额度。
+      const rawModel = safeDecode(((req.url.match(/[?&]model=([^&]*)/) || [])[1] || ''))
+        || String((body && body.model) || '');
+      const model = String(rawModel).replace(/^qwen\//, '').trim();
+      if (!model) return sendJSON(res, 400, { ok: false, error: '缺 model（请求体 {"model":"flash"}，或 ?model=flash）' });
+      const isAcp = /^qwen-acp\//.test(model);
+      if (!isAcp) {
+        let allow = null;
+        try {
+          allow = new Set((await require('../../qwenwork').listModelEntries(true)).map((m) => m.key));
+        } catch (e) { allow = null; /* 表不可用时放行：仍是 POST + admin 两重闸门 */ }
+        if (allow && !allow.has(model)) {
+          return sendJSON(res, 400, { ok: false, error: `模型 ${model} 不在模型表内，拒绝发起计费探针` });
+        }
+      }
+      if (billingProbeInflight) {
+        return sendJSON(res, 409, { ok: false, error: '已有计费探针在跑，请稍候再试' });
+      }
       const billing = require('../../qwenwork/billing');
       const qw = require('../../qwenwork');
-      // ACP 链路（?model=qwen-acp/auto）：chat 桥被账号级模型权限拦住时（403
-      // "Model is not available for this user"），ACP 仍可用（2026-11-05 实测，
-      // 同一 accessToken 两条链路一封一通）。ACP 扣 monthly 池、帧不带 token
-      // 计量——tokens 恒全 0、billed 恒 null，cost 仍是三池差值。
-      const isAcp = /^qwen-acp\//.test(model);
 
       const usable = authStore.findUsable();
       if (!usable.length) return sendJSON(res, 200, { ok: false, model, error: NO_ACCOUNT });
@@ -462,11 +493,14 @@ const routes = [
       // 三池快照。**force 读**：探针要看实时值，30s 缓存会把本次差值吞掉。
       // 只收「三个池子余额都已知」的账号——坏读（null）时差值无从计算，
       // 混进去会让 billed 变成一个凭空来的数。
+      // 并发化（审计 2026-12-28，#62）：账号一多串行快照会让探针拖到十几秒。
       const snapshot = async () => {
         const m = new Map();
-        for (const raw of usable) {
-          const w = await credits.fetchWallets({ account: raw, force: true });
-          if (w.ok && typeof w.daily === 'number' && typeof w.monthly === 'number'
+        const { mapLimit } = require('./bulk');
+        const rows = await mapLimit(usable, 4, (raw) => credits.fetchWallets({ account: raw, force: true })
+          .then((w) => ({ raw, w })).catch(() => ({ raw, w: null })));
+        for (const { raw, w } of rows) {
+          if (w && w.ok && typeof w.daily === 'number' && typeof w.monthly === 'number'
               && typeof w.longterm === 'number') {
             m.set(String(raw.id), { daily: w.daily, monthly: w.monthly, longterm: w.longterm });
           }
@@ -474,6 +508,8 @@ const routes = [
         return m;
       };
 
+      billingProbeInflight = true;
+      try {
       const before = await snapshot();
       if (!before.size) {
         return sendJSON(res, 200, { ok: false, model, error: '三池余额全部读取失败（先到额度页确认账号可用）' });
@@ -549,6 +585,9 @@ const routes = [
           + 'ACP 链路（model 带 qwen-acp/ 前缀）的会话帧不带 token 计量，billed 恒 null，'
           + 'cost 仍是三池差值；2026-11-05 实测 ACP 一轮「数到 400」扣 0.1919 credits，全落 monthly。',
       });
+      } finally {
+        billingProbeInflight = false;
+      }
     },
   },
   {
@@ -1093,7 +1132,8 @@ const routes = [
  * 也供离线验证脚本在每个场景之间重置——否则第二个场景读到的是第一个的缓存。
  */
 function resetCache() {
-  cache = { at: 0, data: new Map() };
+  cache.data.clear();
+  inflight.clear();
 }
 
 module.exports = { routes, resetCache };

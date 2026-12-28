@@ -6,6 +6,7 @@
 // 会话鉴权、消耗真实额度、不做协议翻译）。所有写路径都是 POST——路由器对
 // viewer 一律拒绝，不需要这里再判角色。
 const media = require('../../media');
+const mediaBos = require('../../media-bos');
 const search = require('../../qwenwork/search');
 
 const sendJSON = require('../router').sendJSON;
@@ -32,6 +33,9 @@ const routes = [
         defaultVoice: media.DEFAULT_VOICE,
         audioFormats: Object.keys(media.AUDIO_TYPES),
         videoTimeoutMs: media.VIDEO_POLL_TIMEOUT_MS,
+        // 参考图（图生图）上传的白名单与上限——透出自 media-bos 常量，界面不另抄
+        refImageTypes: Object.keys(mediaBos.REF_IMAGE_TYPES),
+        refImageMaxBytes: mediaBos.MAX_REF_IMAGE_BYTES,
         // 千问搜索通道的健康读数（探活只读，不消耗额度）
         qwenworkPing: null,
       });
@@ -47,9 +51,58 @@ const routes = [
         size: (body && body.size) || undefined,
         n: body && body.n ? Number(body.n) : undefined,
         quality: (body && body.quality) || undefined,
+        // 参考图（图生图）：与网关 /v1/images/generations 同口径，两种字段名都认
+        imageUrls: (body && (body.image_urls || body.imageUrls)) || undefined,
       });
       if (!r.ok) return fail(res, r);
       return sendJSON(res, 200, { ok: true, model: r.model, taskId: r.taskId, data: r.data });
+    },
+  },
+  {
+    // 参考图（图生图）上传：base64 图片 → BOS 预签名 GET URL，可直接作为
+    // 生图 image_urls 入参（2026-12-29 真机探针：dataURL 直传与 BOS URL
+    // 两条路都端到端可用，见 docs/LANDING-2026-12-29-P42.md）。
+    // 类型白名单按**魔数**判定（不信任调用方声明的 mime_type），上限见
+    // media-bos 常量；错误码明确：400 缺参/坏 base64、413 超限、415 格式不支持。
+    method: 'POST',
+    path: '/reference-image',
+    // 请求体是 base64（膨胀 4/3）+ JSON 外壳：上限按图片上限的 base64 口径放宽，
+    // 否则默认 1MB 的路由层会先于 media-bos 的字节上限把正常大小的图拒掉。
+    // 超限仍回 413（路由层 body_too_large）；media-bos 的 ref_too_large 是
+    // 模块级判据（直接调用方用），两条 413 都明确。
+    maxBody: Math.ceil(mediaBos.MAX_REF_IMAGE_BYTES * 4 / 3) + 4096,
+    handler: async ({ res, body }) => {
+      const b64 = String((body && body.image_base64) || '').trim();
+      if (!b64) return sendJSON(res, 400, { ok: false, error: '缺少 image_base64（PNG / JPEG / WEBP）' });
+      const mime = String((body && body.mime_type) || '').trim().toLowerCase();
+      if (mime && !mediaBos.REF_IMAGE_TYPES[mime]) {
+        return sendJSON(res, 415, { ok: false, error: `不支持的 mime_type: ${mime}（仅认 ${Object.keys(mediaBos.REF_IMAGE_TYPES).join(' / ')}）`, code: 'ref_bad_format' });
+      }
+      let image;
+      try { image = Buffer.from(b64, 'base64'); } catch (e) {
+        return sendJSON(res, 400, { ok: false, error: 'image_base64 不是合法 base64' });
+      }
+      const v = mediaBos.validateReferenceImage(image);
+      if (!v.ok) {
+        const status = v.code === 'ref_too_large' ? 413 : v.code === 'ref_bad_format' ? 415 : 400;
+        return sendJSON(res, status, { ok: false, error: v.error, code: v.code });
+      }
+      const webPool = require('../../web-pool');
+      const picked = webPool.pick(new Set());
+      if (!picked || !picked.account) {
+        return sendJSON(res, 503, { ok: false, error: '搭子没有可用网页账号（或全部在冷却/禁用）' });
+      }
+      const tok = await webPool.getToken(picked.account, false);
+      if (!tok.ok) return sendJSON(res, 401, { ok: false, error: tok.error || '取网关 token 失败' });
+      const cookieUtil = require('../../cookie');
+      const r = await mediaBos.uploadReferenceImage({
+        cookie: picked.account.cookie,
+        csrfToken: cookieUtil.extractCsrfToken(picked.account.cookie),
+        deviceId: require('../../client-shape').ensureDeviceId(picked.account),
+        image,
+      });
+      if (!r.ok) return sendJSON(res, r.status === 401 ? 401 : 502, { ok: false, error: r.error, code: r.code });
+      return sendJSON(res, 200, { ok: true, url: r.url, bytes: r.bytes, format: r.format });
     },
   },
   {

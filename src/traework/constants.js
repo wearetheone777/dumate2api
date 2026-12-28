@@ -56,6 +56,31 @@ function oauthHostCandidates(regionOrAuth) {
     : [OAUTH_HOST];
 }
 
+// 允许作为 OAuth 换票目标的域后缀（全是 TRAE 自家域）。
+// 回调里携带的 host 会被直接用作换票目标、并往里 POST refreshToken——
+// 等于把凭证发给「这个 host 指向的任何主机」。所以必须限定在 TRAE 自家域内，
+// 不在白名单一律拒绝，**不回退猜测、不静默改用候选链**（审计 2026-12-28，
+// admin-verified #54）。
+const OAUTH_HOST_SUFFIXES = ['trae.cn', 'trae.com.cn', 'trae.ai', 'traeapi.us', 'mchost.guru'];
+
+/**
+ * 校验并归一化回调携带的账号域主机。
+ * @returns {string|null} 空输入返回 ''（回调没带 host，调用方走区域候选链）；
+ *   合法时返回规范化的 `https://host[:port]` 源；非法协议或域外主机返回 null。
+ */
+function sanitizeOAuthHost(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return '';
+  let u;
+  try { u = new URL(s); } catch (e) { return null; }
+  if (u.protocol !== 'https:') return null;
+  const h = u.hostname.toLowerCase();
+  // 用 `h === suf || h.endsWith('.' + suf)` 而不是裸 includes：防止
+  // `evil-trae.cn`（另一个可注册域）或 `trae.cn.evil.com` 蒙混过关。
+  if (!OAUTH_HOST_SUFFIXES.some((suf) => h === suf || h.endsWith('.' + suf))) return null;
+  return u.origin;
+}
+
 // ---- 端点 ----
 const EP_CHAT = '/api/agent/v3/llm_utils_chat';
 const EP_MODELS = '/api/ide/v1/get_detail_param';
@@ -205,7 +230,7 @@ module.exports = {
   AGENT_HOST, AGENT_HOST_INTL, UG_HOST, OAUTH_HOST, CONSOLE_HOST,
   CONSOLE_HOST_INTL, ACCOUNT_HOST_INTL, ACCOUNT_HOST_INTL_FALLBACK,
   PAY_HOST_INTL, PAY_HOST_INTL_FALLBACK,
-  normalizeRegion, regionOf, oauthHostOf, oauthHostCandidates,
+  normalizeRegion, regionOf, oauthHostOf, oauthHostCandidates, sanitizeOAuthHost,
   EP_CHAT, EP_MODELS, EP_EXCHANGE, EP_USER_INFO, EP_CHECK_LOGIN,
   EP_CHECKIN_STATUS, EP_CHECKIN_CLAIM, EP_ENT_USAGE, EP_ENT_USAGE_V1,
   EP_SESSION_USAGE, EP_PAY_STATUS, EP_PAY_STATUS_V1,

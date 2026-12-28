@@ -37,6 +37,12 @@ test('生图：参考图透传 imageUrls', () => {
   assert.deepStrictEqual(b.payload.imageUrls, ['data:image/png;base64,AA']);
 });
 
+test('生图：参考图 BOS 预签名 URL 原样透传（不改写、不丢弃）', () => {
+  const url = 'https://dumate-upload.bj.bcebos.com/v1/uniq/image-abc.png?x-bce-date=t&authorization=bce-auth-v1%2Fx';
+  const b = media.buildImagePayload({ prompt: 'x', imageUrls: [url] });
+  assert.deepStrictEqual(b.payload.imageUrls, [url]);
+});
+
 test('生图：未知模型回落默认；大小写与 dumate/ 前缀都认', () => {
   assert.strictEqual(media.buildImagePayload({ prompt: 'x', model: 'no-such' }).model, 'dumate-image2.2');
   assert.strictEqual(media.buildImagePayload({ prompt: 'x', model: 'DUMATE-IMAGE2.1' }).model, 'dumate-image2.1');
