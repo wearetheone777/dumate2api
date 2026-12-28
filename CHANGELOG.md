@@ -39,6 +39,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **P44 批：发版 Release 正文自动化——CHANGELOG 抽段 + 有回落的 `--notes-file`（2026-12-29，owner 拍板）**：发版 Release 正文此前靠 `gh release create --generate-notes` 让 GitHub 自动聚合，正文与仓库 CHANGELOG 不是同一份事实。新增 `scripts/changelog-section.js`（零依赖）：给定版本号（`2.5.3` 或 tag `v2.5.3` 都认），从 `CHANGELOG.md` 抽出对应 `## [x.y.z]` 小节（标题行 + 正文，到**围栏外**的下一个 `## [` 或文件尾为止——代码块里的假标题不截断），输出到 stdout 或 `--out` 文件；找不到该小节时 stderr 明确报错、退出码 1，**绝不输出空内容**（`--out` 也不落空文件）。`.github/workflows/release.yml` 的 Release 创建步骤改为「先抽段 → `gh release create ... --notes-file`」，**抽段失败时回落 `--generate-notes`**（一次 CHANGELOG 格式偏差不把发版流水打挂），两条路都在日志里说明（`::notice::` / `::warning::`）。测试：`test/unit/changelog-section.test.js` 11 项（正常抽段 / tag 带 v / 版本不存在 / 段在文件末尾 / 段里有代码块与标题 + CLI 出口行为 + 真实仓库只读抽段，先红后绿）；`test/verify-release-hygiene.js` 加第 6 组静态断言（`--generate-notes` 不得裸用、回落路径必须保留、Release 正文必须走抽段脚本，各带注入式自检）。同时修正 `docs/BACKLOG.md` 过时的「本地领先远端（未推送）」记录——v2.5.3 已发布，`develop` 与 `main` 已一致，无待推内容。详见 docs/LANDING-2026-12-29-P44.md。
+
 ## [2.5.2] - 2026-12-28
 
 > 自 2.5.1 起 24 个提交（57 文件、+4289/−181）：P33–P38 六批，加上未随 v2.5.1 发布的

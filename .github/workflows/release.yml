@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0   # --generate-notes 要完整 tag 历史才能找出上一个版本
+          fetch-depth: 0   # 抽段回落路径（--generate-notes）要完整 tag 历史才能找出上一个版本
 
       - uses: actions/setup-node@v7
         with:
@@ -79,7 +79,28 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release delete "$TAG" --yes
           fi
-          gh release create "$TAG" release/* \
-            --title "$TAG" \
-            --generate-notes \
-            --verify-tag
+          # Release 正文：优先从 CHANGELOG 抽对应版本小节（与仓库同一份事实，
+          # 不靠 GitHub 自动聚合）。抽段失败（CHANGELOG 格式偏差 / 版本没写进
+          # CHANGELOG）时回落 gh 的自动聚合，不让一次偏差把发版流水打挂。
+          NOTES_FILE="$(mktemp)"
+          ERR_FILE="$(mktemp)"
+          if node scripts/changelog-section.js "${TAG#v}" --out "$NOTES_FILE" 2>"$ERR_FILE"; then
+            echo "::notice::Release 正文取自 CHANGELOG 的 [${TAG#v}] 小节（$(wc -l < "$NOTES_FILE" | tr -d ' ') 行）"
+          else
+            echo "::warning::CHANGELOG 抽段失败，回落到 gh 自动聚合生成 notes（原因见下）"
+            cat "$ERR_FILE"
+            rm -f "$NOTES_FILE"
+            NOTES_FILE=""
+          fi
+          if [ -n "$NOTES_FILE" ] && [ -s "$NOTES_FILE" ]; then
+            gh release create "$TAG" release/* \
+              --title "$TAG" \
+              --notes-file "$NOTES_FILE" \
+              --verify-tag
+          else
+            gh release create "$TAG" release/* \
+              --title "$TAG" \
+              --generate-notes \
+              --verify-tag
+          fi
+          rm -f "$NOTES_FILE" "$ERR_FILE"

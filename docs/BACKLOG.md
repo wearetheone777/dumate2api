@@ -21,9 +21,9 @@
 | 平台能力边界 | TRAE `remote.js` / `solo.js` 两条子链路图像仍是占位降级；千问办公图像为文本槽占位（Qoder 已走 `imageUrls`） | `README.md` 图像输入说明 |
 | 9084 `sendJSON` 在 `headersSent` 后静默 return | P21 查证：当前**不可达**（所有上游失败出口都在发头之前判定，已发头后的收尾走 `safeEnd`），但若将来在发头后新增出口，表现会是「连接挂住」而不是抛错（9080 的同名函数在这种情况下会抛 `ERR_HTTP_HEADERS_SENT`，P16-3 已为此加了 `safeSendErrorJSON`）。本批不改，只登记 | `src/web-gateway.js` 的 `sendJSON` |
 
-## 本地领先远端（未推送）
+## 本地与远端同步状态
 
-- **当前（2026-12-27，v2.5.1 已发布）**：PR #36 已合入 `main`（合并提交 `91f4e9e`），tag `v2.5.1` 已推、Release 已出包（`dumate-v2.5.1.zip` + `.sha256`）。本地 `develop` 已 `--ff-only` 快进到 `91f4e9e`，**与 `origin/main` 双向 0 差异（已并流）**；相对 `origin/develop`（`b094666`）领先 **108** 个提交——`origin/develop` 未随本次发版更新，要不要补推待 owner 明确点头。原先「只在本地」的三批（P27 / P28 / P29）、发版提交与 P30 发版候选都已随 v2.5.1 发布，不再有未发布的本地内容。
+- **当前（2026-12-29，v2.5.3 已发布）**：`develop`（@ `de4dd3b`，PR #42 合并提交）与 `main` **已一致**——v2.5.3 已发布（tag `v2.5.3`、Release 出包 `dumate-v2.5.3.zip` + `.sha256`），**没有「本地领先远端」的待推内容**。本批 P44（发版 Release 正文自动化）在工作树分支 `feat/p44-20261229` 上，尚未合并回 `develop`，等 owner 点头后再并流。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ### 历史：v2.5.1 发布前的领先记录（保留原文，数字是当时的）

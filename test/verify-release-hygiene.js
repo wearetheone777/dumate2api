@@ -11,6 +11,13 @@
 //   4. >=2.0.0 的发布小节都有底部链接定义（1.1.0 是「历史」汇总节，豁免）；
 //   5. README 里出现的 `dumate2api-v<版本>` 示例（zip 名 / 解压目录）== 当前版本。
 //
+// P44 批加第 6 组（release.yml 的 Release 正文自动化，静态扫描）：
+//   6a. `--generate-notes` 全部带回落保护（不得裸用——一次 CHANGELOG 格式偏差
+//       不能把发版流水打挂）；
+//   6b. 保留 `--generate-notes` 回落路径（抽段失败时的兜底必须还在）；
+//   6c. Release 正文走 CHANGELOG 抽段（引用 scripts/changelog-section.js），
+//       不靠 GitHub 自动聚合当唯一事实源。
+//
 // 每条规则都带注入式自检（改一份内存副本让它必须报错）——一条从未变红的规则
 // 等于没有规则。当前仓库在 2026-12-24 修链接前曾先红：【1】/【3】/【4】全中。
 'use strict';
@@ -31,6 +38,66 @@ function parseChangelog(md) {
   const lre = /^\[([0-9A-Za-z._-]+)\]:\s*(\S+)\s*$/gm;
   while ((m = lre.exec(md))) links[m[1]] = m[2];
   return { headings, links };
+}
+
+// ---------- P44：release.yml 静态扫描（Release 正文自动化的回落纪律） ----------
+//
+// 判据：`--generate-notes` 允许出现，但**必须**是抽段失败时的回落分支——
+// 即该行所在的 shell 命令，上方（同一 run 块内）必须能走到 `else` 或 `||`。
+// 裸用（不在任何 if/else/|| 里）会让一次 CHANGELOG 格式偏差直接打挂发版。
+
+/** 找出所有 `run:` 块（含 `run: |`）的行区间（0 基，含内容行）。 */
+function findRunBlocks(text) {
+  const blocks = [];
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(\s*)run:\s*\|?\s*$/);
+    if (!m) continue;
+    const indent = m[1].length;
+    const start = i + 1;
+    let j = start;
+    while (j < lines.length) {
+      const t = lines[j];
+      if (t.trim() === '') { j++; continue; }
+      if (t.match(/^\s*/)[0].length <= indent) break;
+      j++;
+    }
+    blocks.push({ start, end: j });
+    i = j;
+  }
+  return blocks;
+}
+
+/**
+ * 找出无回落保护的裸 `--generate-notes` 行。
+ * 向上扫描（限同一 run 块）：`||` / `else` 视为有保护；`if`/`elif`/`then`/`fi`
+ * 与块首视为无保护；`gh release create` 与其它命令行继续上找（多行命令的
+ * 回落保护在命令起点上方）。
+ */
+function findUnguardedGenerateNotes(text) {
+  const lines = text.split('\n');
+  const blocks = findRunBlocks(text);
+  const blockOf = (i) => blocks.find((b) => i >= b.start && i <= b.end) || null;
+  const bad = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].includes('--generate-notes')) continue;
+    const idx = lines[i].indexOf('--generate-notes');
+    if (lines[i].slice(0, idx).includes('#')) continue; // 注释（整行或行内）里提到不算裸用
+    if (lines[i].includes('||')) continue; // 同行 || 回退：有保护
+    const block = blockOf(i);
+    const from = block ? block.start : 0;
+    let guarded = false;
+    for (let j = i - 1; j >= from; j--) {
+      const t = lines[j].trim();
+      if (!t || t.startsWith('#')) continue;
+      if (t.includes('||') && t.trimEnd().endsWith('\\')) { guarded = true; break; } // 跨行 || 回退的续行
+      if (/^else\b/.test(t)) { guarded = true; break; }
+      if (/^(if|elif|then|fi)\b/.test(t)) break; // 控制语句：上方没有 else/|| 即裸用
+      // 命令行（含 gh release create 的多行命令起点）：继续向上找保护
+    }
+    if (!guarded) bad.push({ line: i + 1 });
+  }
+  return bad;
 }
 
 /** 纯函数：给三份文本，返回问题清单（空数组 = 通过） */
@@ -105,6 +172,27 @@ try {
   // 逐条输出当前违例（便于定位，不重复计数）
   for (const p of problems) console.log(`  - ${p}`);
 
+  // ---------- 6. release.yml：Release 正文自动化与回落纪律（P44） ----------
+  const RELEASE_WF = path.join(ROOT, '.github', 'workflows', 'release.yml');
+  let releaseYml = '';
+  try {
+    releaseYml = fs.readFileSync(RELEASE_WF, 'utf8');
+  } catch (e) {
+    check(results, '读取 release.yml', false, e.message);
+  }
+  if (releaseYml) {
+    const unguarded = findUnguardedGenerateNotes(releaseYml);
+    check(results, 'release.yml 的 --generate-notes 全部带回落保护（无裸用）',
+      unguarded.length === 0,
+      `第 ${unguarded.map((u) => u.line).join('、')} 行裸用 --generate-notes（抽段失败会直接打挂发版）`);
+    check(results, 'release.yml 保留 --generate-notes 回落路径（抽段失败的兜底）',
+      releaseYml.includes('--generate-notes'),
+      '找不到任何 --generate-notes，抽段失败时没有兜底');
+    check(results, 'release.yml 的 Release 正文走 CHANGELOG 抽段（scripts/changelog-section.js）',
+      releaseYml.includes('scripts/changelog-section.js'),
+      '未引用抽段脚本，Release 正文仍只靠 GitHub 自动聚合');
+  }
+
   // ---------- 注入式自检（每条规则都必须能红） ----------
   const { headings } = parseChangelog(changelog);
   const latestVer = headings.filter((h) => /^\d+\.\d+\.\d+$/.test(h.ver))[0].ver;
@@ -131,6 +219,49 @@ try {
   const readmeDrift = evaluate({ ...base, readme: badReadme });
   check(results, '[自检] README 发行包示例版本漂移会被报出',
     readmeDrift.some((p) => p.includes('README') && p.includes('v0.0.1')), JSON.stringify(readmeDrift));
+
+  // ---------- P44 注入式自检（三条新规则也必须能红） ----------
+  const BARE_WF = [
+    'name: release',
+    'jobs:',
+    '  release:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - run: |',
+    '          gh release create "$TAG" release/* \\',
+    '            --title "$TAG" \\',
+    '            --generate-notes \\',
+    '            --verify-tag',
+    '',
+  ].join('\n');
+  const bareProblems = findUnguardedGenerateNotes(BARE_WF);
+  check(results, '[自检] 无回落的裸 --generate-notes 会被报出',
+    bareProblems.length === 1, JSON.stringify(bareProblems));
+
+  const GUARDED_WF = [
+    'name: release',
+    'jobs:',
+    '  release:',
+    '    steps:',
+    '      - run: |',
+    '          if node scripts/changelog-section.js "2.5.3" --out "$F"; then',
+    '            gh release create "$TAG" --notes-file "$F"',
+    '          else',
+    '            gh release create "$TAG" \\',
+    '              --generate-notes',
+    '          fi',
+    '',
+  ].join('\n');
+  check(results, '[自检] 带 else 回落的 --generate-notes 不误报',
+    findUnguardedGenerateNotes(GUARDED_WF).length === 0);
+
+  const noFallback = releaseYml.replace(/--generate-notes/g, '');
+  check(results, '[自检] 删掉回落路径（无 --generate-notes）会被报出',
+    !noFallback.includes('--generate-notes'));
+
+  const noScript = releaseYml.replace(/scripts\/changelog-section\.js/g, '');
+  check(results, '[自检] 不引用抽段脚本会被报出',
+    !noScript.includes('scripts/changelog-section.js'));
 
   const goodFixture = evaluate(base);
   check(results, '[自检] 当前文件作为「全对」样本通过（规则不是恒红）', goodFixture.length === 0, JSON.stringify(goodFixture));
