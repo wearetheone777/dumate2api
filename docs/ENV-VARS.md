@@ -76,6 +76,7 @@
 | `DUMATE_POINTS_METER` | 未设（开启） | 设 `0` 关闭搭子的余额游标采集（`points-cursor.js`）。关闭后请求日志不再有逐条消耗 |
 | `DUMATE_WEB_BASE` | `https://www.dumate.cn` | 搭子网页端基址。只在需要指向测试环境时改。**生产域下 `src/dumate-web.js` 遇到网关层裸 403 `{"error":"forbidden"}`（如 growth-plan 的 tasks/draw）会自动换 `dumate.baidu.com` 重试一次**（issue #19）；自建/测试 base 不追加生产域 |
 | `DUMATE_WEB_TIMEOUT` | `20000` | 搭子网页接口超时（ms）。**注意前端 axios 是 30s**，改大这里会让整页请求先超时 |
+| `DUMATE_PC_BASE` | `https://console.bce.baidu.com` | 搭子 **PC/客户端端**签到基址（2026-12-29 P45 双端签到）。PC 端与网页端是彼此独立的签到端，同一份账号 cookie 里带 `bce-sessionid` 即可签；只在需要指向测试环境时改。**PC 端请求走绝对 URL，不参与 `DUMATE_WEB_BASE` 的换域回落** |
 | `DUMATE_GATEWAY_HOST` | `dumate-svc.baidu.com` | 网页凭证换模型 token 的目标主机。上游换域名时改这里 |
 | `DUMATE_EXPOSE_CATALOG` | 未设（开启） | 设 `0` 关闭「/v1/models 追加桌面端模型清单条目」（回到只列 exposed 三条）。只在 `DUMATE_SOURCE=web` 云端链路生效 |
 | `DUMATE_OPENCODE_CONFIG` | 自动探测 | 钉死桌面客户端 `opencode.json` 绝对路径（桌面链路模型清单；网页凭据同步优先走云端 `/gateway/apis/v1/models`） |

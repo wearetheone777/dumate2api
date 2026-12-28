@@ -33,6 +33,15 @@ const TIMEOUT = parseInt(process.env.DUMATE_WEB_TIMEOUT || '20000', 10);
 const PROD_WEB_HOSTS = new Set(['www.dumate.cn', 'dumate.cn']);
 const PROD_FALLBACK_BASE = 'https://dumate.baidu.com';
 
+// 2026-12-29 P45 双端签到：PC/客户端端（console.bce.baidu.com）是与网页端
+// （dumate.baidu.com）**彼此独立**的第二条签到通道，两端每天各能领一次
+// （网页端约 200 分、PC 端约 300 分，实测以服务端为准）。请求形状与网页端
+// 同一套 loginBonusInfo / loginBonus 端点，但 origin 换到 console 域、出站带
+// 客户端形状头（desktopActivityHeaders，csrftoken 取 bce-user-info）。
+// 凭证复用现有网页账号 cookie（同一账号的 cookie 同时含 bce-sessionid 与
+// bce-user-info），**不新建 cookie 池**。
+const PC_BASE = process.env.DUMATE_PC_BASE || 'https://console.bce.baidu.com';
+
 /**
  * 该响应是否值得换另一条生产域重试。两种都是「网关层换域有意义」的情形：
  *  - 裸 403（issue #19）：www.dumate.cn 对 growth-plan 动作固定 403，
@@ -244,8 +253,11 @@ function requestOnce(cookie, method, urlPath, body, opts, base) {
       'Accept-Language': 'zh-CN,zh;q=0.9',
       // 网页端请求带这个头，缺了会被当成非浏览器来源
       'X-Dumate-Client-Type': 'web',
-      Referer: base + '/app',
-      Origin: base,
+      // PC 端（绝对 URL 调用）用 opts.origin 覆盖 Origin/Referer——默认值
+      // 取的是 base 候选（网页域），绝对 URL 的 base 仍是 BASE，不覆盖会把
+      // console 域的请求标成网页域来源
+      Referer: (opts && opts.referer) || base + '/app',
+      Origin: (opts && opts.origin) || base,
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
       // 调用方可带自定义头（目前用于 draw 的 X-Bce-Request-Id）
       ...((opts && opts.headers) || {}),
@@ -448,6 +460,56 @@ const api = {
     if (!res.ok) {
       // 失败不只留一句上游 message：业务码原样带出（区分版本闸门/额度/其它），
       // 已知码再给一条可操作提示（issue #34；见 CHECKIN_ERROR_HINTS）。
+      const code = bizCodeOf(res);
+      return {
+        ok: false, error: errOf(res), code, expired: res.expired,
+        hint: (code != null && CHECKIN_ERROR_HINTS[code]) || '',
+      };
+    }
+    return { ok: true, result: pick(res) };
+  },
+
+  // ---- PC 端签到（2026-12-29 P45 双端签到）----
+  //
+  // 与网页端同一套 loginBonusInfo / loginBonus 端点，但 origin 是
+  // console.bce.baidu.com（PC/客户端端）。社区口径（dsh-checkin-all /
+  // magpie-comate）是两端各自独立、每天各领一次、has_issued 只代表当前这一端；
+  // **本仓真机观察（2026-12-29，见 docs/LANDING-2026-12-29-P45.md）**：服务端
+  // 在 00:00 北京时间自动发一笔 500 的 login_bonus，两端 has_issued 同时为 true，
+  // 已领端补发 POST 余额差额为 0——「两端各加 200/300」在本仓账号上暂无可测证据，
+  // 待某端未领的日子复测。签名与出站形状照社区口径实现（分段尝试、幂等无害）。
+  //
+  // 出站形状：客户端形状头（desktopActivityHeaders——client-type=desktop +
+  // dumate-version + 桌面 UA + X-Requested-With + csrftoken + device id），
+  // 与网页端 claimLoginBonus 同一套（issue #30 的 410105 版本闸门同样适用，
+  // 失败面同口径：业务码原样带出 + CHECKIN_ERROR_HINTS 提示）。
+  // 失败与网页端互不连累：调用方（doCheckin）两端各出结果、各记各的账。
+  //
+  // **不换域重试**：PC 端请求走绝对 URL，request() 的候选只有 BASE 一条，
+  // shouldFailover 不会把凭证发到别的域（自建/测试 base 同理）。
+  async pcLoginBonusInfo(cookie, eopts = {}) {
+    const headers = { ...desktopActivityHeaders(cookie, eopts), ...((eopts && eopts.headers) || {}) };
+    const res = await request(cookie, 'GET', `${PC_BASE}/api/dumate/points/loginBonusInfo`, undefined, { ...eopts, headers, origin: PC_BASE, referer: `${PC_BASE}/app` });
+    if (!res.ok) return { ok: false, error: errOf(res), expired: res.expired };
+    const r = pick(res) || {};
+    return {
+      ok: true,
+      // 上游字段名以实测为准，这里做兼容取值（与网页端同口径）
+      has_issued: !!(r.hasIssued ?? r.has_issued),
+      total_points: r.totalPoints ?? r.total_points ?? null,
+      total_times: r.totalTimes ?? r.total_times ?? null,
+      sign_in_days: r.signInDays ?? r.sign_in_days ?? [],
+      month_points: r.monthPoints ?? r.month_points ?? null,
+      raw: r,
+    };
+  },
+
+  async pcClaimLoginBonus(cookie, eopts = {}) {
+    // PC 端签到同样是活动写动作，必须带客户端形状头（同 issue #30 判据）
+    const headers = { ...desktopActivityHeaders(cookie, eopts), ...((eopts && eopts.headers) || {}) };
+    const res = await request(cookie, 'POST', `${PC_BASE}/api/dumate/points/loginBonus`, undefined, { ...eopts, headers, origin: PC_BASE, referer: `${PC_BASE}/app` });
+    if (!res.ok) {
+      // 失败面与网页端同口径：业务码原样带出，已知码给可操作提示
       const code = bizCodeOf(res);
       return {
         ok: false, error: errOf(res), code, expired: res.expired,
@@ -697,6 +759,6 @@ const api = {
 };
 
 module.exports = {
-  BASE, request, pick, errOf, agentFor, splitPools, api, normalizeResult, shouldFailover,
+  BASE, PC_BASE, request, pick, errOf, agentFor, splitPools, api, normalizeResult, shouldFailover,
   strictCount, bizOutcome, pageOpen,
 };

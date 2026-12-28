@@ -41,6 +41,8 @@ const PD = (d) => `${PY}-${pad2(PM)}-${pad2(d)}`;      // 上月第 d 天
 const ACCOUNTS = [
   { id: 1, name: '张三', enabled: true, cookie: 'c1', checkin: { last_at: at(Y, M, 20) } },
   { id: 2, name: '账号 2', enabled: true, cookie: 'c2', nickname: '李四', checkin: {} },
+  // 双端签到（2026-12-29 P45）：独立账号，避免扰动账号 1 的天数/汇总断言
+  { id: 3, name: '双端号', enabled: true, cookie: 'c3', nickname: '王五', checkin: {} },
 ];
 stub('src/accounts', {
   load: () => ({ accounts: ACCOUNTS }),
@@ -56,6 +58,13 @@ stub('src/records', {
     rows: type === 'checkin' ? [
       { ts: at(PY, PM, 22), type: 'checkin', account_id: 1, ok: true, points_delta: 500 },
       { ts: at(PY, PM, 23), type: 'checkin', account_id: 1, ok: false },
+      // 双端签到（P45）：账号 3 的两类同日流水——
+      //   D(5) 老流水（无 web/pc，按网页端）与账本同端 → 不应重复计；
+      //   D(6) 新流水带 web/pc 两行 → 两端差额应累加。
+      { ts: at(Y, M, 5), type: 'checkin', account_id: 3, ok: true, points_delta: 10 },
+      { ts: at(Y, M, 6), type: 'checkin', account_id: 3, ok: true, points_delta: 200,
+        web: { result: 'claimed', points: 200, error: '' },
+        pc: { result: 'claimed', points: 300, error: '' } },
     ] : [],
   }),
 });
@@ -115,6 +124,12 @@ function check(label, fn) {
     assert.strictEqual(ledger.append({ channel: 'qoder', account_id: 1, day: '2026-10-03', source: 'claim' }), true);
     assert.strictEqual(ledger.append({ channel: 'dumate', account_id: 2, day: D(3), source: 'claim' }), true);
   });
+  check('双端：网页端与 PC 端同一天各记一行（end 维度）', () => {
+    assert.strictEqual(ledger.append({ channel: 'dumate', account_id: 3, day: D(5), source: 'claim', credits: 10 }), true);
+    assert.strictEqual(ledger.append({ channel: 'dumate', account_id: 3, day: D(5), source: 'claim', credits: 10 }), false, '同端同日幂等');
+    assert.strictEqual(ledger.append({ channel: 'dumate', account_id: 3, day: D(6), end: 'web', source: 'claim', credits: 200 }), true);
+    assert.strictEqual(ledger.append({ channel: 'dumate', account_id: 3, day: D(6), end: 'pc', source: 'claim', credits: 300 }), true, 'PC 端不被网页端挡掉');
+  });
   check('appendMany 批量去重', () => {
     const n = ledger.appendMany([
       { channel: 'traework', account_id: 7, day: '2026-10-04' },
@@ -150,15 +165,24 @@ function check(label, fn) {
   // D1/D2 上游、D3 账本、D20 lastCheckin——全在当月
   check('本月天数只数当月', () => assert.strictEqual(a1.daysInMonth, 4));
   check('上游查询失败如实报出', () => {
-    assert.strictEqual(d.body.upstream.failed, 1);
+    assert.strictEqual(d.body.upstream.failed, 2, '账号 2 / 3 都是非 c1 cookie');
     assert.strictEqual(d.body.upstream.ok, 1);
   });
-  check('按年汇总：上月 1 天、本月 4 天', () => {
+  // P45 双端：同日「账本 + 老流水」同端不重复计；「web + pc」跨端差额累加
+  const a3 = d.body.accounts.find((a) => a.id === 3);
+  check('双端：老账本与老流水同端同日不重复计（10 而非 20）', () => {
+    assert.strictEqual(a3.days[D(5)].credits, 10, JSON.stringify(a3.days[D(5)]));
+  });
+  check('双端：同日两端差额累加入日历（200+300=500）', () => {
+    assert.strictEqual(a3.days[D(6)].credits, 500, JSON.stringify(a3.days[D(6)]));
+  });
+  check('按年汇总：上月 1 天、本月 6 天', () => {
     // 上月在跨年时（M===1）落在去年，不在今年 12 个月的汇总里
     const mPrev = d.body.months.find((m) => m.month === PM);
     const mCur = d.body.months.find((m) => m.month === M);
     if (PY === Y) assert.strictEqual(mPrev.days, 1, '上月应只有流水那 1 天');
-    assert.strictEqual(mCur.days, 4, '本月 D1/D2/D3/D20 四天');
+    // 账号 1：D1/D2/D3/D20；账号 3（P45 双端）：D5/D6
+    assert.strictEqual(mCur.days, 6, '本月 D1/D2/D3/D20 + 双端号的 D5/D6');
   });
   check('覆盖范围取最早数据点（含操作流水）', () => assert.strictEqual(d.body.coverage.since, PD(22)));
 

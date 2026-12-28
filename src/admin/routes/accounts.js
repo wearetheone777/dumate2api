@@ -247,6 +247,100 @@ function doCheckin(account) {
   return task;
 }
 
+/**
+ * 双端签到的单端流程（2026-12-29 P45）。
+ *
+ * 搭子签到现在**两端各出结果**：网页端（dumate.baidu.com，社区口径约 200 分）
+ * 与 PC 端（console.bce.baidu.com，约 300 分）；一端失败不连累另一端
+ * （两端各自 GET → POST → GET，互不影响）。社区口径两端独立各领一次，
+ * 本仓真机观察（2026-12-29）是服务端 00:00 自动发 500、两端 has_issued 同为 true
+ * （详见 docs/LANDING-2026-12-29-P45.md）——实现按两端分开尝试，幂等无害。
+ *
+ * 单端流程：GET loginBonusInfo → 已领（has_issued）则 done、不打发放接口；
+ * 未领则 POST claim → **严格回读**（hasIssued=true 且 totalPoints 有正差额）
+ * 才算 claimed。积分按 **totalPoints 差额**记实际所得——双端共享同一份
+ * totalPoints，窗口只包住本端 claim，差额即本端所得。网页端保留原有余额
+ * 快照口径（活动记录的 points_delta/before/after 与 balance-hist 观测），
+ * PC 端只按 totalPoints 记账。
+ *
+ * 410105 版本闸门（issue #30/#34）两端同口径：业务码与可操作提示一并带出。
+ */
+async function checkinEnd(account, end, agent) {
+  const isWeb = end === 'web';
+  const info = isWeb
+    ? await web.api.loginBonusInfo(account.cookie, { agent })
+    : await web.api.pcLoginBonusInfo(account.cookie, { agent, account });
+  if (!info.ok) {
+    return { end, state: 'failed', points: null, error: info.error, error_code: null, info: null };
+  }
+
+  // 已领就不再打上游：签到接口本身幂等，但重复调用没有意义，
+  // 而且会让「今天是否签到成功」这件事难以判断
+  if (info.has_issued) {
+    // 已签到的分支：这端没触发任何发放，所以不放 delta=0。
+    // 0 会被读成「测过了、这次没给分」，而真相是「压根没打发放接口、无从测量」——
+    // 与 pointsDelta 的约定一致（测不到返回 null，不返回 0）。
+    //
+    // 网页端保留历史行为：补一条服务端自动发放的记录 + 余额观测。
+    // 今日的额度通常已经由服务端在 00:00 自动发过（实测 login_bonus 的
+    // granted_at 是当天 00:00:00），那份属于「当天早些时候的发放」，
+    // 不是这次调用带来的，记到这次头上会把两件事混成一件事。
+    if (isWeb) {
+      const cur = account._pointsBefore ? account._pointsBefore.left : null;
+      const grant = await recordAutoGrant(account, account._pointsBefore);
+      if (Number.isFinite(cur)) {
+        try { balanceHist.observe({ account: String(account.id), channel: 'web', balance: cur, source: 'checkin' }); } catch (e) { /* 记账失败不影响签到 */ }
+      }
+      return { end, state: 'done', points: null, error: '', error_code: null, info, auto_grant: grant || null, points_before: cur };
+    }
+    return { end, state: 'done', points: null, error: '', error_code: null, info };
+  }
+
+  // 传 account 以便带该账号的 X-Dumate-Device-Id（issue #30：签到必须用桌面形状头）
+  const claim = isWeb
+    ? await web.api.claimLoginBonus(account.cookie, { agent, account })
+    : await web.api.pcClaimLoginBonus(account.cookie, { agent, account });
+  if (!claim.ok) {
+    // 业务码单独留存（issue #34）：只把 message 拼进字符串时，「版本闸门
+    // 410105」与「网络超时」在活动记录里长得一样，事后无法按码筛选/告警。
+    // 已知码的可操作提示在 dumate-web 的 CHECKIN_ERROR_HINTS。
+    let error = claim.error || '签到失败';
+    const code = claim.code == null ? null : claim.code;
+    if (code != null) error += `；上游业务码 ${code}`;
+    if (claim.hint) error += `；${claim.hint}`;
+    return { end, state: 'failed', points: null, error, error_code: code, info };
+  }
+
+  // 严格回读（L0NE-6/DuMate-Daily 2026-12-14 v1.1.0 同口径）：claim 只回
+  // HTTP 200/信封 code:0 不代表积分真发了——必须再读 loginBonusInfo，
+  // 同时满足 hasIssued=true 且 totalPoints 有正差额才算 claimed；
+  // 读不到/没翻转一律 failed 并保留原因，不写账本。
+  const verify = isWeb
+    ? await web.api.loginBonusInfo(account.cookie, { agent })
+    : await web.api.pcLoginBonusInfo(account.cookie, { agent, account });
+  if (!verify.ok) {
+    return { end, state: 'failed', points: null, error: `签到回读失败，无法确认是否到账：${verify.error || '上游错误'}`, error_code: null, info };
+  }
+  if (verify.has_issued !== true) {
+    return { end, state: 'failed', points: null, error: '签到未生效（回读 hasIssued=false）', error_code: null, info: verify };
+  }
+  const bonusDelta = (verify.total_points != null && info.total_points != null)
+    ? Number(verify.total_points) - Number(info.total_points)
+    : null;
+  if (!(Number.isFinite(bonusDelta) && bonusDelta > 0)) {
+    return { end, state: 'failed', points: null, error: '签到回读已签但积分变化未确认（差额不可测或不为正）', error_code: null, info: verify };
+  }
+
+  // 网页端：签到后再取一次余额快照，差值就是这次签到发了多少（历史口径，
+  // 活动记录与 balance-hist 用）。PC 端不取余额——积分按 totalPoints 差额记。
+  let pd = null;
+  if (isWeb) {
+    const afterPoints = await records.pointsSnapshot(account.cookie, account);
+    pd = records.pointsDelta(account._pointsBefore, afterPoints);
+  }
+  return { end, state: 'claimed', points: bonusDelta, error: '', error_code: null, info: verify, pd };
+}
+
 async function doCheckinOnce(account) {
   // 出站代理（E 包收口补点）：签到全链路与对话同出口。配置非法直接失败，
   // 绝不静默回退直连（否则代理配置形同虚设）。
@@ -254,123 +348,23 @@ async function doCheckinOnce(account) {
   try { agent = web.agentFor(account); } catch (e) {
     return { ok: false, error: e.message };
   }
-  // 动作前的积分快照，用于算这次签到带来多少积分变化。
-  // 放在最前面取：已签到的分支不需要它，但多取一次的成本远低于
-  // 「有的分支有差值、有的没有」造成的记录不一致。
+  // 动作前的积分快照（网页端口径）：已签到的分支不需要它，但多取一次的成本
+  // 远低于「有的分支有差值、有的没有」造成的记录不一致。
   account._pointsBefore = await records.pointsSnapshot(account.cookie, account);
 
-  const info = await web.api.loginBonusInfo(account.cookie, { agent });
-  if (!info.ok) {
-    accounts.patchInternal(account.id, {
-      last_error: info.error,
-      last_login_ok_at: info.expired ? null : account.last_login_ok_at,
-    });
-    records.append({
-      type: 'checkin', account_id: account.id, account: accounts.displayName(account),
-      ok: false, result: 'failed', error: info.error,
-    });
-    return { id: account.id, name: accounts.displayName(account), ok: false, error: info.error, expired: !!info.expired };
-  }
+  // 双端各签各的、失败互不连累：先网页端、再 PC 端（同一份账号 cookie，
+  // 两端独立判「已领/未领」，各自 GET → POST → GET）。
+  const webEnd = await checkinEnd(account, 'web', agent);
+  const pcEnd = await checkinEnd(account, 'pc', agent);
 
-  // 已签到就不再打上游：签到接口本身幂等，但重复调用没有意义，
-  // 而且会让「今天是否签到成功」这件事难以判断
-  if (info.has_issued) {
-    accounts.patchInternal(account.id, {
-      last_error: '',
-      last_login_ok_at: Date.now(),
-      checkin: {
-        ...account.checkin,
-        last_result: 'already',
-        total_times: info.total_times,
-        sign_in_days: info.sign_in_days,
-        month_points: info.month_points,
-      },
-    });
-    // 已签到的分支：这次调用没有触发任何发放，所以不放 delta=0。
-    // 0 会被读成「测过了、这次没给分」，而真相是「压根没打发放接口、无从测量」——
-    // 与 pointsDelta 的约定一致（测不到返回 null，不返回 0）。
-    //
-    // 今日的额度通常已经由服务端在 00:00 自动发过（实测 login_bonus 的
-    // granted_at 是当天 00:00:00），那份 500 属于「当天早些时候的发放」，
-    // 不是这次调用带来的，记到这次头上会把两件事混成一件事。
-    const cur = account._pointsBefore ? account._pointsBefore.left : null;
-    const ret = {
-      id: account.id, name: accounts.displayName(account), ok: true, already: true, info,
-      points_delta: null, points_before: cur, points_after: cur,
-    };
-
-    // 补一条服务端自动发放的记录：500 确实到账了，只是不由这次调用触发。
-    // 放在 already 分支里——签到成功时上游自己会带差额，不需要补。
-    const grant = await recordAutoGrant(account, account._pointsBefore);
-    if (grant) ret.auto_grant = grant;
-
-    // 余额流水观测（web 键位 = 裸 String(id)）：已签到分支的当前值也是一次
-    // 真实观测，基线比对留给 balance-hist
-    if (Number.isFinite(cur)) {
-      try { balanceHist.observe({ account: String(account.id), channel: 'web', balance: cur, source: 'checkin' }); } catch (e) { /* 记账失败不影响签到 */ }
-    }
-    records.append({
-      type: 'checkin', account_id: account.id, account: accounts.displayName(account),
-      ok: true, result: 'already', total_times: info.total_times,
-      total_points: info.total_points,
-      points_delta: null, points_before: cur, points_after: cur,
-    });
-    // 签到账本：某天某账号签到了（按月/按年的签到详情用它）。
-    // 与 activity.jsonl 不同，这里只记「签成了」，且按天幂等。
-    ledger.append({
-      channel: 'dumate', account_id: account.id, account: accounts.displayName(account),
-      at: Date.now(), source: 'already',
-    });
-    return ret;
-  }
-
-  // 传 account 以便 claimLoginBonus 带该账号的 X-Dumate-Device-Id
-  // （issue #30：签到必须用桌面形状头，缺 device 头也仍是旧 web 形状）
-  const res = await web.api.claimLoginBonus(account.cookie, { agent, account });
-  // 签到前先取一次积分快照，签完再取一次，差值就是这次签到发了多少。
-  // 上游不返回金额，只能用余额差值——这是实测真值，不是估算。
-  const afterPoints = res.ok ? await records.pointsSnapshot(account.cookie, account) : null;
-  const pd = records.pointsDelta(account._pointsBefore, afterPoints);
-
-  // 严格回读（L0NE-6/DuMate-Daily 2026-12-14 v1.1.0 同口径）：
-  // claim 只回 HTTP 200/信封 code:0 不代表积分真发了——必须再读 loginBonusInfo，
-  // 同时满足 hasIssued=true 且积分有正差额（累计签到 totalPoints 或余额差值
-  // 任一可测为正）才算 claimed；读不到/没翻转一律 ok:false 并保留原因，不写账本。
-  let ok = !!res.ok;
-  let error = res.error || '';
-  // 业务码单独留存（issue #34）：只把 message 拼进字符串时，「版本闸门 410105」
-  // 与「网络超时」在活动记录里长得一样，事后无法按码筛选/告警。已知码的可操作
-  // 提示在 dumate-web 的 CHECKIN_ERROR_HINTS（只登记实测确认过的码）。
-  let errorCode = res.code == null ? null : res.code;
-  let verify = null;
-  if (!ok) {
-    const parts = [error];
-    if (errorCode != null) parts.push(`上游业务码 ${errorCode}`);
-    if (res.hint) parts.push(res.hint);
-    error = parts.filter(Boolean).join('；') || '签到失败';
-  }
-  if (ok) {
-    verify = await web.api.loginBonusInfo(account.cookie, { agent });
-    if (!verify.ok) {
-      ok = false;
-      error = `签到回读失败，无法确认是否到账：${verify.error || '上游错误'}`;
-    } else {
-      const bonusDelta = (verify.total_points != null && info.total_points != null)
-        ? Number(verify.total_points) - Number(info.total_points)
-        : null;
-      const quotaDelta = Number(pd.delta);
-      const positive = (Number.isFinite(quotaDelta) && quotaDelta > 0)
-        || (Number.isFinite(bonusDelta) && bonusDelta > 0);
-      if (verify.has_issued !== true) {
-        ok = false;
-        error = '签到未生效（回读 hasIssued=false）';
-      } else if (!positive) {
-        ok = false;
-        error = '签到回读已签但积分变化未确认（差额不可测或不为正）';
-      }
-    }
-  }
-  const fresh = verify && verify.ok ? verify : info;
+  const ok = webEnd.state !== 'failed' && pcEnd.state !== 'failed';
+  const already = webEnd.state === 'done' && pcEnd.state === 'done';
+  const failedEnd = webEnd.state === 'failed' ? webEnd : (pcEnd.state === 'failed' ? pcEnd : null);
+  const error = failedEnd ? failedEnd.error : '';
+  const errorCode = failedEnd ? failedEnd.error_code : null;
+  const stateOf = (e) => (e.state === 'claimed' ? 'claimed' : e.state === 'done' ? 'already' : 'failed');
+  const webInfo = webEnd.info;
+  const pcInfo = pcEnd.info;
 
   accounts.patchInternal(account.id, {
     last_error: ok ? '' : error,
@@ -378,37 +372,69 @@ async function doCheckinOnce(account) {
     checkin: {
       ...account.checkin,
       last_at: ok ? Date.now() : account.checkin.last_at,
-      last_result: ok ? 'claimed' : 'failed',
-      total_times: fresh.total_times,
-      sign_in_days: fresh.sign_in_days,
-      month_points: fresh.month_points,
+      // 顶层字段沿用网页端口径（历史消费方不变），双端各自状态在 ends 里
+      last_result: stateOf(webEnd),
+      total_times: webInfo ? webInfo.total_times : account.checkin.total_times,
+      sign_in_days: webInfo ? webInfo.sign_in_days : account.checkin.sign_in_days,
+      month_points: webInfo ? webInfo.month_points : account.checkin.month_points,
+      // 双端各自最近一次结果（2026-12-29 P45）：管理端账号卡/活动记录显示两端
+      ends: {
+        web: {
+          last_result: stateOf(webEnd),
+          last_at: webEnd.state === 'failed' ? (account.checkin.ends?.web?.last_at ?? null) : Date.now(),
+          total_times: webInfo ? webInfo.total_times : null,
+          sign_in_days: webInfo ? webInfo.sign_in_days : (account.checkin.ends?.web?.sign_in_days ?? []),
+          month_points: webInfo ? webInfo.month_points : null,
+        },
+        pc: {
+          last_result: stateOf(pcEnd),
+          last_at: pcEnd.state === 'failed' ? (account.checkin.ends?.pc?.last_at ?? null) : Date.now(),
+          total_times: pcInfo ? pcInfo.total_times : null,
+          sign_in_days: pcInfo ? pcInfo.sign_in_days : (account.checkin.ends?.pc?.sign_in_days ?? []),
+          month_points: pcInfo ? pcInfo.month_points : null,
+        },
+      },
     },
   });
   records.append({
     type: 'checkin', account_id: account.id, account: accounts.displayName(account),
-    ok, result: ok ? 'claimed' : 'failed',
-    total_times: fresh.total_times,
-    total_points: fresh.total_points,
-    points_delta: pd.delta,
-    points_before: pd.before,
-    points_after: pd.after,
+    ok, result: stateOf(webEnd),
+    total_times: webInfo ? webInfo.total_times : null,
+    total_points: webInfo ? webInfo.total_points : null,
+    points_delta: webEnd.pd ? webEnd.pd.delta : null,
+    points_before: webEnd.pd ? webEnd.pd.before : (account._pointsBefore ? account._pointsBefore.left : null),
+    points_after: webEnd.pd ? webEnd.pd.after : (account._pointsBefore ? account._pointsBefore.left : null),
     error: error || '',
     error_code: errorCode,
+    // 双端各自结果（活动记录显示两端两行）
+    web: { result: webEnd.state, points: webEnd.points, error: webEnd.error },
+    pc: { result: pcEnd.state, points: pcEnd.points, error: pcEnd.error },
   });
-  if (ok) {
-    ledger.append({
-      channel: 'dumate', account_id: account.id, account: accounts.displayName(account),
-      at: Date.now(), credits: pd.delta, source: 'claim',
-    });
-    // 余额流水观测（web 键位 = 裸 String(id)）：签到后的真实余额
-    if (Number.isFinite(pd.after)) {
-      try { balanceHist.observe({ account: String(account.id), channel: 'web', balance: pd.after, source: 'checkin' }); } catch (e) { /* 记账失败不影响签到 */ }
+  // 签到账本：某天某账号**某端**签到了（按端 + 天幂等，见 checkin-ledger）。
+  // 与 activity.jsonl 不同，这里只记「签成了」；claimed 记积分差额、already 不记金额。
+  for (const e of [webEnd, pcEnd]) {
+    if (e.state === 'claimed' || e.state === 'done') {
+      ledger.append({
+        channel: 'dumate', account_id: account.id, account: accounts.displayName(account),
+        at: Date.now(),
+        credits: e.state === 'claimed' ? e.points : null,
+        source: e.state === 'claimed' ? 'claim' : 'already',
+        end: e.end,
+      });
     }
   }
+  // 余额流水观测（web 键位 = 裸 String(id)）：网页端签到后的真实余额
+  if (webEnd.state === 'claimed' && webEnd.pd && Number.isFinite(webEnd.pd.after)) {
+    try { balanceHist.observe({ account: String(account.id), channel: 'web', balance: webEnd.pd.after, source: 'checkin' }); } catch (e) { /* 记账失败不影响签到 */ }
+  }
   return {
-    id: account.id, name: accounts.displayName(account), ok, error, info: fresh,
-    points_delta: pd.delta, points_before: pd.before, points_after: pd.after,
-    error_code: errorCode,
+    id: account.id, name: accounts.displayName(account), ok, already,
+    web: webEnd, pc: pcEnd,
+    error, error_code: errorCode,
+    info: webInfo,
+    points_delta: webEnd.pd ? webEnd.pd.delta : null,
+    points_before: webEnd.pd ? webEnd.pd.before : (account._pointsBefore ? account._pointsBefore.left : null),
+    points_after: webEnd.pd ? webEnd.pd.after : (account._pointsBefore ? account._pointsBefore.left : null),
   };
 }
 
@@ -746,15 +772,16 @@ const routes = [
       const acc = accounts.getRaw(params[0]);
       if (!acc) return sendJSON(res, 404, { error: '账号不存在' });
 
-      const [bonus, draw, points, tasks] = await Promise.all([
-        web.api.loginBonusInfo(acc.cookie, { agent: web.agentFor(acc) }),
-        web.api.drawStatus(acc.cookie, { agent: web.agentFor(acc) }),
-        web.api.quotaOverview(acc.cookie, { agent: web.agentFor(acc) }),
-        web.api.tasks(acc.cookie, { agent: web.agentFor(acc) }),
+      const [bonus, pcBonus, draw, points, tasks] = await Promise.all([
+        web.api.loginBonusInfo(account.cookie, { agent: web.agentFor(acc) }),
+        web.api.pcLoginBonusInfo(account.cookie, { agent: web.agentFor(acc), account: acc }),
+        web.api.drawStatus(account.cookie, { agent: web.agentFor(acc) }),
+        web.api.quotaOverview(account.cookie, { agent: web.agentFor(acc) }),
+        web.api.tasks(account.cookie, { agent: web.agentFor(acc) }),
       ]);
 
-      // 登录态失效是最需要立刻知道的状态，单独置顶
-      const expired = [bonus, draw, points].some((r) => r.expired);
+      // 登录态失效是最需要立刻知道的状态，单独置顶（双端任一失效都算）
+      const expired = [bonus, pcBonus, draw, points].some((r) => r.expired);
 
       // 顺手回填缓存，列表页不必再单独请求
       accounts.patchInternal(acc.id, {
@@ -765,6 +792,24 @@ const routes = [
           total_times: bonus.total_times,
           sign_in_days: bonus.sign_in_days,
           month_points: bonus.month_points,
+          // 双端各自状态（2026-12-29 P45）：网页端字段在上、PC 端在 ends.pc
+          ends: {
+            ...(acc.checkin.ends || {}),
+            web: {
+              ...(acc.checkin.ends && acc.checkin.ends.web) || {},
+              last_result: bonus.has_issued ? 'already' : (acc.checkin.ends?.web?.last_result || acc.checkin.last_result),
+              total_times: bonus.total_times,
+              sign_in_days: bonus.sign_in_days,
+              month_points: bonus.month_points,
+            },
+            pc: pcBonus.ok ? {
+              ...(acc.checkin.ends && acc.checkin.ends.pc) || {},
+              last_result: pcBonus.has_issued ? 'already' : (acc.checkin.ends?.pc?.last_result || ''),
+              total_times: pcBonus.total_times,
+              sign_in_days: pcBonus.sign_in_days,
+              month_points: pcBonus.month_points,
+            } : (acc.checkin.ends?.pc || {}),
+          },
         } : acc.checkin,
         lottery: draw.ok ? {
           ...acc.lottery,
@@ -784,6 +829,13 @@ const routes = [
           total_times: bonus.total_times,
           sign_in_days: bonus.sign_in_days,
           month_points: bonus.month_points,
+          // PC 端（console.bce.baidu.com）独立状态：双端各领一次
+          pc: pcBonus.ok ? {
+            has_issued: pcBonus.has_issued,
+            total_times: pcBonus.total_times,
+            sign_in_days: pcBonus.sign_in_days,
+            month_points: pcBonus.month_points,
+          } : { error: pcBonus.error },
         } : { error: bonus.error },
         lottery: draw.ok ? {
           remaining_draws: draw.remaining_draws,

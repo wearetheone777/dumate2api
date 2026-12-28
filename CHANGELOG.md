@@ -39,6 +39,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **P45 批：搭子双端签到（网页端 + PC 端），各自出结果、按端记账（2026-12-29，owner 拍板）**：搭子签到现在**两端各签各的**——网页端（`dumate.baidu.com` / `www.dumate.cn`）与 PC 端（`console.bce.baidu.com`）彼此独立，一次签到尝试里两端各出结果（`web: {claimed|done|failed, points}`、`pc: {...}`），**一端失败不连累另一端**；积分按 **`totalPoints` 差额**记实际所得（双端共享同一份 `totalPoints`，窗口只包住本端 claim）。**PC 端凭证就在现有网页账号 cookie 里**（同账号同时含 `bce-sessionid` 与 `bce-user-info`），复用现有账号池、不新建 cookie 池；PC 端出站带桌面形状头（issue #30 的 410105 版本闸门同口径）+ `csrftoken` 头（头名恰好 `csrftoken`、值取 `bce-user-info` 去引号）+ console 域 `Origin/Referer`。新增 `DUMATE_PC_BASE`（默认 `https://console.bce.baidu.com`）。签到账本按 **端 + 天**幂等（`channel|account|day|end`，历史行 `end` 为空串互不冲突）；管理端账号卡、账号详情、单号/一键签到回执、活动记录均显示**两端两行**；日历同日跨端积分差额累加。权限与幂等不变（同日重跑不重复领、410105 照旧带提示）。测试：`test/unit/dumate-checkin.test.js` 扩到 15 项（双端矩阵 + 日账本幂等）、`test/unit/dumate-web-checkin-shape.test.js` 新增 3 项（PC 端域/头/`csrftoken`/410105）；新增真机探针 `test/probe-dumate-dual-checkin.js`（只读优先、`--yes` 授权写、硬预算 8 次、输出掩码、真实 `data/` 零写入）。**真机结论（7 次请求）**：PC 端 GET/POST 均通（`has_issued=true`、补发 POST 成功且余额差额 0）；两个账号两端今天都 `has_issued=true`——服务端 00:00 北京时间自动发放一笔 500 分 `login_bonus`，因此「两端各加 200/300」在今天的账号上无法观测，需待某端未领的日子复测（已登记 BACKLOG）。`npm test` 2749/2749、`npm run verify` 68/68、前端 `vue-tsc` + `vite build` 通过。详见 docs/LANDING-2026-12-29-P45.md。
+
 ## [2.5.2] - 2026-12-28
 
 > 自 2.5.1 起 24 个提交（57 文件、+4289/−181）：P33–P38 六批，加上未随 v2.5.1 发布的

@@ -56,7 +56,16 @@ function nameOf(channel, a) {
 }
 
 function lastCheckinOf(channel, a) {
-  if (channel === 'dumate') return (a.checkin && a.checkin.last_at) || null;
+  if (channel === 'dumate') {
+    // 双端签到（2026-12-29 P45）：任一端最近签过的时间都算，取较晚者
+    const ends = a.checkin && a.checkin.ends;
+    const cands = [
+      a.checkin && a.checkin.last_at,
+      ends && ends.web && ends.web.last_at,
+      ends && ends.pc && ends.pc.last_at,
+    ].filter((t) => Number.isFinite(t) && t > 0);
+    return cands.length ? Math.max(...cands) : null;
+  }
   return a.lastCheckin || null;
 }
 
@@ -110,40 +119,69 @@ const routes = [
 
       // 合并一条「这天签过」。同一天多来源时保留第一条的 source，
       // 但**积分取第一个非空值**——上游回填的没有金额，领取账本才有。
+      //
+      // 双端签到（2026-12-29 P45）：同一天可能**两端各一行**（web + pc），
+      // 积分是两端差额之和。用「天 → 端 → 金额」的累加器：同端多来源只取
+      // 第一个非空值（账本 + 流水不会把同一端算两遍），跨端才相加
+      // （否则第二端的差额会被第一端盖掉，读成「只签了一端」）。
+      // 累加器是本次请求内的局部 Map，不挂到返回对象上（否则泄漏到接口）。
+      const dayAcc = new Map();
       const add = (accountId, day, info) => {
         const row = byId.get(Number(accountId));
         if (!row || !day || !/^\d{4}-\d{2}-\d{2}$/.test(String(day))) return;
         if (day < yearFrom || day > yearTo) return;
-        const prev = row.days[day];
-        if (!prev) { row.days[day] = info; return; }
-        if (prev.credits == null && info.credits != null) prev.credits = info.credits;
-        if (!prev.at && info.at) prev.at = info.at;
+        const end = info.end || '';
+        const k = `${Number(accountId)}|${day}`;
+        let acc = dayAcc.get(k);
+        if (!acc) { acc = { ends: new Map(), source: info.source, at: info.at || null }; dayAcc.set(k, acc); }
+        if (info.credits != null && !acc.ends.has(end)) acc.ends.set(end, info.credits);
+        if (!acc.at && info.at) acc.at = info.at;
         // 上游 sign_in_days 是权威口径：同一天先被本地记录命中时，
         // 仍然把来源升级成 upstream（提示语与界面据此标注）
-        if (info.source === 'upstream') prev.source = 'upstream';
+        if (info.source === 'upstream') acc.source = 'upstream';
+        const vals = [...acc.ends.values()];
+        row.days[day] = {
+          source: acc.source,
+          credits: vals.length ? vals.reduce((a, b) => a + b, 0) : null,
+          at: acc.at,
+        };
       };
 
       // 1) 本地签到账本（主口径）
+      //    历史行（本功能上线前写的）没有 end——搭子当时的签到只有网页端，
+      //    所以历史行按 'web' 计。若按空串计，它会与同日的新流水（end='web'）
+      //    被当成两个端而把积分加两遍（历史日跨端误累加）。
       for (const r of ledger.rowsInRange({ channel, fromDay: yearFrom, toDay: yearTo })) {
         add(r.account_id, r.day, {
           source: r.source || 'ledger',
           credits: r.credits == null ? null : r.credits,
           at: r.at || null,
+          end: r.end || (channel === 'dumate' ? 'web' : ''),
         });
       }
 
       // 2) 搭子的操作流水：账本上线前的历史只能靠它。只认 ok 的签到
       //    （流水里也有失败尝试，那些不是「签到了」）。
+      //    双端签到（2026-12-29 P45）：流水带 web/pc 两端结果时各记一行
+      //    （积分取各自 points）；老流水（只有 points_delta）按网页端记。
       if (channel === 'dumate') {
         const yearStartMs = new Date(`${yearFrom}T00:00:00`).getTime();
         const { rows } = records.read({ limit: 0, type: 'checkin', since: yearStartMs });
         for (const r of rows) {
           if (!r.ok) continue;
-          add(r.account_id, ledger.dayOf(r.ts), {
-            source: 'record',
-            credits: r.points_delta == null ? null : r.points_delta,
-            at: r.ts,
-          });
+          const day = ledger.dayOf(r.ts);
+          const rows2 = [];
+          if (r.web) rows2.push({ end: 'web', points: r.web.points });
+          if (r.pc) rows2.push({ end: 'pc', points: r.pc.points });
+          if (!rows2.length) rows2.push({ end: 'web', points: r.points_delta });
+          for (const e of rows2) {
+            add(r.account_id, day, {
+              source: 'record',
+              credits: e.points == null ? null : e.points,
+              at: r.ts,
+              end: e.end,
+            });
+          }
         }
       }
 
@@ -189,10 +227,10 @@ const routes = [
             for (const d of (info.sign_in_days || [])) {
               const day = String(d);
               if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
-              add(a.id, day, { source: 'upstream', credits: null, at: null });
+              add(a.id, day, { source: 'upstream', credits: null, at: null, end: 'upstream' });
               backfill.push({
                 channel, account_id: a.id, account: nameOf(channel, a),
-                day, at: new Date(`${day}T12:00:00`).getTime(), source: 'upstream',
+                day, at: new Date(`${day}T12:00:00`).getTime(), source: 'upstream', end: 'upstream',
               });
             }
           } catch (e) {
@@ -265,8 +303,9 @@ const routes = [
       }
 
       const note = channel === 'dumate'
-        ? '当月已签日来自上游 sign_in_days（权威）；历史月份来自本地记录，'
-          + '本地账本自 ' + (cov.since || '（暂无）') + ' 起记录。'
+        ? '当月已签日来自上游 sign_in_days（权威）；历史月份来自本地记录。'
+          + '签到为双端（网页端 + PC 端，各自独立可各领一次，2026-12-29 P45），'
+          + '本地账本自 ' + (cov.since || '（暂无）') + ' 起按端记录。'
         : channel === 'qoder'
           ? 'Qoder 上游不提供签到历史；这里合并本地签到账本与积分领取账本'
             + '（领取额，不是剩余额），自 ' + (cov.since || '（暂无）') + ' 起记录。'

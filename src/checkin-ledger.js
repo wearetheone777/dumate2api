@@ -11,6 +11,10 @@
 // 所以「某天某账号签到了」要单独记一份。数据**只从功能上线时开始有**，
 // 不编造历史——管理端接口会如实返回覆盖起点（since）。
 //
+// 2026-12-29 P45：搭子签到是**双端**的（网页端 + PC 端，各自独立可各领一次），
+// 账本行带 `end` 维度（web / pc / upstream），同一天两端各一行、积分差额各记各的。
+// 其余通道不传 end（键里为空串），行为与历史完全一致。
+//
 // 与 activity.jsonl 的分工：那个记「这次点了什么、结果如何」（含失败），
 // 这个只记「这天签成了」。查询时两者会合并，后者是主口径。
 const fs = require('fs');
@@ -50,8 +54,17 @@ function readAll() {
   }
 }
 
-function keyOf(channel, accountId, day) {
-  return `${channel}|${Number(accountId)}|${day}`;
+/**
+ * 幂等键。2026-12-29 P45 双端签到：搭子一天可以签**两端**（web + pc），
+ * 两端各领一次、各记各的账，所以键里带 `end` 维度——否则同一天第二端的
+ * 记录会被第一端挡掉（同键去重），积分差额就丢了。
+ *
+ * 历史行（本功能上线前写入的）没有 end，键为 `channel|id|day|`（空串），
+ * 与带 end 的新行互不冲突；日历合并按天聚合、credits 跨端累加，
+ * 不会把旧行读成「另一端又签了一次」。
+ */
+function keyOf(channel, accountId, day, end) {
+  return `${channel}|${Number(accountId)}|${day}|${end || ''}`;
 }
 
 /**
@@ -74,12 +87,13 @@ function appendMany(entries) {
   try {
     const list = (entries || []).filter((e) => e && e.channel && e.account_id != null);
     if (!list.length) return 0;
-    const seen = new Set(readAll().map((r) => keyOf(r.channel, r.account_id, r.day)));
+    const seen = new Set(readAll().map((r) => keyOf(r.channel, r.account_id, r.day, r.end)));
     const fresh = [];
     for (const e of list) {
       const at = Number(e.at) || Date.now();
       const day = e.day || dayOf(at);
-      const k = keyOf(e.channel, e.account_id, day);
+      const end = e.end == null ? '' : String(e.end);
+      const k = keyOf(e.channel, e.account_id, day, end);
       if (seen.has(k)) continue;
       seen.add(k);
       fresh.push({
@@ -90,6 +104,7 @@ function appendMany(entries) {
         at,
         credits: e.credits == null ? null : e.credits,
         source: e.source || '',
+        end,
       });
     }
     if (!fresh.length) return 0;
