@@ -861,7 +861,7 @@ export default [
     }),
   },
   {
-    method: 'GET',
+    method: 'POST',
     path: '/qwenwork/billing-check',
     handler: () => ({
       ok: true, model: 'qwen/pro', account: '周小舟', accountId: 'qw_1', expected: 1, billed: 1, ratio: 1,

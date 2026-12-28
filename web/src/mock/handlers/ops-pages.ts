@@ -551,7 +551,7 @@ export default [
     handler: () => ({ ok: true, action: 'already_running', detail: '8980 已在监听，未动它' }),
   },
   {
-    method: 'GET',
+    method: 'POST',
     path: '/system/backup',
     handler: () => ({
       exported_at: new Date(NOW).toISOString(),

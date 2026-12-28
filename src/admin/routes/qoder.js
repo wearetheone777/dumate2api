@@ -13,6 +13,8 @@ const login = require('../../qoder/login');
 const constants = require('../../qoder/constants');
 const qoder = require('../../qoder');
 const { safeDecode } = require('../qs');
+// 计费探针单飞（审计 2026-12-28，#64）：探针真实扣费，连点/脚本反复烧额度。
+let billingProbeInflight = false;
 
 /**
  * 管理端的上游读/写动作要用**新鲜** access token。
@@ -131,80 +133,74 @@ const routes = [
       let list = authStore.list();
       if (region) list = list.filter((a) => constants.normalizeRegion(a.region) === region);
       const proxyAgent = require('../../proxy-agent');
-      const rows = [];
-      for (const a of list) {
-        const raw = authStore.get(a.id);
-        // 出站代理（E 包收口补点）：额度/签到状态与对话同出口。配置非法
-        // 出错误行，不回退直连。
-        let agent = null;
-        try { agent = proxyAgent.getAgentFor(raw); } catch (e) {
-          rows.push({
+      // 并发闸 + 逐条兜底 + 整体 30s 截止（审计 2026-12-28，#64）：原先串行遍历
+      // 全账号、单条抛错整页 500、单条上游挂起整页无限期转圈。每号独立 try/catch。
+      const { mapLimit, deadline } = require('./bulk');
+      const dl = deadline(30000);
+      const errRow = (a, msg) => ({
+        id: a.id,
+        nickname: a.nickname || a.uid || `账号 ${a.id}`,
+        region: a.region,
+        planName: a.planName || '',
+        userQuota: null, addOnQuota: null, orgResourcePackage: null, isQuotaExceeded: null,
+        checkedIn: null, checkinPending: null, checkinNextAt: null,
+        lastCheckin: a.lastCheckin || null,
+        error: msg,
+        checkinError: msg,
+      });
+      const rows = await mapLimit(list, 4, async (a) => {
+        const r = await dl.bounded(async () => {
+          const raw = authStore.get(a.id);
+          // 出站代理（E 包收口补点）：额度/签到状态与对话同出口。配置非法
+          // 出错误行，不回退直连。
+          let agent = null;
+          try { agent = proxyAgent.getAgentFor(raw); } catch (e) {
+            return errRow(a, `出站代理配置错误: ${e.message}`);
+          }
+          // 管理端读接口不走聊天链路，拿的是落盘的 accessToken——过期不会
+          // 自动刷新，整页会变成「状态未查询」、签到也必然 401。一个账号只
+          // 换一次票（换票会轮换 refresh_token，拿旧对象重复换会失败）。
+          const fr = await fresh(raw);
+          if (fr.error) return errRow(a, fr.error);
+          const acc = fr.account;
+          const q = await session.fetchQuota(acc.accessToken, a.region, { agent });
+          // 订阅周期观察（P1-10）：fetchQuota 打的是 `/api/v2/quota/usage`，
+          // 它的响应体里若带周期边界（nextResetAt/expiresAt 一族）就顺手落盘。
+          // 失败不改状态——宁可这次不更新，也不因为一次网络抖动把周期清零。
+          try { require('../../qoder/period').observe(a.id, q.raw || q.data || null); }
+          catch (e) { /* 观察失败不影响额度结果 */ }
+          // 签到状态走**只读**的 /campaigns（不领取任何东西），与 TRAE 的
+          // checkedIn 同一口径。查失败给 null，不猜成「已签」或「未签」。
+          const ck = await session.checkinStatus(acc.accessToken, a.region, { agent });
+          return {
             id: a.id,
             nickname: a.nickname || a.uid || `账号 ${a.id}`,
             region: a.region,
             planName: a.planName || '',
-            userQuota: null, addOnQuota: null, orgResourcePackage: null, isQuotaExceeded: null,
-            checkedIn: null, checkinPending: null, checkinNextAt: null,
+            // 取不到时给 null，不补 0——0 会被读成「用完了」
+            userQuota: q.ok ? q.userQuota : null,
+            addOnQuota: q.ok ? q.addOnQuota : null,
+            // 团队共享额度池（团队号才有）。有效余额 = 套餐 + 可用共享池；
+            // cap=-1 表示不限量，界面按 unlimited 显示，不按数字比大小。
+            orgResourcePackage: q.ok ? q.orgResourcePackage : null,
+            isQuotaExceeded: q.ok ? q.isQuotaExceeded : null,
+            // null = 查不出来；true/false = 今日已签 / 未签
+            checkedIn: ck.ok ? ck.checkedIn : null,
+            /** 待领额度（还有 CLAIMABLE 的活动时） */
+            checkinPending: ck.ok ? ck.pending : null,
+            /** 下次可签时刻（活动 endAt，10:00 UTC+8 刷新） */
+            checkinNextAt: ck.ok ? ck.nextAt : null,
+            /** 上次签到时刻（本地记录；上游不提供） */
             lastCheckin: a.lastCheckin || null,
-            error: `出站代理配置错误: ${e.message}`,
-            checkinError: `出站代理配置错误: ${e.message}`,
-          });
-          continue;
-        }
-        // 管理端读接口不走聊天链路，拿的是落盘的 accessToken——过期不会
-        // 自动刷新，整页会变成「状态未查询」、签到也必然 401。一个账号只
-        // 换一次票（换票会轮换 refresh_token，拿旧对象重复换会失败）。
-        const fr = await fresh(raw);
-        if (fr.error) {
-          rows.push({
-            id: a.id,
-            nickname: a.nickname || a.uid || `账号 ${a.id}`,
-            region: a.region,
-            planName: a.planName || '',
-            userQuota: null, addOnQuota: null, orgResourcePackage: null, isQuotaExceeded: null,
-            checkedIn: null, checkinPending: null, checkinNextAt: null,
-            lastCheckin: a.lastCheckin || null,
-            error: fr.error,
-            checkinError: fr.error,
-          });
-          continue;
-        }
-        const acc = fr.account;
-        const q = await session.fetchQuota(acc.accessToken, a.region, { agent });
-        // 订阅周期观察（P1-10）：fetchQuota 打的是 `/api/v2/quota/usage`，
-        // 它的响应体里若带周期边界（nextResetAt/expiresAt 一族）就顺手落盘。
-        // 失败不改状态——宁可这次不更新，也不因为一次网络抖动把周期清零。
-        try { require('../../qoder/period').observe(a.id, q.raw || q.data || null); }
-        catch (e) { /* 观察失败不影响额度结果 */ }
-        // 签到状态走**只读**的 /campaigns（不领取任何东西），与 TRAE 的
-        // checkedIn 同一口径。查失败给 null，不猜成「已签」或「未签」。
-        const ck = await session.checkinStatus(acc.accessToken, a.region, { agent });
-        rows.push({
-          id: a.id,
-          nickname: a.nickname || a.uid || `账号 ${a.id}`,
-          region: a.region,
-          planName: a.planName || '',
-          // 取不到时给 null，不补 0——0 会被读成「用完了」
-          userQuota: q.ok ? q.userQuota : null,
-          addOnQuota: q.ok ? q.addOnQuota : null,
-          // 团队共享额度池（团队号才有）。有效余额 = 套餐 + 可用共享池；
-          // cap=-1 表示不限量，界面按 unlimited 显示，不按数字比大小。
-          orgResourcePackage: q.ok ? q.orgResourcePackage : null,
-          isQuotaExceeded: q.ok ? q.isQuotaExceeded : null,
-          // null = 查不出来；true/false = 今日已签 / 未签
-          checkedIn: ck.ok ? ck.checkedIn : null,
-          /** 待领额度（还有 CLAIMABLE 的活动时） */
-          checkinPending: ck.ok ? ck.pending : null,
-          /** 下次可签时刻（活动 endAt，10:00 UTC+8 刷新） */
-          checkinNextAt: ck.ok ? ck.nextAt : null,
-          /** 上次签到时刻（本地记录；上游不提供） */
-          lastCheckin: a.lastCheckin || null,
-          error: q.ok ? '' : (q.error || '查询失败'),
-          // 签到状态单独报：额度查得到、签到查不到时，界面不能把两者混成
-          // 一条「查询失败」，否则用户不知道自己点签到到底成没成。
-          checkinError: ck.ok ? '' : (ck.error || '签到状态查询失败'),
+            error: q.ok ? '' : (q.error || '查询失败'),
+            // 签到状态单独报：额度查得到、签到查不到时，界面不能把两者混成
+            // 一条「查询失败」，否则用户不知道自己点签到到底成没成。
+            checkinError: ck.ok ? '' : (ck.error || '签到状态查询失败'),
+          };
         });
-      }
+        if (r.ok) return r.value;
+        return errRow(a, r.timedOut ? '查询超时' : ((r.error && r.error.message) || '查询失败'));
+      });
       const known = rows.filter((r) => r.addOnQuota || r.userQuota);
       const sumAddOn = known.reduce((s, r) => s + ((r.addOnQuota && r.addOnQuota.remaining) || 0), 0);
       const sumUser = known.reduce((s, r) => s + ((r.userQuota && r.userQuota.remaining) || 0), 0);
@@ -628,6 +624,11 @@ const routes = [
           else if (Number.isFinite(hit.rate)) expected = hit.rate;
         }
       }
+      if (billingProbeInflight) {
+        return sendJSON(res, 409, { ok: false, error: '已有计费探针在跑，请稍候再试' });
+      }
+      billingProbeInflight = true;
+      try {
       const reqId = `billcheck_${Date.now().toString(36)}`;
       const startedAt = Date.now();
       try {
@@ -658,6 +659,9 @@ const routes = [
         elapsedMs: Date.now() - startedAt,
         note: 'ratio≈1 正常；≠1 不一定是改路由——错峰优惠与倍率元数据过期都会造成偏差，结合模型页的标称值人工判读。',
       });
+      } finally {
+        billingProbeInflight = false;
+      }
     },
   },
   {
@@ -674,15 +678,15 @@ const routes = [
         ? [authStore.get(id)].filter(Boolean)
         : authStore.findUsable().filter((a) => !region || regionOfAccount('qoder', a) === region);
       if (!list.length) return sendJSON(res, 200, { ok: false, error: '没有可用账号' });
-      const results = [];
-      for (const a of list) {
-        try {
-          const r = await qoder.checkin(a);
-          results.push({ id: a.id, nickname: a.nickname || a.uid || '', ...r });
-        } catch (e) {
-          results.push({ id: a.id, nickname: a.nickname || '', ok: false, error: e.message });
-        }
-      }
+      // 并发闸 + 每条超时 + 整体 60s 截止（审计 2026-12-28，#62）：每号已独立
+      // try/catch，这里加并发上限与整体超时，避免账号多时串行拖到浏览器超时。
+      const { mapLimit, deadline } = require('./bulk');
+      const dl = deadline(60000);
+      const results = await mapLimit(list, 4, async (a) => {
+        const r = await dl.bounded(() => qoder.checkin(a));
+        if (r.ok) return { id: a.id, nickname: a.nickname || a.uid || '', ...r.value };
+        return { id: a.id, nickname: a.nickname || '', ok: false, error: r.timedOut ? '签到超时' : ((r.error && r.error.message) || '签到失败') };
+      });
       // 审计（Q4）：签到是真实消耗/获取积分的动作，成败都留痕
       const okCount = results.filter((r) => r.ok).length;
       try { require('../auth').audit('admin', 'qoder_checkin', id || 'all', `${okCount}/${results.length}`); } catch (e) { /* 审计失败不影响结果 */ }

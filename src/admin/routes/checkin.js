@@ -174,7 +174,9 @@ const routes = [
         const web = require('../../dumate-web');
         upstream = { ok: 0, failed: 0, errors: [] };
         const backfill = [];
-        await Promise.all(raw.map(async (a) => {
+        // 并发上限（审计 2026-12-28，#98）：原先全量 Promise.all 打上游。
+        const { mapLimit } = require('./bulk');
+        await mapLimit(raw, 5, async (a) => {
           try {
             // 出站代理（E 包收口补点）：配置非法走 catch 记失败，不直连
             const info = await web.api.loginBonusInfo(a.cookie, { agent: web.agentFor(a) });
@@ -197,7 +199,7 @@ const routes = [
             upstream.failed += 1;
             upstream.errors.push({ id: a.id, error: e.message });
           }
-        }));
+        });
         ledger.appendMany(backfill);
       }
 

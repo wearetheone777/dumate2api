@@ -329,9 +329,10 @@ export interface QwBillingCheck {
 }
 
 export const qwenworkApi = {
-  /** 计费自检探针：发一个小请求，报实测成本（消耗真实额度，量级极小） */
+  /** 计费自检探针：发一个小请求，报实测成本（消耗真实额度，量级极小）。
+   *  POST（审计 2026-12-28）：GET 会被跨站导航/预取反复触发而真实扣费。 */
   billingCheck: (model: string) =>
-    client.get<QwBillingCheck>(`/qwenwork/billing-check?model=${encodeURIComponent(model)}`, { timeout: 120000 }),
+    client.post<QwBillingCheck>('/qwenwork/billing-check', { model }, { timeout: 120000 }),
   credits: () => client.get<QwCredits>('/qwenwork/credits'),
   daily: (days = 14) => client.get<{ days: number; rows: QwDailyRow[] }>(`/qwenwork/credits/daily?days=${days}`),
   models: () => client.get<{ models: QwModel[]; error: string }>('/qwenwork/models'),

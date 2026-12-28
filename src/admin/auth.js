@@ -52,6 +52,10 @@ async function verifyPwd(pwd, stored) {
   if (parts.length !== 4 || parts[0] !== 'scrypt') return false;
   const n = parseInt(parts[1], 10);
   if (!Number.isInteger(n) || n <= 0) return false;
+  // 只在合理区间内接受（审计 2026-12-28，admin-verified #9）：Node 对非 2 的幂
+  // 会抛 RangeError，超大 n 会吃满内存并拖垮 worker。要求 1024 ≤ n ≤ 8×N_COST
+  // 且为 2 的幂；非法一律按口令不匹配处理（不解释原因）。
+  if (n < 1024 || n > N_COST * 8 || (n & (n - 1)) !== 0) return false;
   const expectedHex = await offthread.run(
     SCRYPT_TASK,
     'scrypt',
@@ -211,15 +215,18 @@ function _pruneHits(now) {
   }
 }
 
+// ipHits 硬上限（审计 2026-12-28，admin-verified #6）：超过后不再处理新 IP，
+// 而不是整体 clear()——clear() 会在真洪峰下把**所有**已限流 IP 瞬间放行。
+const IP_HITS_CAP = 10000;
+
 function loginThrottled(ip) {
   const key = String(ip || '');
   const now = Date.now();
-  // 只清自己的窗口：攻击者每 IP 至多压 RATE_MAX 条记录，Map 增长可控；
-  // 超过阈值时整体清一次过期项兜底
-  if (ipHits.size > 5000) {
-    _pruneHits(now);
-    if (ipHits.size > 10000) ipHits.clear(); // 真洪峰：宁可限流失效也不无限吃内存
-  }
+  // 只清过期窗口，绝不整体清空。攻击者每 IP 至多压 RATE_MAX 条记录，
+  // Map 增长可控；真洪峰超过容量时只拒绝**新** IP，既有窗口原样保留。
+  if (ipHits.size > 5000) _pruneHits(now);
+  const known = ipHits.has(key);
+  if (!known && ipHits.size >= IP_HITS_CAP) return true; // 拒绝新 IP 登录，保既有节流
   const arr = (ipHits.get(key) || []).filter((t) => now - t < RATE_WINDOW_MS);
   if (arr.length) ipHits.set(key, arr);
   else ipHits.delete(key);
@@ -240,35 +247,47 @@ function _prune() {
   for (const k of keys.slice(0, keys.length - MAX_TRACKED)) delete fails[k];
 }
 
+// 失败锁定**按 IP 聚合**（审计 2026-12-28，admin-verified #5）：此前键是
+// `ip|username`，攻击者每换一个用户名就换一个计数桶，5 次锁定形同虚设。
+// 现在同一个 IP 所有用户名的失败并到一个计数里；用户名只作 detail 留痕。
+// （RATE_MAX/min 的 IP 级限流仍是第一道闸。）
+const failKey = (ip) => String(ip || '');
+
 function loginBlocked(ip, username) {
-  const rec = fails[`${ip}|${username || ''}`];
+  const key = failKey(ip);
+  const rec = fails[key];
   if (!rec || rec.n < MAX_FAILS) return false;
   if (Date.now() - rec.at > LOCK_SECONDS * 1000) {
-    delete fails[`${ip}|${username || ''}`];
+    delete fails[key];
     return false;
   }
   return true;
 }
 
 function lockRemaining(ip, username) {
-  const rec = fails[`${ip}|${username || ''}`];
+  const rec = fails[failKey(ip)];
   if (!rec || rec.n < MAX_FAILS) return 0;
   return Math.max(0, Math.ceil((LOCK_SECONDS * 1000 - (Date.now() - rec.at)) / 1000));
 }
 
 function recordFail(ip, username) {
-  const key = `${ip}|${username || ''}`;
+  const key = failKey(ip);
   const rec = fails[key];
   if (rec && Date.now() - rec.at > LOCK_SECONDS * 1000) {
-    fails[key] = { n: 1, at: Date.now() };
+    fails[key] = { n: 1, at: Date.now(), lastUser: username || '' };
   } else {
-    fails[key] = { n: (rec ? rec.n : 0) + 1, at: rec && rec.n >= MAX_FAILS ? rec.at : Date.now() };
+    fails[key] = {
+      n: (rec ? rec.n : 0) + 1,
+      at: rec && rec.n >= MAX_FAILS ? rec.at : Date.now(),
+      lastUser: username || '',
+    };
   }
   _prune();
 }
 
 function clearFail(ip, username) {
-  delete fails[`${ip}|${username || ''}`];
+  // 成功登录清掉该 IP 的全部失败计数（无论此前试过哪些用户名）
+  delete fails[failKey(ip)];
 }
 
 function audit(actor, action, target = '', detail = '') {

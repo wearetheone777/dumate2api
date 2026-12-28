@@ -90,3 +90,15 @@ test('entry 带 ch 字段；subscriber 收到的条目也带', () => {
   lb.push('log', ['[task] 从订阅者出口也能看到频道']);
   assert.strictEqual(got[0].ch, 'task');
 });
+
+// 审计 2026-12-28：脱敏补裸 JWT / AWS Access Key ID 形态
+test('isSensitive：无键名的裸 JWT 与 AKIA 被识别为敏感（整行丢弃）', () => {
+  const { isSensitive } = logbuffer;
+  // 裸 JWT：header.payload（eyJ 开头）
+  assert.strictEqual(isSensitive('got eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0'), true);
+  // AWS Access Key ID
+  assert.strictEqual(isSensitive('credential AKIAIOSFODNN7EXAMPLE used'), true);
+  // 普通正文不误伤
+  assert.strictEqual(isSensitive('eyJ not a jwt, just text'), false);
+  assert.strictEqual(isSensitive('normal log line'), false);
+});
