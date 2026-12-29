@@ -32,7 +32,7 @@ Claude Code ──── Anthropic ────────┼──→ DuMate2A
 - **零客户端依赖** —— 五条通道凭证均自持；千问与 Qoder 的签名是纯本地算法，WorkBuddy 的浏览器只是授权面，都不需要官方客户端常驻
 - **网关零第三方依赖** —— 只用 Node 内置模块（`playwright-core` 仅管理端浏览器登录器使用）
 - **深色控制台** —— 仪表盘、用量统计（含请求日志）、积分明细（含余额趋势与倍率账本）、模型管理、媒体与搜索、聊天测试台、运维（日志 + 告警 + 告警事件流水）、通道风控、数据管理（备份 + 存储）、账户管理（admin / viewer 双角色）
-- **签到与积分** —— 签到幂等、可定时、支持补签；签到失败会把上游业务码与已实测码的提示一并带出（如 410105 会提示该升级网关版本），不再只给一句「签到失败」；抽奖消耗不可逆，只留手动
+- **签到与积分** —— 签到幂等、可定时、支持补签；**搭子双端签到**（网页端 + PC 端各自独立、一次签到两端各出结果、按端记账，一端失败不连累另一端）；签到失败会把上游业务码与已实测码的提示一并带出（如 410105 会提示该升级网关版本），不再只给一句「签到失败」；抽奖消耗不可逆，只留手动。另有**搭子每日奖励**：分享广场奖励可一键/定时领取（幂等，按 `totalPoints` 差额记账）；新手引导只领「偏好已选完」的奖励——选择助手人设/风格/称呼/技能包属于用户操作，网关不代做，更早阶段会如实显示「需手动」
 - **账号迁移工具** —— 备份与还原、账号导入导出、五通道软删除回收站（30 天可恢复）
 - **失败面可诊断** —— 429 带来源标记（错误体 `source` + 响应头 `X-Dumate-Rate-Limit-Source` + 请求日志 `rate_limit_source`），一眼分清「上游限流」与「网关自己挡的」；客户端主动中断按 499 `client_cancelled` 单列（请求日志 `type=cancel`、用量统计 `cancelled` 桶），不混进失败率；上游长时间零字节时发 `102 Processing` 保活（流式默认开；非流式**默认关**——python 的 `http.client` → `urllib3` → `requests` 栈会把 102 当最终响应，需要时显式设 `DUMATE_INFO_KEEPALIVE_NONSTREAM=1` 才按 3 秒延迟窗口启用），避免分钟级等待被客户端/代理先掐断
 - **积分与告警可回溯** —— 余额趋势 + 倍率账本（实测倍率历史与漂移）；可开低频自动倍率重测（默认关，管理端打开，每账号每日有上限，漂移 ≥15% 触发 `rate_drift` 告警）；告警事件流水落 `data/alert-events.jsonl`（fired / silence / resolved 三种结局 + auto / manual 触发来源），告警恢复后仍能回看
@@ -42,7 +42,7 @@ Claude Code ──── Anthropic ────────┼──→ DuMate2A
 **方式一：下载发行包（推荐）**——[Releases](https://github.com/wearetheone777/dumate2api/releases) 里的 `dumate2api-v<版本>.zip` 解压即跑，只需本机有 **Node 18+**（前端已构建、唯一运行期依赖 `playwright-core` 已打进包，不需要 git / pnpm）：
 
 ```bash
-unzip dumate2api-v2.5.3.zip && cd dumate2api-v2.5.3
+unzip dumate2api-v2.5.4.zip && cd dumate2api-v2.5.4
 ./start.sh              # macOS / Linux（Windows 双击 start.bat）
 ```
 
@@ -89,7 +89,7 @@ curl http://127.0.0.1:9080/v1/chat/completions \
 
 `/health` 是 **liveness** 语义：只要进程在就回 200 且 `status:"ok"`。管理端全站暂停期间也一样——暂停的可见性是新增的 `gatewayPaused: true`（以及 `/v1` 数据面的 503 `service_paused`），`status` 刻意不跟着变，避免监控把「暂停」当成「进程死了」去重启。监控要告警暂停请自己读这个字段。
 
-**默认凭证来源是网页池**：网关启动时不探测、也不拉起桌面后端。要跑搭子通道，先在管理端「账号管理」登录一个网页账号（或粘贴 cookie）；想用桌面登录态则设 `DUMATE_DUMATE_SOURCE=auto`。千问 / TRAE / Qoder 走 OAuth；WorkBuddy 在「账号管理」页用「浏览器登录」（浏览器只是授权面，token 由上游签发），多账号每个账号各走一遍。全部无需官方客户端。
+**默认凭证来源是网页池**：网关启动时不探测、也不拉起桌面后端。要跑搭子通道，先在管理端「账号管理」登录一个网页账号、粘贴 cookie，或**上传 DuMate 客户端的 `auth.json` + `.cookie-key`**（Docker / 服务器上本机没有客户端时用后者，见下文 Docker 部署）；想用桌面登录态则设 `DUMATE_DUMATE_SOURCE=auto`。千问 / TRAE / Qoder 走 OAuth；WorkBuddy 在「账号管理」页用「浏览器登录」（浏览器只是授权面，token 由上游签发），多账号每个账号各走一遍。全部无需官方客户端。
 
 **管理端界面需要先构建前端**（`web/dist` 不进仓库）：
 
@@ -127,7 +127,8 @@ docker compose logs | grep -A3 "初始管理员"   # 首次启动的管理员口
 
 - 数据（凭证、埋点、密钥）在 named volume `dumate2api-data`，升级镜像不丢；**凭证敏感，不要导出、不要打进镜像**
 - 容器内可用：五条通道全部功能 + 管理端。搭子走网页凭证；千问 / TRAE / Qoder 走 OAuth；WorkBuddy 走浏览器授权（服务端轮询）——点授权链接后用服务端轮询拿 token，容器内照常可用（`src/workbuddy/login.js` 的 `startLogin` / `pollLogin`）
-- 容器内不可用：Windows 桌面后端链路（`DUMATE_DUMATE_SOURCE=auto` 无意义）；搭子「浏览器登录」抓 cookie（需要本机浏览器，改用「粘贴 cookie」）
+- **搭子账号三种进法**：粘贴 cookie（最省事）、浏览器登录（需本机浏览器）或**上传 `auth.json` + `.cookie-key`**——后者专为 Docker / 服务器准备：在装了 DuMate 客户端的机器上取 `%APPDATA%\qianfan-desktop-app\auth.json` 与同目录隐藏文件 `.cookie-key`，到管理端「账号管理 → 添加账号 → 桌面端直读」下方选择这两个文件上传即可（同 bceAccountId 更新、不重复新建；响应与审计不回显 cookie）。同一页面还有**桌面 auth.json 变化自动续 cookie** 的开关（默认关，只更新已有账号）
+- 容器内不可用：Windows 桌面后端链路（`DUMATE_DUMATE_SOURCE=auto` 无意义）；搭子「浏览器登录」抓 cookie（需要本机浏览器，改用「粘贴 cookie」或上传 auth.json）
 
 ## 五条通道
 
@@ -208,7 +209,7 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 
 | 端点 | 通道 |
 |---|---|
-| `POST /v1/images/generations` · `/v1/audio/speech` · `/v1/videos/generations` | 搭子（生图 / TTS / 视频，异步任务自动轮询）。生图支持**参考图（图生图）**：`image_urls` 传 dataURL 或 BOS 预签名 URL 均可（2026-12-29 真机探针两条路都通） |
+| `POST /v1/images/generations` · `/v1/images/edits` · `/v1/audio/speech` · `/v1/videos/generations` | 搭子（生图 / TTS / 视频，异步任务自动轮询）。生图支持**参考图（图生图）**：`image_urls` 传 dataURL 或 BOS 预签名 URL 均可（2026-12-29 真机探针两条路都通）；**OpenAI 标准 `POST /v1/images/edits` 也可用**——`multipart/form-data` 传 `image`（可多张）+ `prompt`，网关把图片字节转 dataURL 后走同一生图链路（见下） |
 | `POST /v1/search/web` · `/v1/search/images` · `/v1/voice/polish` · `/v1/files/upload` | 千问（联网搜索 / 图搜 / 语音润色 / 附件上传） |
 | `POST /v1/search/agenttool` · `/v1/webfetch` · `/v1/embeddings` | WorkBuddy（工具面） |
 | `POST /v1/audio/transcriptions` | **双通道**：`model` 以 `dumate-asr` / `dumate:` 开头走搭子 ASR，其余（缺省、`whisper-1`）仍走 WorkBuddy——保持既有调用方零改动 |
@@ -218,6 +219,7 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 **参考图（图生图）怎么用**（两条路 2026-12-29 都真机验过）：
 - **媒体页**：生图卡「选择参考图」→「上传参考图」，拿到 BOS 预签名 URL（缩略图可确认）→ 填提示词「生成」，该 URL 自动作为 `image_urls` 传入。上传不计费，生成才计费。
 - **API**：`POST /v1/images/generations` 带 `image_urls: ["data:image/png;base64,..."]`（**直接贴 dataURL，最省事**）或 `["https://<BOS 预签名 URL>"]`；两种都原样透传，**不需要先上传**。
+- **标准 OpenAI SDK**：`POST /v1/images/edits`（`multipart/form-data`，字段 `image`（可多张，`image[]` 也认）、`prompt`、`model`、`n`、`size`、`response_format`）——图片字节直接进请求体，网关按**魔数**校验 PNG/JPEG/WEBP 后转 dataURL 喂给生图链路，回 `{created, data:[{url}|{b64_json}]}`。只支持搭子生图模型（`dumate-image*` / 无前缀 / `dall-e-2` 等标准 OpenAI 名都归搭子）；`qwen/`、`traework/` 等其它通道前缀如实 400，不静默回落。`mask` 不支持（上游无遮罩能力，给了会 400）。
 
 ## 管理端
 

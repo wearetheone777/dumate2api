@@ -9,6 +9,7 @@
 | 事项 | 现状与阻塞 | 入口 |
 |---|---|---|
 | **能力扩展池**（逐条单独立项，不在当前批次） | 视频分镜 / 首尾帧（`video_elements/async`）、MCP connector 写入侧、IM 桥、记忆库、云端 Agent SSE、企业版（无企业账号无法验证）、新号福利/兑换码（ToS 风险，需单独决策） | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-7 |
+| **搭子双端签到的「多 300」真机复测（P45，2026-12-29）** | 双端签到已实现（网页端 + PC 端各出结果、按端记账，见 `docs/LANDING-2026-12-29-P45.md`），但真机验收当天两个账号两端都 `has_issued=true`：服务端 00:00 自动发一笔 500 分 `login_bonus`，对已领端补发 PC POST 余额差额为 0。**需在某端 `has_issued=false` 的日子**跑 `node test/probe-dumate-dual-checkin.js --yes` 记录两端 `totalPoints` 差额，确认社区所说「网页端 200 + PC 端 300」是否成立；若服务端恒自动发 500 且两端 claim 均 no-op，则双端收益是可观测性而非多加 300，**owner 2026-12-29 拍板：保留双端动作，每天两端各打一次**；等 `has_issued=false` 的日子复跑探针再定去留 | `src/dumate-web.js` 的 `pcLoginBonusInfo`/`pcClaimLoginBonus`；`test/probe-dumate-dual-checkin.js` |
 
 ## 已知缺口（有代码证据，暂无法离线闭环）
 
@@ -20,10 +21,20 @@
 | 需要官方机器身份的端点 | 订阅周期 `/algo/api/v3/user/status`、隐藏推理模型 —— device flow 账号不带 machine_id/machine_token，需真实指纹 | `CLAUDE.md`「调研缓办清单」 |
 | 平台能力边界 | TRAE `remote.js` / `solo.js` 两条子链路图像仍是占位降级；千问办公图像为文本槽占位（Qoder 已走 `imageUrls`） | `README.md` 图像输入说明 |
 | 9084 `sendJSON` 在 `headersSent` 后静默 return | P21 查证：当前**不可达**（所有上游失败出口都在发头之前判定，已发头后的收尾走 `safeEnd`），但若将来在发头后新增出口，表现会是「连接挂住」而不是抛错（9080 的同名函数在这种情况下会抛 `ERR_HTTP_HEADERS_SENT`，P16-3 已为此加了 `safeSendErrorJSON`）。本批不改，只登记 | `src/web-gateway.js` 的 `sendJSON` |
+| **搭子每日奖励的两条真机路径待复测（P47，2026-12-29）** | 分享广场 claim 当天返回 `rewardCount=0`（无可领），未观测到「+10 入账」；新手引导 `progress/action` 未真机执行（偏好选择不代做，账号 stage 也未到 `start_task`）。**需在有可领分享奖励的日子**跑 `node test/probe-dumate-rewards.js --yes`，并另找一个 `stage=start_task` 的账号验证「action → status=completed → totalPoints 差额」。本轮真机预算记账有失误（管道截断可能导致 6→9 次），见 `docs/LANDING-2026-12-29-P47.md` §4 | `src/dumate-rewards.js`；`test/probe-dumate-rewards.js` |
+| **P47 真机探针的预算纪律** | 探针输出**不要用 `| head` 截断**：EPIPE 发生前脚本可能已把后续写请求发出，事后无法证明请求数。以后一律 `> 文件` 再查看 | `test/probe-dumate-rewards.js` |
 
-## 本地领先远端（未推送）
+## 已具备能力（登记，非待办）
 
-- **当前（2026-12-27，v2.5.1 已发布）**：PR #36 已合入 `main`（合并提交 `91f4e9e`），tag `v2.5.1` 已推、Release 已出包（`dumate-v2.5.1.zip` + `.sha256`）。本地 `develop` 已 `--ff-only` 快进到 `91f4e9e`，**与 `origin/main` 双向 0 差异（已并流）**；相对 `origin/develop`（`b094666`）领先 **108** 个提交——`origin/develop` 未随本次发版更新，要不要补推待 owner 明确点头。原先「只在本地」的三批（P27 / P28 / P29）、发版提交与 P30 发版候选都已随 v2.5.1 发布，不再有未发布的本地内容。
+- **搭子每日奖励（P47，2026-12-29）**：分享广场每日奖励可一键/随自动签到领取，
+  新手引导只领 `start_task` 之后的奖励；按 `totalPoints` 差额记账、`daily-rewards.jsonl`
+  按天幂等；管理端有手动入口与批量明细。能自动/需手动的边界见
+  `docs/LANDING-2026-12-29-P47.md` §0。**不是待办**，除非 owner 决定让用户在管理端
+  显式选择新手引导偏好（当前刻意不代选）。
+
+## 本地与远端同步状态
+
+- **当前（2026-12-29，v2.5.3 已发布）**：`develop`（@ `de4dd3b`，PR #42 合并提交）与 `main` **已一致**——v2.5.3 已发布（tag `v2.5.3`、Release 出包 `dumate-v2.5.3.zip` + `.sha256`），**没有「本地领先远端」的待推内容**。本批 P44（发版 Release 正文自动化）在工作树分支 `feat/p44-20261229` 上，尚未合并回 `develop`，等 owner 点头后再并流。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ### 历史：v2.5.1 发布前的领先记录（保留原文，数字是当时的）
@@ -40,6 +51,8 @@
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 
 ## 已收口（本文件登记，不再重复做）
+- **G4：管理端上传 auth.json + .cookie-key 导入账号 + 桌面 Cookie 自动同步（2026-12-29，P48，owner 拍板）**：Docker/服务器部署此前只能靠本机路径或手动粘贴。新增 `POST /api/admin/accounts/import-auth`（JSON 体：`auth` 文本/对象 + `cookieKey` base64；复用 `auth-import` 解密，同 bceAccountId 更新不重复新建；400 `cookie_key_required`/`invalid_cookie_key`/`decrypt_failed`/`invalid_auth_json`，413 走路由 `maxBody`）；新增 `src/desktop-auth-sync.js`（默认关，按 auth.json mtime 只续已有账号 cookie，不新增）与管理端点 `GET/POST /accounts/desktop-sync` + `/run`。响应/审计不含 cookie；顺带修 `accounts.cookieSummary.has_bduss` 曾外传整条 BDUSS 的既有泄露。详见 docs/LANDING-2026-12-29-P48.md。
+- **OpenAI 标准 `/v1/images/edits`（multipart 参考图生图）（2026-12-29，P46，owner 拍板 OSS P0 三项之一）**：标准 OpenAI SDK 的 `images.edits()` 之前打不通本项目（旧 `/v1/images/generations` 只认 JSON + 私有 `image_urls`）。落地 `POST /v1/images/edits`：`multipart/form-data`（`image` 可多张 + `prompt` + `model`/`n`/`size`/`response_format`）→ 图片字节按魔数校验 PNG/JPEG/WEBP → 转 dataURL 喂现有 `media.generateImage`（复用 P42 A 路，未重写生图链路、未新增 BOS 上传）→ 回 `{created, data:[{url}|{b64_json}]}`。鉴权/配额/通道约束沿用统一鉴权段；只支持搭子生图，其它通道前缀如实 400 不静默回落；`mask` 不支持（400）。`src/media-edits.js` + `src/server.js` 路由/鉴权分支；`test/unit/media-edits.test.js` 21 项；真机 1 次计费生图 200。详见 docs/LANDING-2026-12-29-P46.md。**后续（未做）：`/v1/images/generations` 是否也接受 multipart、edits 的 `mask` 能力、多图参考的上游支持度未测。**
 - **生图参考图（图生图）BOS 上传（2026-12-29，P42，owner 拍板）**：原「能力扩展池」条目收口。真机探针按「先判最便宜的路」顺序走完两条路：**A 路成立**——`image_generate_v3` 的 `imageUrls` 直接接受 dataURL（`data:image/...;base64,...`），1 次真机生图即通，**无需 BOS 即可用**；**B 路同样端到端可用**——`sessionToken` → BOS PUT 图片 → 预签名 GET URL → 生图，复用 ASR P1-4 的签名机制（`src/media-bos.js`，不重复造第二套签名）。落地：管理端 `POST /api/admin/media/reference-image`（admin-only、魔数白名单、400/413/415/503/401/502 错误码明确）+ 媒体页参考图上传最小交互；生图调用方传 dataURL 或 BOS URL 都直接透传（不自动上传，A 路已是最便宜路径）。详见 docs/LANDING-2026-12-29-P42.md。
 - **P25 五秒残余窗口（2026-12-29 拍板：不修）**：`/v1/usage` 的额度视图已是「`key-quota.json` 落盘账本 + 本进程 pending」，跨进程偏低已消除；残余只影响**显示**——另一进程 `src/key-quota.js:24` 的 `FLUSH_MS = 5000` 防抖周期内还没落盘的增量看不到，而限额执行走各自进程内视图，不受该窗口影响。owner 决定**保持现状**：`quota_note` 里的偏差说明保留，不引入 IPC/共享内存（收益是让一个自查数字精确 5 秒，成本是新的一条跨进程依赖与故障面）。详见 docs/LANDING-2026-12-25-P25.md。
 - **倍率自动重测的默认值（2026-12-28 拍板）**：保持**出厂关闭**、漂移阈值 15% 不变。理由：探针本身是计费请求，等真实有人被烧到再开；开启路径与日上限已在 P1-2 落地，需要时管理端一键打开。

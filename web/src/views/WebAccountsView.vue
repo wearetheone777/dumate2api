@@ -49,6 +49,11 @@
           <a-button v-if="!readonly" :loading="checkingAll" :disabled="!enabledCount" @click="checkinAll">
             一键签到
           </a-button>
+          <!-- 每日奖励（2026-12-29 P47）：分享广场可自动领；新手引导只领
+               「已就绪」的奖励，偏好选择仍需用户在客户端完成 -->
+          <a-button v-if="!readonly" :loading="rewardingAll" :disabled="!enabledCount" @click="rewardAll">
+            一键领每日奖励
+          </a-button>
           <AccountTransferCard v-if="!readonly" @imported="load" />
           <a-button v-if="!readonly" type="primary" size="small" @click="openAdd">添加账号</a-button>
         </a-space>
@@ -106,8 +111,15 @@
             <div class="mt-3 grid grid-cols-2 gap-2 text-sm">
               <div>
                 <div class="text-xs text-slate-400">今日签到</div>
-                <div>
-                  <a-tag :color="checkinColor(a.checkin.last_result)">
+                <div class="flex flex-col gap-1">
+                  <!-- 双端签到（2026-12-29 P45）：网页端与 PC 端各一行，各自独立 -->
+                  <a-tag v-if="a.checkin.ends" :color="checkinColor(a.checkin.ends.web.last_result)">
+                    网页端 · {{ checkinText(a.checkin.ends.web.last_result) }}
+                  </a-tag>
+                  <a-tag v-if="a.checkin.ends" :color="checkinColor(a.checkin.ends.pc.last_result)">
+                    PC 端 · {{ checkinText(a.checkin.ends.pc.last_result) }}
+                  </a-tag>
+                  <a-tag v-else :color="checkinColor(a.checkin.last_result)">
                     {{ checkinText(a.checkin.last_result) }}
                   </a-tag>
                 </div>
@@ -124,11 +136,24 @@
                 <div class="text-xs text-slate-400">抽奖次数</div>
                 <div class="num">{{ a.lottery.remaining ?? '—' }}</div>
               </div>
+              <div>
+                <div class="text-xs text-slate-400">每日奖励</div>
+                <div class="text-xs leading-5">
+                  <a-tag v-if="a.rewards?.share" size="small" :color="rewardColor(a.rewards.share)">
+                    分享 {{ rewardShort(a.rewards.share) }}
+                  </a-tag>
+                  <a-tag v-if="a.rewards?.newbie" size="small" :color="rewardColor(a.rewards.newbie)">
+                    引导 {{ rewardShort(a.rewards.newbie) }}
+                  </a-tag>
+                  <span v-if="!a.rewards" class="text-slate-400">—</span>
+                </div>
+              </div>
             </div>
 
             <div class="mt-3 flex flex-wrap gap-1">
               <a-button size="small" :loading="busy[a.id]" @click="refreshStatus(a)">刷新</a-button>
               <a-button v-if="!readonly" size="small" :loading="busy[a.id]" @click="checkin(a)">签到</a-button>
+              <a-button v-if="!readonly" size="small" :loading="busy[a.id]" @click="reward(a)">领奖励</a-button>
               <a-popconfirm v-if="!readonly" title="确定用掉一次抽奖机会？" @confirm="draw(a)">
                 <a-button size="small" :loading="busy[a.id]" :disabled="!a.lottery.remaining">抽奖</a-button>
               </a-popconfirm>
@@ -217,6 +242,20 @@
         <template #description>
           <ul class="pl-4 mb-0 text-xs">
             <li v-for="(l, i) in checkinDetail" :key="i">{{ l }}</li>
+          </ul>
+        </template>
+      </a-alert>
+
+      <a-alert
+        v-if="rewardDetail.length"
+        :type="rewardDetail.some((l) => l.includes('失败')) ? 'warning' : 'success'"
+        show-icon
+        class="mb-3"
+        message="最近一次批量领取每日奖励（逐账号）"
+      >
+        <template #description>
+          <ul class="pl-4 mb-0 text-xs">
+            <li v-for="(l, i) in rewardDetail" :key="i">{{ l }}</li>
           </ul>
         </template>
       </a-alert>
@@ -527,6 +566,68 @@
           <div v-if="desktopImportResult" class="text-xs mt-2" :class="desktopImportResult.ok ? 'text-emerald-600' : 'text-red-600'">
             {{ desktopImportResult.text }}
           </div>
+
+          <a-divider class="my-4">Docker / 服务器部署：上传 auth.json</a-divider>
+          <a-alert type="info" show-icon class="mb-3">
+            <template #message>本机没有 DuMate 客户端时，上传客户端目录里的两个文件</template>
+            <template #description>
+              <div>
+                选 <code>auth.json</code> 与同目录的隐藏文件 <code>.cookie-key</code>
+                （Windows 里需先在资源管理器开启「显示隐藏的项目」）。
+              </div>
+              <div class="mt-1">
+                后端用 <code>.cookie-key</code> 解密，<b>按 bceAccountId 更新已有账号</b>，不会重复新建；
+                上传内容只在内存里处理、不落额外文件，响应与审计不回显 cookie。
+              </div>
+            </template>
+          </a-alert>
+          <div class="grid gap-3 md:grid-cols-2">
+            <div>
+              <div class="text-xs text-slate-400 mb-1">auth.json</div>
+              <a-upload :show-upload-list="false" accept=".json,application/json" :before-upload="onAuthFile">
+                <a-button size="small" :disabled="readonly">选择 auth.json</a-button>
+              </a-upload>
+              <div class="text-xs text-slate-400 mt-1">{{ authFileName || '未选择' }}</div>
+            </div>
+            <div>
+              <div class="text-xs text-slate-400 mb-1">.cookie-key（二进制，按 base64 上传）</div>
+              <a-upload :show-upload-list="false" accept="*" :before-upload="onCookieKeyFile">
+                <a-button size="small" :disabled="readonly">选择 .cookie-key</a-button>
+              </a-upload>
+              <div class="text-xs text-slate-400 mt-1">{{ cookieKeyFileName || '未选择' }}</div>
+            </div>
+          </div>
+          <a-button
+            type="primary"
+            class="mt-3"
+            :loading="authUploading"
+            :disabled="readonly || !authText || !cookieKeyB64"
+            @click="uploadAuth"
+          >
+            上传并导入
+          </a-button>
+          <div v-if="authUploadResult" class="text-xs mt-2" :class="authUploadResult.ok ? 'text-emerald-600' : 'text-red-600'">
+            {{ authUploadResult.text }}
+          </div>
+
+          <a-divider class="my-4">本机 auth.json 变化后自动续 cookie（默认关）</a-divider>
+          <div class="flex flex-wrap items-center gap-2">
+            <label class="flex items-center gap-2">
+              <span class="text-xs">启用自动同步</span>
+              <a-switch v-model:checked="syncEnabled" size="small" :disabled="readonly" />
+            </label>
+            <a-input
+              v-model:value="syncDir"
+              size="small"
+              aria-label="auth.json 目录"
+              placeholder="留空=默认 %APPDATA%\qianfan-desktop-app"
+              style="max-width: 320px"
+              :disabled="readonly"
+            />
+            <a-button size="small" :loading="syncSaving" :disabled="readonly" @click="saveSync">保存</a-button>
+            <a-button size="small" :loading="syncRunning" :disabled="readonly" @click="runSyncNow">立即同步</a-button>
+          </div>
+          <div class="text-xs text-slate-400 mt-1">{{ syncInfoText }}</div>
         </a-tab-pane>
       </a-tabs>
     </a-modal>
@@ -554,20 +655,67 @@
                「未签到 / 正常 / 0 次」，把一次读取故障说成结论。 -->
           <a-alert v-if="detail.checkin?.error" type="warning" show-icon class="mb-4"
             :message="`签到数据读取失败：${detail.checkin.error}`" />
-          <a-descriptions v-else title="签到" :column="2" size="small" bordered class="mb-4">
-            <a-descriptions-item label="今日状态">
+          <a-descriptions v-else title="签到（双端）" :column="2" size="small" bordered class="mb-4">
+            <a-descriptions-item label="网页端">
               <a-tag :color="detail.checkin.has_issued ? 'green' : 'orange'">
                 {{ detail.checkin.has_issued ? '已签到' : '未签到' }}
               </a-tag>
+              <span class="ml-2 text-xs text-slate-400">
+                累计 {{ detail.checkin.total_times ?? '—' }} 次 ·
+                本月 {{ detail.checkin.sign_in_days?.length ?? 0 }} 天 ·
+                {{ detail.checkin.month_points ?? '—' }} 积分
+              </span>
             </a-descriptions-item>
-            <a-descriptions-item label="累计签到">
-              {{ detail.checkin.total_times ?? '—' }} 次
+            <a-descriptions-item label="PC 端">
+              <template v-if="detail.checkin.pc && !detail.checkin.pc.error">
+                <a-tag :color="detail.checkin.pc.has_issued ? 'green' : 'orange'">
+                  {{ detail.checkin.pc.has_issued ? '已签到' : '未签到' }}
+                </a-tag>
+                <span class="ml-2 text-xs text-slate-400">
+                  累计 {{ detail.checkin.pc.total_times ?? '—' }} 次 ·
+                  本月 {{ detail.checkin.pc.sign_in_days?.length ?? 0 }} 天 ·
+                  {{ detail.checkin.pc.month_points ?? '—' }} 积分
+                </span>
+              </template>
+              <span v-else class="text-xs text-slate-400">
+                {{ detail.checkin.pc?.error || '未查询' }}
+              </span>
             </a-descriptions-item>
-            <a-descriptions-item label="本月已签">
-              {{ detail.checkin.sign_in_days?.length ?? 0 }} 天
+          </a-descriptions>
+
+          <!-- 每日奖励（2026-12-29 P47）：本地账本只覆盖「本系统领到的」；
+               在客户端里直接领过的不在这里，必须如实说明 -->
+          <a-descriptions title="每日奖励（分享广场 / 新手引导）" :column="2" size="small" bordered class="mb-4">
+            <a-descriptions-item label="今天已入账">
+              <template v-if="detail.rewards?.today?.length">
+                <a-tag v-for="(r, i) in detail.rewards.today" :key="i" :color="r.kind === 'share' ? 'green' : 'purple'">
+                  {{ r.kind === 'share' ? '分享广场' : '新手引导' }}
+                  {{ r.points == null ? '积分未知' : `+${r.points}` }}
+                </a-tag>
+              </template>
+              <span v-else class="text-xs text-slate-400">
+                没有记录（本系统今日未领；在客户端里领的看不到）
+              </span>
             </a-descriptions-item>
-            <a-descriptions-item label="本月获得">
-              {{ detail.checkin.month_points ?? '—' }} 积分
+            <a-descriptions-item label="最近一次结果">
+              <template v-if="detail.rewards?.last?.last_at">
+                <div class="text-xs">
+                  {{ fmtTime(detail.rewards.last.last_at) }}
+                </div>
+                <div v-if="detail.rewards.last.share" class="text-xs">
+                  分享广场：{{ rewardShort(detail.rewards.last.share) }}
+                  <span v-if="detail.rewards.last.share.error" class="text-slate-400">
+                    · {{ detail.rewards.last.share.error }}
+                  </span>
+                </div>
+                <div v-if="detail.rewards.last.newbie" class="text-xs">
+                  新手引导：{{ rewardShort(detail.rewards.last.newbie) }}
+                  <span v-if="detail.rewards.last.newbie.error" class="text-slate-400">
+                    · {{ detail.rewards.last.newbie.error }}
+                  </span>
+                </div>
+              </template>
+              <span v-else class="text-xs text-slate-400">—</span>
             </a-descriptions-item>
           </a-descriptions>
 
@@ -697,7 +845,11 @@ import QoderAccounts from '@/components/qoder/QoderAccounts.vue'
 import WorkBuddyAccounts from '@/components/workbuddy/WorkBuddyAccounts.vue'
 import SessionBrowser from '@/components/SessionBrowser.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
-import type { WebAccount, AccountStatus, PoolData, PoolAccount } from '@/api/webaccounts'
+import type {
+  WebAccount, AccountStatus, PoolData, PoolAccount, CheckinEndResult,
+  AuthUploadResult, DesktopSyncInfo, DesktopSyncState,
+} from '@/api/webaccounts'
+import { rewardShort, rewardColor, rewardLine } from '@/utils/dailyRewards'
 import { isAdmin } from '@/stores/auth'
 import { fmtNum, fmtTime } from '@/utils/format'
 import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS, pageCount, clampPage, pageSlice } from '@/utils/paging'
@@ -776,6 +928,9 @@ const lastRun = ref('')
 const taskRunDetail = ref<string[]>([])
 // 最近一次批量签到的逐条明细：失败原因与「今日已签」不能只停在 toast 里
 const checkinDetail = ref<string[]>([])
+// 每日奖励（2026-12-29 P47）：批量领取的逐账号明细 + 在途标记
+const rewardingAll = ref(false)
+const rewardDetail = ref<string[]>([])
 
 // 任务执行历史列表已移走（并入「积分明细 → 操作流水」），这里只保留
 // 本次跑完的即时反馈。用户切到积分明细时会重新拉取，本页不再持有那份列表。
@@ -1126,8 +1281,15 @@ function openAdd() {
   form.cookie = ''
   verifyResult.value = null
   loginSession.value = null
+  authText.value = ''
+  authFileName.value = ''
+  cookieKeyB64.value = ''
+  cookieKeyFileName.value = ''
+  authUploadResult.value = null
   addOpen.value = true
   stopPoll()
+  // 自动同步配置是管理员面：viewer 读不到，也不该在弹窗里冒错
+  if (!readonly.value) void loadSync()
 }
 
 // 轮询登录状态。后端在检测到 cookie 时会直接落库，前端只需展示结果。
@@ -1342,6 +1504,163 @@ async function importDesktop() {
   }
 }
 
+// ── 上传 auth.json（Docker / 服务器，P48）──
+// 文件只在浏览器里读成文本 / base64，随 JSON 发给后端；后端不落额外文件，
+// 响应里也只有计数与账号对外形状（cookie 已被 toPublic 抹掉）。
+const authText = ref('')
+const authFileName = ref('')
+const cookieKeyB64 = ref('')
+const cookieKeyFileName = ref('')
+const authUploading = ref(false)
+const authUploadResult = ref<{ ok: boolean; text: string } | null>(null)
+
+function fileToText(f: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader()
+    r.onload = () => resolve(String(r.result || ''))
+    r.onerror = () => reject(r.error)
+    r.readAsText(f)
+  })
+}
+
+function fileToBase64(f: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader()
+    r.onload = () => {
+      const bytes = new Uint8Array(r.result as ArrayBuffer)
+      let bin = ''
+      // .cookie-key 只有 32 字节；分块只是防将来误选大文件时爆栈
+      for (let i = 0; i < bytes.length; i += 8192) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + 8192))
+      }
+      resolve(btoa(bin))
+    }
+    r.onerror = () => reject(r.error)
+    r.readAsArrayBuffer(f)
+  })
+}
+
+async function onAuthFile(f: File) {
+  try {
+    authText.value = await fileToText(f)
+    authFileName.value = f.name
+    authUploadResult.value = null
+  } catch (e: any) {
+    message.error(errText(e, '读取 auth.json 失败'))
+  }
+  return false
+}
+
+async function onCookieKeyFile(f: File) {
+  try {
+    cookieKeyB64.value = await fileToBase64(f)
+    cookieKeyFileName.value = f.name
+    authUploadResult.value = null
+  } catch (e: any) {
+    message.error(errText(e, '读取 .cookie-key 失败'))
+  }
+  return false
+}
+
+async function uploadAuth() {
+  if (readonly.value) return
+  if (authUploading.value) return
+  if (!authText.value || !cookieKeyB64.value) return
+  authUploading.value = true
+  authUploadResult.value = null
+  try {
+    const { data: r } = await client.post<AuthUploadResult>('/accounts/import-auth', {
+      auth: authText.value,
+      cookieKey: cookieKeyB64.value,
+      all: desktopImportAll.value,
+      ...(form.name ? { name: form.name } : {}),
+    })
+    const errs = (r.profiles || []).filter((x) => x.status === 'failed')
+    authUploadResult.value = {
+      ok: (r.failed || 0) === 0,
+      text: `共 ${r.total} 个 profile：新增 ${r.created}，更新 ${r.updated}，未变 ${r.unchanged}，失败 ${r.failed}`
+        + (errs.length ? `（${errs.map((x) => `${x.name || x.profile_id}: ${x.error}`).join('；')}）` : ''),
+    }
+    if (r.created || r.updated) message.success(`已导入：新增 ${r.created} / 更新 ${r.updated}`)
+    else if (r.failed) message.warning('没有账号被导入，见下方原因')
+    else message.info('账号 cookie 与上传内容一致，无需更新')
+    await load()
+  } catch (e: any) {
+    const msg = errText(e, '上传导入失败')
+    authUploadResult.value = { ok: false, text: msg }
+    message.error(msg)
+  } finally {
+    authUploading.value = false
+  }
+}
+
+// ── 桌面 auth.json 自动同步（P48，默认关）──
+const syncEnabled = ref(false)
+const syncDir = ref('')
+const syncLast = ref<DesktopSyncState | null>(null)
+const syncSaving = ref(false)
+const syncRunning = ref(false)
+// 读取失败时盖住默认文案（computed 不能赋值，单独留一格）
+const syncInfoTextOverride = ref('')
+const syncInfoText = computed(() => {
+  if (syncInfoTextOverride.value) return syncInfoTextOverride.value
+  if (!syncLast.value) return '还没有同步过（开启后每 5 分钟检查一次 auth.json 的修改时间）'
+  const l = syncLast.value
+  return `上次检查 ${fmtTime(l.at)}：更新 ${l.updated} / 未变 ${l.unchanged} / 未导入 ${l.not_imported} / 失败 ${l.failed}`
+})
+
+async function loadSync() {
+  try {
+    const { data } = await client.get<DesktopSyncInfo>('/accounts/desktop-sync')
+    syncEnabled.value = !!data.enabled
+    syncDir.value = data.dir || ''
+    syncLast.value = data.last || null
+    syncInfoTextOverride.value = ''
+  } catch (e: any) {
+    syncInfoTextOverride.value = errText(e, '自动同步配置读取失败')
+  }
+}
+
+async function saveSync() {
+  if (readonly.value) return
+  if (syncSaving.value) return
+  syncSaving.value = true
+  try {
+    const { data } = await client.post<DesktopSyncInfo>('/accounts/desktop-sync', {
+      enabled: syncEnabled.value,
+      dir: syncDir.value.trim(),
+    })
+    syncEnabled.value = !!data.enabled
+    syncDir.value = data.dir || ''
+    syncLast.value = data.last || null
+    syncInfoTextOverride.value = ''
+    message.success(data.enabled ? '自动同步已开启' : '自动同步已关闭')
+  } catch (e: any) {
+    // 保存失败把开关退回原状态：停在用户点的位置会被读成「已生效」
+    syncEnabled.value = !syncEnabled.value
+    message.error(errText(e, '保存失败'))
+  } finally {
+    syncSaving.value = false
+  }
+}
+
+async function runSyncNow() {
+  if (readonly.value) return
+  if (syncRunning.value) return
+  syncRunning.value = true
+  try {
+    const { data } = await client.post<any>('/accounts/desktop-sync/run', {})
+    syncLast.value = { at: data.at, mtimeMs: data.mtimeMs, dir: data.dir, updated: data.updated, unchanged: data.unchanged, not_imported: data.not_imported, failed: data.failed }
+    syncInfoTextOverride.value = ''
+    message.success(`同步完成：更新 ${data.updated} / 未变 ${data.unchanged} / 未导入 ${data.not_imported} / 失败 ${data.failed}`)
+    if (data.updated) await load()
+  } catch (e: any) {
+    message.error(errText(e, '立即同步失败（先确认开关旁目录下确有 auth.json 与 .cookie-key）'))
+  } finally {
+    syncRunning.value = false
+  }
+}
+
 async function toggle(a: WebAccount, v: boolean) {
   if (readonly.value) return
   if (toggling[a.id]) return
@@ -1381,8 +1700,13 @@ async function checkin(a: WebAccount) {
   busy[a.id] = true
   try {
     const { data } = await client.post(`/web-accounts/${a.id}/checkin`)
-    if (data.ok) message.success(data.already ? `${a.name} 今日已签到` : `${a.name} 签到成功`)
-    else message.error(`${a.name} 签到失败：${data.error}`)
+    // 双端签到（2026-12-29 P45）：结果按端分列，一端失败也能看到另一端的结果
+    const parts = [
+      data.web ? `网页端${endWord(data.web)}` : null,
+      data.pc ? `PC 端${endWord(data.pc)}` : null,
+    ].filter(Boolean)
+    if (data.ok) message.success(`${a.name} 签到成功（${parts.join('、')}）`)
+    else message.error(`${a.name} 签到：${parts.join('、') || data.error || '失败'}`)
     await load()
   } catch (e: any) {
     // 网络断/接口 500 也要有回执，不能只在按钮转圈结束后什么都没发生
@@ -1390,6 +1714,13 @@ async function checkin(a: WebAccount) {
   } finally {
     busy[a.id] = false
   }
+}
+
+/** 单端结果的一句话形态（claimed 带积分差额、done 为已签、failed 带原因） */
+function endWord(e: CheckinEndResult) {
+  if (e.state === 'claimed') return ` +${e.points ?? 0} 分`
+  if (e.state === 'done') return ' 已签'
+  return ` 失败：${e.error || '未说明原因'}`
 }
 
 async function checkinAll() {
@@ -1406,9 +1737,15 @@ async function checkinAll() {
       return
     }
     // 原来的 toast 只给 ok/fail 计数：失败账号名、错误原因、「今日已签」
-    // 全部丢失。逐条结果写进批量卡的可展开明细，与 runTasks 同口径
-    checkinDetail.value = (data.results || []).map((r: any) =>
-      `${r.name || r.account || '账号'}：${r.already ? '今日已签' : r.ok ? '签到成功' : `失败——${r.error || '未说明原因'}`}`)
+    // 全部丢失。逐条结果写进批量卡的可展开明细，与 runTasks 同口径。
+    // 双端签到（2026-12-29 P45）：逐端列结果，一端失败不影响看到另一端
+    checkinDetail.value = (data.results || []).map((r: any) => {
+      const parts = [
+        r.web ? `网页端${endWord(r.web)}` : null,
+        r.pc ? `PC 端${endWord(r.pc)}` : null,
+      ].filter(Boolean)
+      return `${r.name || r.account || '账号'}：${parts.join('、') || (r.already ? '今日已签' : r.ok ? '签到成功' : `失败——${r.error || '未说明原因'}`)}`
+    })
     if (fail_count) message.warning(`签到完成：成功 ${ok_count}，失败 ${fail_count}（失败明细见下方）`)
     else message.success(`全部签到成功（${ok_count} 个账号）`)
     await load()
@@ -1418,6 +1755,54 @@ async function checkinAll() {
     message.error(errText(e, '批量签到失败'))
   } finally {
     checkingAll.value = false
+  }
+}
+
+async function reward(a: WebAccount) {
+  if (readonly.value) return
+  if (busy[a.id]) return
+  busy[a.id] = true
+  try {
+    const { data } = await client.post(`/web-accounts/${a.id}/rewards`)
+    const lines = [rewardLine('分享广场', data.share), rewardLine('新手引导', data.newbie)]
+    const failed = [data.share, data.newbie].some((r) => r && r.state === 'failed')
+    if (failed) message.error(`${a.name}：${lines.join('；')}`)
+    else message.success(`${a.name}：${lines.join('；')}`)
+    await load()
+  } catch (e: any) {
+    message.error(`${a.name} 领取每日奖励失败：${errText(e, '请求失败')}`)
+  } finally {
+    busy[a.id] = false
+  }
+}
+
+async function rewardAll() {
+  if (readonly.value) return
+  if (rewardingAll.value) return
+  rewardingAll.value = true
+  try {
+    const { data } = await client.post('/web-accounts/rewards-all')
+    if (!(data.results || []).length) {
+      rewardDetail.value = []
+      message.info('没有可领取的账号（可能全部停用，或还没添加账号）')
+      return
+    }
+    rewardDetail.value = (data.results || []).map((r: any) => {
+      const parts = [rewardLine('分享广场', r.share), rewardLine('新手引导', r.newbie)]
+      return `${r.name || '账号'}：${parts.join('；')}`
+    })
+    if (data.fail_count) {
+      message.warning(`每日奖励完成：成功 ${data.ok_count}，失败 ${data.fail_count}`
+        + `${data.manual_count ? `，${data.manual_count} 个新手引导需手动` : ''}（明细见下方）`)
+    } else {
+      message.success(`每日奖励完成：${data.ok_count} 个账号`
+        + `${data.manual_count ? `，${data.manual_count} 个新手引导需手动` : ''}`)
+    }
+    await load()
+  } catch (e: any) {
+    message.error(errText(e, '批量领取每日奖励失败'))
+  } finally {
+    rewardingAll.value = false
   }
 }
 

@@ -19,7 +19,13 @@ const ACCOUNTS: any[] = [
   {
     id: 1, name: '周小舟', created_at: NOW - 60 * DAY, updated_at: NOW - 3 * HOUR, enabled: true,
     uid: 'mock-uid-0001', nickname: '小舟', last_login_ok_at: NOW - 2 * DAY, last_error: '', proxy: '',
-    checkin: { last_at: NOW - 5 * HOUR, last_result: 'success', total_times: 32, sign_in_days: ['2026-12-17', '2026-12-16', '2026-12-15'], month_points: 150 },
+    checkin: {
+      last_at: NOW - 5 * HOUR, last_result: 'success', total_times: 32, sign_in_days: ['2026-12-17', '2026-12-16', '2026-12-15'], month_points: 150,
+      ends: {
+        web: { last_result: 'claimed', last_at: NOW - 5 * HOUR, total_times: 32, sign_in_days: ['2026-12-17', '2026-12-16', '2026-12-15'], month_points: 150 },
+        pc: { last_result: 'done', last_at: NOW - 4 * HOUR, total_times: 21, sign_in_days: ['2026-12-17', '2026-12-16'], month_points: 300 },
+      },
+    },
     lottery: { remaining: 3, last_at: NOW - 6 * HOUR, last_result: 'none', my_prizes: [] },
     points: { left: 1234.56, total: 2000, used: 765.44 }, points_at: NOW - 3 * HOUR,
     cookie_len: 2048, cookie_summary: cookieSummary('0001'),
@@ -28,7 +34,13 @@ const ACCOUNTS: any[] = [
     id: 2, name: 'iMac-备用号', created_at: NOW - 45 * DAY, updated_at: NOW - 8 * HOUR, enabled: true,
     uid: 'mock-uid-0002', nickname: '阿舟', last_login_ok_at: NOW - 4 * DAY, last_error: '上游 429：请求过于频繁',
     proxy: '',
-    checkin: { last_at: NOW - 6 * HOUR, last_result: 'success', total_times: 24, sign_in_days: ['2026-12-16'], month_points: 100 },
+    checkin: {
+      last_at: NOW - 6 * HOUR, last_result: 'success', total_times: 24, sign_in_days: ['2026-12-16'], month_points: 100,
+      ends: {
+        web: { last_result: 'claimed', last_at: NOW - 6 * HOUR, total_times: 24, sign_in_days: ['2026-12-16'], month_points: 100 },
+        pc: { last_result: 'failed', last_at: NOW - 6 * HOUR, total_times: 15, sign_in_days: ['2026-12-15'], month_points: null },
+      },
+    },
     lottery: { remaining: 0, last_at: null, last_result: 'none', my_prizes: [] },
     points: { left: 0, total: 800, used: 800 }, points_at: NOW - 8 * HOUR,
     cookie_len: 1980, cookie_summary: cookieSummary('0002'),
@@ -36,11 +48,23 @@ const ACCOUNTS: any[] = [
   {
     id: 3, name: LONG_NAME, created_at: NOW - 20 * DAY, updated_at: NOW - 30 * 60_000, enabled: false,
     uid: 'mock-uid-0003', nickname: '超长昵称', last_login_ok_at: NOW - 9 * DAY, last_error: '', proxy: '',
-    checkin: { last_at: NOW - 10 * DAY, last_result: 'error', total_times: 8, sign_in_days: [], month_points: 20 },
+    checkin: {
+      last_at: NOW - 10 * DAY, last_result: 'error', total_times: 8, sign_in_days: [], month_points: 20,
+      ends: {
+        web: { last_result: 'failed', last_at: NOW - 10 * DAY, total_times: 8, sign_in_days: [], month_points: 20 },
+        pc: { last_result: 'failed', last_at: null, total_times: null, sign_in_days: [], month_points: null },
+      },
+    },
     lottery: { remaining: 1, last_at: null, last_result: 'none', my_prizes: [] },
     points: { left: 42, total: 60, used: 18 }, points_at: NOW - 10 * DAY,
     cookie_len: 1872, cookie_summary: cookieSummary('0003'),
   },
+]
+
+// 每日奖励今日入账流水（P47 mock：进页即有数据，能看出多账号标签形态）
+let mockRewardRows: Array<{ account_id: number; account: string; kind: string; points: number | null; source: string; at: number }> = [
+  { account_id: 1, account: '周小舟', kind: 'share', points: 10, source: 'claim', at: Date.now() - 3600_000 },
+  { account_id: 3, account: '公司测试机-Win11', kind: 'newbie', points: null, source: 'completed-unconfirmed', at: Date.now() - 7200_000 },
 ]
 
 let trashEntries = [
@@ -194,14 +218,64 @@ export default [
     path: /^\/web-accounts\/(\d+)\/checkin$/,
     handler: (req: MockRequest) => {
       const a = find(Number(req.match?.[1]))
-      const gained = a?.points ? 50 : 50
-      return { id: a?.id ?? 0, name: a?.name ?? '', ok: true, already: false, gained }
+      // 双端签到（2026-12-29 P45）：网页端 +200、PC 端 +300，各自独立结果
+      return {
+        id: a?.id ?? 0, name: a?.name ?? '', ok: true, already: false,
+        web: { state: 'claimed', points: 200, error: '' },
+        pc: { state: 'claimed', points: 300, error: '' },
+      }
     },
   },
   {
     method: 'POST',
     path: '/web-accounts/checkin-all',
-    handler: () => ({ ok: true, results: ACCOUNTS.filter((a) => a.enabled).map((a) => ({ id: a.id, name: a.name, ok: true, already: false, gained: 50 })), total: ACCOUNTS.length, okCount: ACCOUNTS.filter((a) => a.enabled).length }),
+    handler: () => ({
+      ok: true,
+      results: ACCOUNTS.filter((a) => a.enabled).map((a) => ({
+        id: a.id, name: a.name, ok: true, already: false,
+        web: { state: 'claimed', points: 200, error: '' },
+        pc: { state: 'claimed', points: 300, error: '' },
+      })),
+      total: ACCOUNTS.length, okCount: ACCOUNTS.filter((a) => a.enabled).length,
+    }),
+  },
+  // ===== 每日奖励（2026-12-29 P47：分享广场 + 新手引导）=====
+  {
+    method: 'GET',
+    path: '/web-accounts/rewards',
+    handler: () => ({
+      today: new Date().toISOString().slice(0, 10),
+      kinds: ['share', 'newbie'],
+      rows: mockRewardRows,
+      note: '只列本系统成功领取并入账的奖励',
+    }),
+  },
+  {
+    method: 'POST',
+    path: /^\/web-accounts\/(\d+)\/rewards$/,
+    handler: (req: MockRequest) => {
+      const a = find(Number(req.match?.[1]))
+      const share = { kind: 'share', state: 'claimed', points: 10, points_confirmed: true, reward_count: 10, error: '' }
+      // 新手引导停在偏好阶段：manual 不是失败，展示「需手动」
+      const newbie = { kind: 'newbie', state: 'manual', points: null, points_confirmed: false, stage_before: 'not_started', stage_after: 'not_started', error: '需要先选择助手偏好（人设 / 风格 / 称呼 / 技能包），这是用户决定，网关不代为选择' }
+      if (a) a.rewards = { last_at: Date.now(), last_result: 'ok', share, newbie }
+      mockRewardRows = [{ account_id: a?.id ?? 0, account: a?.name ?? '', kind: 'share', points: 10, source: 'claim', at: Date.now() }]
+      return { id: a?.id ?? 0, name: a?.name ?? '', ok: true, error: '', share, newbie }
+    },
+  },
+  {
+    method: 'POST',
+    path: '/web-accounts/rewards-all',
+    handler: () => ({
+      results: ACCOUNTS.filter((a) => a.enabled).map((a) => ({
+        id: a.id, name: a.name, ok: true, error: '',
+        share: { kind: 'share', state: 'claimed', points: 10, points_confirmed: true, reward_count: 10, error: '' },
+        newbie: { kind: 'newbie', state: 'manual', points: null, points_confirmed: false, stage_before: 'get_to_know', stage_after: 'get_to_know', error: '需要先选择助手偏好，网关不代为选择' },
+      })),
+      ok_count: ACCOUNTS.filter((a) => a.enabled).length,
+      fail_count: 0,
+      manual_count: ACCOUNTS.filter((a) => a.enabled).length,
+    }),
   },
   {
     method: 'POST',
@@ -287,6 +361,48 @@ export default [
     method: 'POST',
     path: '/web-accounts/import-desktop',
     handler: () => ({ ok: true, imported: 1, skipped: 0, account: { ...ACCOUNTS[0], id: Date.now() % 100000 } }),
+  },
+  {
+    // 上传 auth.json 导入（P48）：形状按 api/webaccounts.ts 的 AuthUploadResult
+    method: 'POST',
+    path: '/accounts/import-auth',
+    handler: () => ({
+      ok: true, total: 1, created: 1, updated: 0, unchanged: 0, failed: 0,
+      profiles: [{
+        status: 'created', profile_id: 'mock-profile', uid: 'mock-uid-0001', name: ACCOUNTS[0].name,
+        cookie_count: 6, skipped_domains: 0, expired_skipped: 0,
+        account: { ...ACCOUNTS[0], id: Date.now() % 100000 },
+      }],
+      skipped_profiles: [],
+    }),
+  },
+  {
+    method: 'GET',
+    path: '/accounts/desktop-sync',
+    handler: () => ({
+      ok: true, enabled: false, dir: '', effective_dir: 'C:\\mock\\qianfan-desktop-app',
+      default_dir: 'C:\\mock\\qianfan-desktop-app', intervalMs: 300000, last: null, note: '假数据',
+    }),
+  },
+  {
+    method: 'POST',
+    path: '/accounts/desktop-sync',
+    handler: (req: MockRequest) => ({
+      ok: true,
+      enabled: !!(req.body || {}).enabled,
+      dir: (req.body || {}).dir || '',
+      effective_dir: (req.body || {}).dir || 'C:\\mock\\qianfan-desktop-app',
+      intervalMs: 300000,
+      last: null,
+    }),
+  },
+  {
+    method: 'POST',
+    path: '/accounts/desktop-sync/run',
+    handler: () => ({
+      ok: true, at: Date.now(), mtimeMs: NOW, dir: 'C:\\mock\\qianfan-desktop-app',
+      updated: 1, unchanged: 0, not_imported: 0, failed: 0, profiles: 1,
+    }),
   },
   {
     method: 'GET',
