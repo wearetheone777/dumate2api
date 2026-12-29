@@ -42,7 +42,7 @@ Claude Code ──── Anthropic ────────┼──→ DuMate2A
 **方式一：下载发行包（推荐）**——[Releases](https://github.com/wearetheone777/dumate2api/releases) 里的 `dumate2api-v<版本>.zip` 解压即跑，只需本机有 **Node 18+**（前端已构建、唯一运行期依赖 `playwright-core` 已打进包，不需要 git / pnpm）：
 
 ```bash
-unzip dumate2api-v2.5.5.zip && cd dumate2api-v2.5.5
+unzip dumate2api-v2.5.6.zip && cd dumate2api-v2.5.6
 ./start.sh              # macOS / Linux（Windows 双击 start.bat）
 ```
 
@@ -102,11 +102,39 @@ cd web && pnpm install && pnpm build    # npm 亦可；开发时用 pnpm dev（V
 **MCP / CLI（不经 HTTP，stdio 即信任边界）**：
 
 ```bash
-pnpm mcp                   # MCP stdio 模式，挂进 Claude Desktop 等宿主
+pnpm mcp                   # MCP stdio 模式（默认只读），挂进 Claude Desktop 等宿主
 pnpm cli "问题"            # CLI 单次问答；不带参数进交互式 REPL
 ```
 
 两者进程内走网页凭证池（多账号轮询 + 故障转移全套复用），**不经 API Key 鉴权**——stdin/stdout 边界就是信任边界，只在本机使用。
+
+**MCP 写工具默认关闭，只认启动参数白名单。** 默认 `tools/list` 只有三个只读工具
+（`chat` / `list_models` / `get_status`）；要开放写能力，在宿主的 MCP server 配置里把
+`--mcp-allow=<能力>` 加进 `args`（**不读环境变量**，未知 token 启动即失败）：
+
+```jsonc
+// Claude Desktop / Claude Code 的 mcpServers 配置示例
+{
+  "mcpServers": {
+    "dumate2api": {
+      "command": "node",
+      "args": ["<项目路径>/src/mcp-server.js", "--mcp",
+               "--mcp-allow=checkin,rewards"]
+    }
+  }
+}
+```
+
+本版写能力两个 token（都是**单账号、幂等、不碰凭证**）：
+
+| token | 工具 | 作用 |
+|---|---|---|
+| `checkin` | `checkin` | 单个账号双端签到（`{account: <id>}`，`id` 来自 `get_status` 的 `accounts[].id`） |
+| `rewards` | `claim_rewards` | 单个账号每日奖励（`{account, kinds?: ["share","newbie"]}`；新手引导需用户先选偏好时返回 `state:"manual"`，不算失败） |
+
+写工具成功与失败都写 `data/admin-audit.jsonl`（`actor='mcp'`、`action='mcp_*'`），可在管理端
+「审计日志」按 `actor=mcp` 回看；返回值只给白名单字段，凭证/uid/cookie 不会进入模型上下文。
+`pool` / `config` / `schedule` 等候选能力尚未实现，传这些 token 会启动失败。
 
 ## Docker 部署
 
