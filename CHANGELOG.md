@@ -59,6 +59,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **P50-G8 批：搭子上游 `embeddings` / `rerank` / `qianfan-ocr` 真机探针 + 只接 embeddings（2026-12-29，owner 拍板「先探清，通了才接」）**：按开源项目 `nanzhi84/dumate-duanz` 的声称，用 **4 次真实请求**（硬预算）打 `dumate-svc /gateway/apis/v1`：`GET /models`、`POST /embeddings`（`qwen3-embedding-4b`）、`POST /rerank`（`qwen3-reranker-4b`）、`POST /chat/completions`（`qianfan-ocr` + 纯 zlib 手绘 `HELLO 123` PNG data URI）**全部 HTTP 200**（时延 445/345/235/926ms），余额 5941.82→5941.34（合计 **0.48 积分**）。响应形状：embeddings 为 OpenAI 形状（`object/model/id/data/usage`）、rerank 为 `id/object/model/created/usage/results`、OCR 为 chat completion（`choices/usage`）。**接入只做 embeddings**：新增 `src/dumate-embeddings.js`（注册表仅实测可用的 `qwen3-embedding-4b`，认裸名 / `dumate/` / `dumate:` 前缀；调用走 `webPool.callWithFailover` 复用凭证/选号/冷却；`data` 条数必须等于输入条数，错位 502），`/v1/embeddings` 改为「命中搭子注册表走搭子，否则原样走 WorkBuddy（`bge-m3` 行为不变）」，鉴权段通道归属用同一判据。rerank 无既有路径、OCR 需先登记模型名（否则会被 `mapModel` 静默兜底成 `model-text`），本轮不接，证据已留在 BACKLOG。测试：`test/unit/dumate-embeddings.test.js`（9 项，打桩零网络）、`test/verify-dumate-embeddings-route.js`（10 项，进程内真 9080 + 两个 `sendEmbeddings` 打桩，验分流与 `bge-m3` 不被吞）。探针 `probe-dumate-embed.js` 用临时账号副本、不喂池、真实 `data/` 零写入、输出脱敏；**明细 JSON 因首跑 `--out` 只认 `--out=` 而没落盘**，维度/评分/OCR 文本未留存（脚本已修，预算已尽不再补测），如实登记在落地记录 §6。详见 docs/LANDING-2026-12-30-P50.md。
+
 ## [2.5.2] - 2026-12-28
 
 > 自 2.5.1 起 24 个提交（57 文件、+4289/−181）：P33–P38 六批，加上未随 v2.5.1 发布的
