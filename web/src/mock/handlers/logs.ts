@@ -887,7 +887,7 @@ const ACT_ACCOUNTS: ActAccount[] = [
 ]
 
 const RECORD_TYPES: Record<string, string> = {
-  checkin: '签到', task: '任务', draw: '抽奖', grant: '自动发放',
+  checkin: '签到', task: '任务', draw: '抽奖', reward: '每日奖励', grant: '自动发放',
 }
 
 const TASKS: ReadonlyArray<readonly [string, number]> = [

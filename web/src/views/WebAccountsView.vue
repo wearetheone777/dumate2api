@@ -49,6 +49,11 @@
           <a-button v-if="!readonly" :loading="checkingAll" :disabled="!enabledCount" @click="checkinAll">
             一键签到
           </a-button>
+          <!-- 每日奖励（2026-12-29 P47）：分享广场可自动领；新手引导只领
+               「已就绪」的奖励，偏好选择仍需用户在客户端完成 -->
+          <a-button v-if="!readonly" :loading="rewardingAll" :disabled="!enabledCount" @click="rewardAll">
+            一键领每日奖励
+          </a-button>
           <AccountTransferCard v-if="!readonly" @imported="load" />
           <a-button v-if="!readonly" type="primary" size="small" @click="openAdd">添加账号</a-button>
         </a-space>
@@ -131,11 +136,24 @@
                 <div class="text-xs text-slate-400">抽奖次数</div>
                 <div class="num">{{ a.lottery.remaining ?? '—' }}</div>
               </div>
+              <div>
+                <div class="text-xs text-slate-400">每日奖励</div>
+                <div class="text-xs leading-5">
+                  <a-tag v-if="a.rewards?.share" size="small" :color="rewardColor(a.rewards.share)">
+                    分享 {{ rewardShort(a.rewards.share) }}
+                  </a-tag>
+                  <a-tag v-if="a.rewards?.newbie" size="small" :color="rewardColor(a.rewards.newbie)">
+                    引导 {{ rewardShort(a.rewards.newbie) }}
+                  </a-tag>
+                  <span v-if="!a.rewards" class="text-slate-400">—</span>
+                </div>
+              </div>
             </div>
 
             <div class="mt-3 flex flex-wrap gap-1">
               <a-button size="small" :loading="busy[a.id]" @click="refreshStatus(a)">刷新</a-button>
               <a-button v-if="!readonly" size="small" :loading="busy[a.id]" @click="checkin(a)">签到</a-button>
+              <a-button v-if="!readonly" size="small" :loading="busy[a.id]" @click="reward(a)">领奖励</a-button>
               <a-popconfirm v-if="!readonly" title="确定用掉一次抽奖机会？" @confirm="draw(a)">
                 <a-button size="small" :loading="busy[a.id]" :disabled="!a.lottery.remaining">抽奖</a-button>
               </a-popconfirm>
@@ -224,6 +242,20 @@
         <template #description>
           <ul class="pl-4 mb-0 text-xs">
             <li v-for="(l, i) in checkinDetail" :key="i">{{ l }}</li>
+          </ul>
+        </template>
+      </a-alert>
+
+      <a-alert
+        v-if="rewardDetail.length"
+        :type="rewardDetail.some((l) => l.includes('失败')) ? 'warning' : 'success'"
+        show-icon
+        class="mb-3"
+        message="最近一次批量领取每日奖励（逐账号）"
+      >
+        <template #description>
+          <ul class="pl-4 mb-0 text-xs">
+            <li v-for="(l, i) in rewardDetail" :key="i">{{ l }}</li>
           </ul>
         </template>
       </a-alert>
@@ -589,6 +621,42 @@
             </a-descriptions-item>
           </a-descriptions>
 
+          <!-- 每日奖励（2026-12-29 P47）：本地账本只覆盖「本系统领到的」；
+               在客户端里直接领过的不在这里，必须如实说明 -->
+          <a-descriptions title="每日奖励（分享广场 / 新手引导）" :column="2" size="small" bordered class="mb-4">
+            <a-descriptions-item label="今天已入账">
+              <template v-if="detail.rewards?.today?.length">
+                <a-tag v-for="(r, i) in detail.rewards.today" :key="i" :color="r.kind === 'share' ? 'green' : 'purple'">
+                  {{ r.kind === 'share' ? '分享广场' : '新手引导' }}
+                  {{ r.points == null ? '积分未知' : `+${r.points}` }}
+                </a-tag>
+              </template>
+              <span v-else class="text-xs text-slate-400">
+                没有记录（本系统今日未领；在客户端里领的看不到）
+              </span>
+            </a-descriptions-item>
+            <a-descriptions-item label="最近一次结果">
+              <template v-if="detail.rewards?.last?.last_at">
+                <div class="text-xs">
+                  {{ fmtTime(detail.rewards.last.last_at) }}
+                </div>
+                <div v-if="detail.rewards.last.share" class="text-xs">
+                  分享广场：{{ rewardShort(detail.rewards.last.share) }}
+                  <span v-if="detail.rewards.last.share.error" class="text-slate-400">
+                    · {{ detail.rewards.last.share.error }}
+                  </span>
+                </div>
+                <div v-if="detail.rewards.last.newbie" class="text-xs">
+                  新手引导：{{ rewardShort(detail.rewards.last.newbie) }}
+                  <span v-if="detail.rewards.last.newbie.error" class="text-slate-400">
+                    · {{ detail.rewards.last.newbie.error }}
+                  </span>
+                </div>
+              </template>
+              <span v-else class="text-xs text-slate-400">—</span>
+            </a-descriptions-item>
+          </a-descriptions>
+
           <div v-if="!detail.checkin?.error" class="mb-4">
             <div class="text-sm font-medium mb-2">本月签到日历</div>
             <div class="flex flex-wrap gap-1">
@@ -716,6 +784,7 @@ import WorkBuddyAccounts from '@/components/workbuddy/WorkBuddyAccounts.vue'
 import SessionBrowser from '@/components/SessionBrowser.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import type { WebAccount, AccountStatus, PoolData, PoolAccount, CheckinEndResult } from '@/api/webaccounts'
+import { rewardShort, rewardColor, rewardLine } from '@/utils/dailyRewards'
 import { isAdmin } from '@/stores/auth'
 import { fmtNum, fmtTime } from '@/utils/format'
 import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS, pageCount, clampPage, pageSlice } from '@/utils/paging'
@@ -794,6 +863,9 @@ const lastRun = ref('')
 const taskRunDetail = ref<string[]>([])
 // 最近一次批量签到的逐条明细：失败原因与「今日已签」不能只停在 toast 里
 const checkinDetail = ref<string[]>([])
+// 每日奖励（2026-12-29 P47）：批量领取的逐账号明细 + 在途标记
+const rewardingAll = ref(false)
+const rewardDetail = ref<string[]>([])
 
 // 任务执行历史列表已移走（并入「积分明细 → 操作流水」），这里只保留
 // 本次跑完的即时反馈。用户切到积分明细时会重新拉取，本页不再持有那份列表。
@@ -1454,6 +1526,54 @@ async function checkinAll() {
     message.error(errText(e, '批量签到失败'))
   } finally {
     checkingAll.value = false
+  }
+}
+
+async function reward(a: WebAccount) {
+  if (readonly.value) return
+  if (busy[a.id]) return
+  busy[a.id] = true
+  try {
+    const { data } = await client.post(`/web-accounts/${a.id}/rewards`)
+    const lines = [rewardLine('分享广场', data.share), rewardLine('新手引导', data.newbie)]
+    const failed = [data.share, data.newbie].some((r) => r && r.state === 'failed')
+    if (failed) message.error(`${a.name}：${lines.join('；')}`)
+    else message.success(`${a.name}：${lines.join('；')}`)
+    await load()
+  } catch (e: any) {
+    message.error(`${a.name} 领取每日奖励失败：${errText(e, '请求失败')}`)
+  } finally {
+    busy[a.id] = false
+  }
+}
+
+async function rewardAll() {
+  if (readonly.value) return
+  if (rewardingAll.value) return
+  rewardingAll.value = true
+  try {
+    const { data } = await client.post('/web-accounts/rewards-all')
+    if (!(data.results || []).length) {
+      rewardDetail.value = []
+      message.info('没有可领取的账号（可能全部停用，或还没添加账号）')
+      return
+    }
+    rewardDetail.value = (data.results || []).map((r: any) => {
+      const parts = [rewardLine('分享广场', r.share), rewardLine('新手引导', r.newbie)]
+      return `${r.name || '账号'}：${parts.join('；')}`
+    })
+    if (data.fail_count) {
+      message.warning(`每日奖励完成：成功 ${data.ok_count}，失败 ${data.fail_count}`
+        + `${data.manual_count ? `，${data.manual_count} 个新手引导需手动` : ''}（明细见下方）`)
+    } else {
+      message.success(`每日奖励完成：${data.ok_count} 个账号`
+        + `${data.manual_count ? `，${data.manual_count} 个新手引导需手动` : ''}`)
+    }
+    await load()
+  } catch (e: any) {
+    message.error(errText(e, '批量领取每日奖励失败'))
+  } finally {
+    rewardingAll.value = false
   }
 }
 

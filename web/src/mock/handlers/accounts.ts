@@ -61,6 +61,12 @@ const ACCOUNTS: any[] = [
   },
 ]
 
+// 每日奖励今日入账流水（P47 mock：进页即有数据，能看出多账号标签形态）
+let mockRewardRows: Array<{ account_id: number; account: string; kind: string; points: number | null; source: string; at: number }> = [
+  { account_id: 1, account: '周小舟', kind: 'share', points: 10, source: 'claim', at: Date.now() - 3600_000 },
+  { account_id: 3, account: '公司测试机-Win11', kind: 'newbie', points: null, source: 'completed-unconfirmed', at: Date.now() - 7200_000 },
+]
+
 let trashEntries = [
   { key: '2026-12-13-deleted-99', id: 99, name: '已删除测试号', deletedAt: NOW - 5 * DAY, expiresAt: NOW + 25 * DAY, expiresInDays: 25 },
 ]
@@ -231,6 +237,44 @@ export default [
         pc: { state: 'claimed', points: 300, error: '' },
       })),
       total: ACCOUNTS.length, okCount: ACCOUNTS.filter((a) => a.enabled).length,
+    }),
+  },
+  // ===== 每日奖励（2026-12-29 P47：分享广场 + 新手引导）=====
+  {
+    method: 'GET',
+    path: '/web-accounts/rewards',
+    handler: () => ({
+      today: new Date().toISOString().slice(0, 10),
+      kinds: ['share', 'newbie'],
+      rows: mockRewardRows,
+      note: '只列本系统成功领取并入账的奖励',
+    }),
+  },
+  {
+    method: 'POST',
+    path: /^\/web-accounts\/(\d+)\/rewards$/,
+    handler: (req: MockRequest) => {
+      const a = find(Number(req.match?.[1]))
+      const share = { kind: 'share', state: 'claimed', points: 10, points_confirmed: true, reward_count: 10, error: '' }
+      // 新手引导停在偏好阶段：manual 不是失败，展示「需手动」
+      const newbie = { kind: 'newbie', state: 'manual', points: null, points_confirmed: false, stage_before: 'not_started', stage_after: 'not_started', error: '需要先选择助手偏好（人设 / 风格 / 称呼 / 技能包），这是用户决定，网关不代为选择' }
+      if (a) a.rewards = { last_at: Date.now(), last_result: 'ok', share, newbie }
+      mockRewardRows = [{ account_id: a?.id ?? 0, account: a?.name ?? '', kind: 'share', points: 10, source: 'claim', at: Date.now() }]
+      return { id: a?.id ?? 0, name: a?.name ?? '', ok: true, error: '', share, newbie }
+    },
+  },
+  {
+    method: 'POST',
+    path: '/web-accounts/rewards-all',
+    handler: () => ({
+      results: ACCOUNTS.filter((a) => a.enabled).map((a) => ({
+        id: a.id, name: a.name, ok: true, error: '',
+        share: { kind: 'share', state: 'claimed', points: 10, points_confirmed: true, reward_count: 10, error: '' },
+        newbie: { kind: 'newbie', state: 'manual', points: null, points_confirmed: false, stage_before: 'get_to_know', stage_after: 'get_to_know', error: '需要先选择助手偏好，网关不代为选择' },
+      })),
+      ok_count: ACCOUNTS.filter((a) => a.enabled).length,
+      fail_count: 0,
+      manual_count: ACCOUNTS.filter((a) => a.enabled).length,
     }),
   },
   {
