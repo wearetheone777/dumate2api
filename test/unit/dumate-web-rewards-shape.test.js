@@ -12,6 +12,9 @@ const https = require('https');
 const { EventEmitter } = require('events');
 
 delete process.env.DUMATE_WEB_BASE;
+// 真实设备来源默认关闭（P51）；本文件只锁桌面头集合
+delete process.env.DUMATE_DEVICE_ID;
+delete process.env.DUMATE_DEVICE_ID_FILE;
 const web = require('../../src/dumate-web');
 const audio = require('../../src/dumate-audio');
 

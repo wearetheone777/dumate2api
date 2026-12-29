@@ -23,9 +23,17 @@
 | 9084 `sendJSON` 在 `headersSent` 后静默 return | P21 查证：当前**不可达**（所有上游失败出口都在发头之前判定，已发头后的收尾走 `safeEnd`），但若将来在发头后新增出口，表现会是「连接挂住」而不是抛错（9080 的同名函数在这种情况下会抛 `ERR_HTTP_HEADERS_SENT`，P16-3 已为此加了 `safeSendErrorJSON`）。本批不改，只登记 | `src/web-gateway.js` 的 `sendJSON` |
 | **搭子每日奖励的两条真机路径待复测（P47，2026-12-29）** | 分享广场 claim 当天返回 `rewardCount=0`（无可领），未观测到「+10 入账」；新手引导 `progress/action` 未真机执行（偏好选择不代做，账号 stage 也未到 `start_task`）。**需在有可领分享奖励的日子**跑 `node test/probe-dumate-rewards.js --yes`，并另找一个 `stage=start_task` 的账号验证「action → status=completed → totalPoints 差额」。本轮真机预算记账有失误（管道截断可能导致 6→9 次），见 `docs/LANDING-2026-12-29-P47.md` §4 | `src/dumate-rewards.js`；`test/probe-dumate-rewards.js` |
 | **P47 真机探针的预算纪律** | 探针输出**不要用 `| head` 截断**：EPIPE 发生前脚本可能已把后续写请求发出，事后无法证明请求数。以后一律 `> 文件` 再查看 | `test/probe-dumate-rewards.js` |
+| **搭子 embeddings 的详细形状未留档（P50-G8，2026-12-29）** | 4 次硬预算已用尽，首跑 `--out` 只认 `--out=` 导致明细 JSON 没落盘：只确认 `POST /embeddings` 200 与顶层键（`object/model/id/data/usage`），**向量维度、批量 `input: string[]`、逐次 token/积分未测**。探针脚本已修（两种 `--out`/`--max-requests` 写法都认），要补证据需再获 1–2 次真机授权 | `probe-dumate-embed.js`；`docs/LANDING-2026-12-30-P50.md` §6 |
 
 ## 已具备能力（登记，非待办）
 
+- **G6 可选真实设备 ID（P51，2026-12-30）**：搭子 `X-Dumate-Device-Id` 新增真实来源
+  `DUMATE_DEVICE_ID`（显式值）→ `DUMATE_DEVICE_ID_FILE`（桌面 `device_id.json` 路径，
+  `auto` 用平台默认位置）→ 现有每账号虚拟生成。真实值整机共享、不落账号库，读失败静默
+  回退；两个变量都未设时默认路径逐字不变（文件来源显式 opt-in）。聊天/签到/参考图 BOS
+  三条链路同源。**收益（严格模型少报 `required headers invalid`）仍是开源推测、未真机
+  验证**；多账号共用一个 ID 的关联/连坐取舍见 `docs/LANDING-2026-12-30-P51.md`。**不是
+  待办**，除非 owner 要改成默认自动读取桌面文件。
 - **搭子每日奖励（P47，2026-12-29）**：分享广场每日奖励可一键/随自动签到领取，
   新手引导只领 `start_task` 之后的奖励；按 `totalPoints` 差额记账、`daily-rewards.jsonl`
   按天幂等；管理端有手动入口与批量明细。能自动/需手动的边界见
@@ -51,6 +59,7 @@
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 
 ## 已收口（本文件登记，不再重复做）
+- **搭子 rerank / qianfan-ocr（2026-12-30 拍板：不接，只留 embeddings）**：P50 真机 4 次内确认两个能力都可用（`POST /gateway/apis/v1/rerank` 200、`POST /gateway/apis/v1/chat/completions` 带 `qianfan-ocr` + data URI 200，见 docs/LANDING-2026-12-30-P50.md）。owner 2026-12-30 拍板：**不接**——只留 embeddings（已接进 `/v1/embeddings`）；证据与协议形状留在 LANDING 与 BACKLOG 备查，将来要接无需重新探能力。
 - **G4：管理端上传 auth.json + .cookie-key 导入账号 + 桌面 Cookie 自动同步（2026-12-29，P48，owner 拍板）**：Docker/服务器部署此前只能靠本机路径或手动粘贴。新增 `POST /api/admin/accounts/import-auth`（JSON 体：`auth` 文本/对象 + `cookieKey` base64；复用 `auth-import` 解密，同 bceAccountId 更新不重复新建；400 `cookie_key_required`/`invalid_cookie_key`/`decrypt_failed`/`invalid_auth_json`，413 走路由 `maxBody`）；新增 `src/desktop-auth-sync.js`（默认关，按 auth.json mtime 只续已有账号 cookie，不新增）与管理端点 `GET/POST /accounts/desktop-sync` + `/run`。响应/审计不含 cookie；顺带修 `accounts.cookieSummary.has_bduss` 曾外传整条 BDUSS 的既有泄露。详见 docs/LANDING-2026-12-29-P48.md。
 - **OpenAI 标准 `/v1/images/edits`（multipart 参考图生图）（2026-12-29，P46，owner 拍板 OSS P0 三项之一）**：标准 OpenAI SDK 的 `images.edits()` 之前打不通本项目（旧 `/v1/images/generations` 只认 JSON + 私有 `image_urls`）。落地 `POST /v1/images/edits`：`multipart/form-data`（`image` 可多张 + `prompt` + `model`/`n`/`size`/`response_format`）→ 图片字节按魔数校验 PNG/JPEG/WEBP → 转 dataURL 喂现有 `media.generateImage`（复用 P42 A 路，未重写生图链路、未新增 BOS 上传）→ 回 `{created, data:[{url}|{b64_json}]}`。鉴权/配额/通道约束沿用统一鉴权段；只支持搭子生图，其它通道前缀如实 400 不静默回落；`mask` 不支持（400）。`src/media-edits.js` + `src/server.js` 路由/鉴权分支；`test/unit/media-edits.test.js` 21 项；真机 1 次计费生图 200。详见 docs/LANDING-2026-12-29-P46.md。**后续（未做）：`/v1/images/generations` 是否也接受 multipart、edits 的 `mask` 能力、多图参考的上游支持度未测。**
 - **生图参考图（图生图）BOS 上传（2026-12-29，P42，owner 拍板）**：原「能力扩展池」条目收口。真机探针按「先判最便宜的路」顺序走完两条路：**A 路成立**——`image_generate_v3` 的 `imageUrls` 直接接受 dataURL（`data:image/...;base64,...`），1 次真机生图即通，**无需 BOS 即可用**；**B 路同样端到端可用**——`sessionToken` → BOS PUT 图片 → 预签名 GET URL → 生图，复用 ASR P1-4 的签名机制（`src/media-bos.js`，不重复造第二套签名）。落地：管理端 `POST /api/admin/media/reference-image`（admin-only、魔数白名单、400/413/415/503/401/502 错误码明确）+ 媒体页参考图上传最小交互；生图调用方传 dataURL 或 BOS URL 都直接透传（不自动上传，A 路已是最便宜路径）。详见 docs/LANDING-2026-12-29-P42.md。

@@ -2282,10 +2282,13 @@ async function handleWorkbuddyFetch(req, res) {
   }
 }
 
-async function handleWorkbuddyEmbeddings(req, res) {
+// 嵌入入口：搭子（qwen3-embedding-4b，2026-12-29 P50-G8 探针 200）与
+// WorkBuddy（bge-m3）是**两套嵌入注册表**。模型名命中搭子注册表时走
+// src/dumate-embeddings.js，其余保持 WorkBuddy——bge-m3 不能被搭子兜底吞掉。
+// 鉴权段的通道归属用同一个判据（server.js 的 API Key 段），两处别各写一份。
+async function handleEmbeddings(req, res) {
   const startedAt = Date.now();
   req._logPath = '/v1/embeddings';
-  req._channel = 'workbuddy';
   const bodyStr = await readBody(req);
   if (bodyStr == null) return sendBodyTooLarge(res, req);
   const pb = parseJsonBody(bodyStr);
@@ -2293,6 +2296,26 @@ async function handleWorkbuddyEmbeddings(req, res) {
     return sendJSON(res, 400, { error: { message: invalidJsonMessage(pb), type: 'invalid_request_error' } });
   }
   const body = pb.value;
+
+  const dumateEmb = require('./dumate-embeddings');
+  if (dumateEmb.isDumateEmbeddingModel(body && body.model)) {
+    req._channel = 'dumate';
+    try {
+      const r = await dumateEmb.sendEmbeddings({ input: body.input, model: body.model }, { key: req._apiKey || null });
+      logRequest(req, res, startedAt, { model: `dumate/${r.model}`, stream: false, messages: 0 }, 200, null, {
+        media: 'embeddings', items: r.data.length,
+        prompt_tokens: r.usage ? r.usage.prompt_tokens : null,
+      });
+      return sendJSON(res, 200, r);
+    } catch (e) {
+      const status = Number(e.statusCode) || 502;
+      logRequest(req, res, startedAt, { model: `dumate/${body.model || dumateEmb.DEFAULT_MODEL}`, stream: false, messages: 0 }, status, null, { media: 'embeddings', error: e.message });
+      const type = status === 400 ? 'invalid_request_error' : (status === 413 ? 'invalid_request_error' : 'api_error');
+      return sendJSON(res, status, { error: { message: e.message, type, ...(e.code ? { code: e.code } : {}) } });
+    }
+  }
+
+  req._channel = 'workbuddy';
   const emb = require('./workbuddy/embeddings');
   const region = req._apiKeyRegion === 'intl' ? 'global' : (req._apiKeyRegion || 'cn');
   try {
@@ -3863,7 +3886,19 @@ const server = http.createServer(async (req, res) => {
         // /v1/embeddings 的 body 带 model:'bge-m3'（嵌入注册表的名字，不是
         // 对话模型），按它 resolve 会落 dumate 兜底，区域/通道绑定的 key
         // 就被 403 channel_not_allowed。
+        // P50-G8：搭子嵌入（qwen3-embedding-4b）与 bge-m3 是两套注册表，
+        // 只有命中搭子注册表才归 dumate；判据与 handler 同一函数。
         reqChannel = 'workbuddy';
+        if (/^\/(v1\/)?embeddings\/?$/.test(url)) {
+          let embModel = model;
+          if (!embModel && req._rawBody) {
+            try {
+              const p = JSON.parse(req._rawBody);
+              embModel = p && p.model ? String(p.model) : null;
+            } catch (e) { embModel = null; }
+          }
+          if (require('./dumate-embeddings').isDumateEmbeddingModel(embModel)) reqChannel = 'dumate';
+        }
       } else if (model) {
         try {
           const up = require('./upstream-router');
@@ -4046,7 +4081,7 @@ const server = http.createServer(async (req, res) => {
       return await handleWorkbuddyFetch(req, res);
     }
     if ((url === '/v1/embeddings' || url === '/embeddings') && req.method === 'POST') {
-      return await handleWorkbuddyEmbeddings(req, res);
+      return await handleEmbeddings(req, res);
     }
     if ((url === '/v1/audio/transcriptions' || url === '/audio/transcriptions') && req.method === 'POST') {
       return await handleTranscriptionsDispatch(req, res);
