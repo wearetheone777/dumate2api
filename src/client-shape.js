@@ -15,12 +15,16 @@
 //     400 required headers invalid → official 200），minimax-m4/glm-54 从 400
 //     变 403 model_access_denied（通过头校验、账号无权限）。
 // 任何问题可设 DUMATE_CLIENT_SHAPE=web 一键退回旧形状。每次调用现读变量。
-// 设备 ID：每账号随机 GUID → HMAC-SHA256(key=GUID, msg="qianfan") →
+// 设备 ID：默认仍是每账号随机 GUID → HMAC-SHA256(key=GUID, msg="qianfan") →
 // `1|windows.<64hex>`，首次生成后经 accounts.ensureDeviceId 落盘（0600 原子写），
 // 账号之间互不共享，不用真实 MachineGuid（隐私/可移植，也不引入官方 addon）。
+// 2026-12-30（P51 / G6）起可选真实来源（`DUMATE_DEVICE_ID` / 桌面
+// `device_id.json`，见 src/dumate-device.js）：真实值**整机共享、不落账号库**，
+// 未配置时本文件行为逐字不变。
 'use strict';
 
 const crypto = require('crypto');
+const dumateDevice = require('./dumate-device');
 
 const OFFICIAL_CHAT_UA = 'Go-http-client/1.1 ai-sdk/provider-utils/3.0.20 runtime/bun/1.3.14 DumateApp/1.0.100.585';
 const DEVICE_HEADER = 'X-Dumate-Device-Id';
@@ -44,11 +48,17 @@ function deriveDeviceIdFromGuid(guid) {
 const memDevices = new Map();
 
 /**
- * 取账号设备 ID：已有且合法直接用；否则让 accounts 在文件锁内生成并落盘；
- * 账号不在库里（合成对象/测试）退化为进程内缓存（同一对象键稳定复用）。
+ * 取账号设备 ID。优先级：
+ *   1. 真实来源（`DUMATE_DEVICE_ID` → `DUMATE_DEVICE_ID_FILE`，见 dumate-device.js）
+ *      ——整机共享，直接返回、**不写 account.deviceId、不落账号库**；
+ *   2. 账号记录上已持久化的虚拟 ID；
+ *   3. 让 accounts 在文件锁内生成并落盘；
+ *   4. 账号不在库里（合成对象/测试）退化为进程内缓存（同一对象键稳定复用）。
  */
 function ensureDeviceId(account) {
   if (!account || typeof account !== 'object') return '';
+  const real = dumateDevice.realDeviceId();
+  if (real) return real;
   if (DEVICE_ID_RE.test(String(account.deviceId || ''))) return account.deviceId;
   if (account.id != null) {
     try {

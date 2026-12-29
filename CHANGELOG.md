@@ -59,6 +59,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **P51 批：搭子可选真实设备 ID（G6，2026-12-30，owner 拍板）**：`X-Dumate-Device-Id` 此前只有一种来源——每账号随机 GUID → HMAC-SHA256(key=GUID, msg="qianfan") → `1|windows.<64hex>`，首次落 `web-accounts.json`（账号间不共享）。桌面客户端本身还有一份**整机**真实设备 ID（`%APPDATA%\qianfan-desktop-app\qianfan_desk_xdg\data\sts\device_id.json`，`{"device_id":"1|windows.<64hex>"}`，开源 Rob227/magpie-dumate、dumate-duanz 优先读它）。新增 `src/dumate-device.js`，按 **`DUMATE_DEVICE_ID`（显式值）→ `DUMATE_DEVICE_ID_FILE`（路径，或 `auto` 用平台默认位置）→ 现有虚拟生成** 取值；真实值**整机共享、所有账号同一个、不落账号库**，读取失败/坏 JSON/字段缺失静默回退，两个变量都未设时**默认路径逐字不变**（文件来源是显式 opt-in，避免装了客户端的机器在用户不知情时把多账号变成同一设备身份）。聊天（official 形状）、签到/双端签到桌面头、管理端参考图 BOS 三条链路经 `client-shape.ensureDeviceId` 自动同源；web 形状与 ASR 出站头不变。多账号共用真实设备 ID 的关联/连坐取舍写在 `docs/LANDING-2026-12-30-P51.md` §2。测试：新增 `test/unit/dumate-device.test.js`（8 项：归一化/文件解析/坏 JSON 回退/`auto` 路径/优先级/默认不读文件），扩展 `client-shape.test.js`（+3 项：整机共享且只换设备头、文件来源优先于已落盘虚拟值、web 形状不受影响）与 `dumate-web-checkin-shape.test.js`（+1 项：签到头同源）；先红（还原实现后 4 项失败）后绿。真机请求 **0 次**——只改配置来源，出站头集合与默认值不变；真实 ID 能否解锁严格模型属未验证收益，见 `docs/LANDING-2026-12-30-P51.md`。
+
 ## [2.5.2] - 2026-12-28
 
 > 自 2.5.1 起 24 个提交（57 文件、+4289/−181）：P33–P38 六批，加上未随 v2.5.1 发布的
