@@ -6,6 +6,23 @@
 > [docs/LANDING-ARCHIVE-2026-11.md](docs/LANDING-ARCHIVE-2026-11.md)，
 > 按日期命名的 `CHANGES-*.md` 为当时的单次会话存档，不再逐条搬进本文件。
 
+## [2.5.5] - 2026-12-30
+
+> 自 2.5.4 起 5 个提交（19 文件、+1599/−9）：搭子上游 embeddings 接入（`/v1/embeddings` 按模型名分流，
+> `bge-m3` 仍走 WorkBuddy）、搭子可选真实设备 ID 来源（`DUMATE_DEVICE_ID` / `DUMATE_DEVICE_ID_FILE`，
+> opt-in，默认逐字不变）。核心两件事——**`/v1/embeddings` 支持搭子 `qwen3-embedding-4b`**；
+> **设备 ID 可选真实来源**（默认仍每账号虚拟生成）。真机探针证实搭子 `embeddings` / `rerank` / `qianfan-ocr`
+> 三能力全部 200（4 次请求 0.48 积分），owner 拍板只接 embeddings、**rerank / OCR 不接**（证据留 LANDING/BACKLOG）。
+
+### Added
+
+- **P50-G8 批：搭子上游 `embeddings` 接入 `/v1/embeddings`（真机探针证实 embeddings / rerank / qianfan-ocr 三能力全通，只接 embeddings；2026-12-29，owner 拍板「先探清，通了才接」）**：用 **4 次真实请求**（硬预算）打 `dumate-svc /gateway/apis/v1`：`GET /models`、`POST /embeddings`（`qwen3-embedding-4b`）、`POST /rerank`（`qwen3-reranker-4b`）、`POST /chat/completions`（`qianfan-ocr` + 纯 zlib 手绘 `HELLO 123` PNG data URI）**全部 HTTP 200**（时延 445/345/235/926ms），余额 5941.82→5941.34（合计 **0.48 积分**）。响应形状：embeddings 为 OpenAI 形状（`object/model/id/data/usage`）、rerank 为 `id/object/model/created/usage/results`、OCR 为 chat completion（`choices/usage`）。**接入只做 embeddings**：新增 `src/dumate-embeddings.js`（注册表仅实测可用的 `qwen3-embedding-4b`，认裸名 / `dumate/` / `dumate:` 前缀；调用走 `webPool.callWithFailover` 复用凭证/选号/冷却；`data` 条数必须等于输入条数，错位 502；省略 model 用默认，显式未知模型名回 400 不静默换默认），`/v1/embeddings` 按模型名分流——命中搭子注册表走搭子，其余**原样**走 WorkBuddy（`bge-m3` / 缺省行为不变），鉴权段通道归属用同一判据。**owner 2026-12-30 拍板 rerank / OCR 不接**：rerank 本仓无既有路径、OCR 走 `/chat/completions` 且需先登记模型名（否则被 `mapModel` 静默兜底成 `model-text`），探针证据与协议形状留在 `docs/LANDING-2026-12-30-P50.md` 与 `docs/BACKLOG.md` 备查，将来接入无需重新探能力。测试：`test/unit/dumate-embeddings.test.js`（9 项，打桩零网络）、`test/verify-dumate-embeddings-route.js`（10 项，进程内真 9080 + 两个 `sendEmbeddings` 打桩，验分流与 `bge-m3` 不被吞）；探针 `probe-dumate-embed.js` 用临时账号副本、不喂池、真实 `data/` 零写入、输出脱敏（明细 JSON 因首跑 `--out` 只认 `--out=` 未落盘，维度/评分/OCR 文本未留存，已登记 BACKLOG）。详见 docs/LANDING-2026-12-30-P50.md。
+- **P51 批：搭子可选真实设备 ID（G6，2026-12-30，owner 拍板）**：`X-Dumate-Device-Id` 此前只有每账号虚拟生成一种来源（随机 GUID → HMAC-SHA256(key=GUID, msg="qianfan") → `1|windows.<64hex>`，首次落 `web-accounts.json`）。新增 `src/dumate-device.js`，按 **`DUMATE_DEVICE_ID`（显式值）→ `DUMATE_DEVICE_ID_FILE`（路径，或 `auto`/`desktop`/`default`/`1`/`true`/`on` 走平台默认桌面 `device_id.json`；显式 opt-in、默认不读任何文件）→ 现有虚拟生成** 取值；真实值**整机共享、所有账号同一个、不落账号库**，读失败/坏 JSON/字段缺失静默回退，**两个变量都未设时默认路径逐字不变**（避免装了客户端的机器在用户不知情时把多账号变成同一设备身份）。`client-shape.ensureDeviceId` 入口先查真实来源，聊天（official 形状）、签到/双端签到桌面头、管理端参考图 BOS 三条链路自动同源；web 形状与 ASR 出站头不变。多账号共用真实设备 ID 的关联/连坐取舍见 `docs/LANDING-2026-12-30-P51.md` §2；环境变量登记 `docs/ENV-VARS.md`。测试：新增 `test/unit/dumate-device.test.js`（8 项：归一化/文件解析/坏 JSON 回退/`auto` 路径/优先级/默认不读文件），扩展 `client-shape.test.js`（+3）与 `dumate-web-checkin-shape.test.js`（+1），先红后绿；真机请求 **0 次**（只改配置来源，出站头集合与默认值不变）。详见 docs/LANDING-2026-12-30-P51.md。
+
+### Changed
+
+- **搭子 `rerank` / `qianfan-ocr`：探针可用但不接入（2026-12-30，owner 拍板）**：P50 真机已证实两能力均 HTTP 200，但 rerank 无既有路径、OCR 需先登记模型名，本轮只留 embeddings；证据与协议形状留 `docs/LANDING-2026-12-30-P50.md` §0/§4 与 `docs/BACKLOG.md`「已收口」备查，将来要接无需重新探能力。
+
 ## [2.5.4] - 2026-12-29
 
 > 自 2.5.3 起 11 个提交（48 文件、+6310/−262）：OpenAI 标准图生图入口、搭子双端签到与每日奖励、
@@ -58,11 +75,6 @@
 - **P41 批：9084 流式请求体的 502 缺陷修复（2026-12-29，行为变更/可用性修复）**：9084（`src/web-gateway.js`）此前把客户端的 `stream:true`（Anthropic 路径还带 `stream_options:{include_usage:true}`）**原样发给整包缓冲的上游调用**——`callWithFailover` → `httpsJSON` 只做 `JSON.parse`，上游回 SSE 文本 → 解析失败 → **流式请求一律 502 `upstream_invalid_json`**。该断点自 9084 建入口起就存在，此前只有非流式覆盖，所以一直没暴露，而流式正是 Claude Code 的默认发法（等于 9084 流式入口实际不可用）。**根因是把「流式」当成了可一路透传的全局开关**：它是对端协议的指令，不是全局开关。现在 OpenAI 与 Anthropic 两条 handler 都把上游请求体**强制非流式**（`stream:false`、删 `stream_options`），客户端要的流式由 `streamOpenAI` / `translateStreamToAnthropic` **从完整结果本地改写成 SSE**。行为变化只发生在「原本必定 502」的流式请求上；上游整包 JSON 才拿得到 `usage`，而按账号统计用量正是该网关的价值。新增 `test/unit/web-gateway-stream-upstream-body.test.js`（2 项）锁住上游请求体（`stream:false` 且无 `stream_options`，客户端仍拿到合法 SSE）。真机复验：9084 流式工具调用 200、SSE 含 `tool_use`、`stop_reason=tool_use`。详见 docs/LANDING-2026-12-29-P41.md。
 
 ## [Unreleased]
-
-### Added
-
-- **P51 批：搭子可选真实设备 ID（G6，2026-12-30，owner 拍板）**：`X-Dumate-Device-Id` 此前只有一种来源——每账号随机 GUID → HMAC-SHA256(key=GUID, msg="qianfan") → `1|windows.<64hex>`，首次落 `web-accounts.json`（账号间不共享）。桌面客户端本身还有一份**整机**真实设备 ID（`%APPDATA%\qianfan-desktop-app\qianfan_desk_xdg\data\sts\device_id.json`，`{"device_id":"1|windows.<64hex>"}`，开源 Rob227/magpie-dumate、dumate-duanz 优先读它）。新增 `src/dumate-device.js`，按 **`DUMATE_DEVICE_ID`（显式值）→ `DUMATE_DEVICE_ID_FILE`（路径，或 `auto` 用平台默认位置）→ 现有虚拟生成** 取值；真实值**整机共享、所有账号同一个、不落账号库**，读取失败/坏 JSON/字段缺失静默回退，两个变量都未设时**默认路径逐字不变**（文件来源是显式 opt-in，避免装了客户端的机器在用户不知情时把多账号变成同一设备身份）。聊天（official 形状）、签到/双端签到桌面头、管理端参考图 BOS 三条链路经 `client-shape.ensureDeviceId` 自动同源；web 形状与 ASR 出站头不变。多账号共用真实设备 ID 的关联/连坐取舍写在 `docs/LANDING-2026-12-30-P51.md` §2。测试：新增 `test/unit/dumate-device.test.js`（8 项：归一化/文件解析/坏 JSON 回退/`auto` 路径/优先级/默认不读文件），扩展 `client-shape.test.js`（+3 项：整机共享且只换设备头、文件来源优先于已落盘虚拟值、web 形状不受影响）与 `dumate-web-checkin-shape.test.js`（+1 项：签到头同源）；先红（还原实现后 4 项失败）后绿。真机请求 **0 次**——只改配置来源，出站头集合与默认值不变；真实 ID 能否解锁严格模型属未验证收益，见 `docs/LANDING-2026-12-30-P51.md`。
-- **P50-G8 批：搭子上游 `embeddings` / `rerank` / `qianfan-ocr` 真机探针 + 只接 embeddings（2026-12-29，owner 拍板「先探清，通了才接」）**：按开源项目 `nanzhi84/dumate-duanz` 的声称，用 **4 次真实请求**（硬预算）打 `dumate-svc /gateway/apis/v1`：`GET /models`、`POST /embeddings`（`qwen3-embedding-4b`）、`POST /rerank`（`qwen3-reranker-4b`）、`POST /chat/completions`（`qianfan-ocr` + 纯 zlib 手绘 `HELLO 123` PNG data URI）**全部 HTTP 200**（时延 445/345/235/926ms），余额 5941.82→5941.34（合计 **0.48 积分**）。响应形状：embeddings 为 OpenAI 形状（`object/model/id/data/usage`）、rerank 为 `id/object/model/created/usage/results`、OCR 为 chat completion（`choices/usage`）。**接入只做 embeddings**：新增 `src/dumate-embeddings.js`（注册表仅实测可用的 `qwen3-embedding-4b`，认裸名 / `dumate/` / `dumate:` 前缀；调用走 `webPool.callWithFailover` 复用凭证/选号/冷却；`data` 条数必须等于输入条数，错位 502），`/v1/embeddings` 改为「命中搭子注册表走搭子，否则原样走 WorkBuddy（`bge-m3` 行为不变）」，鉴权段通道归属用同一判据。rerank 无既有路径、OCR 需先登记模型名（否则会被 `mapModel` 静默兜底成 `model-text`），本轮不接，证据已留在 BACKLOG。测试：`test/unit/dumate-embeddings.test.js`（9 项，打桩零网络）、`test/verify-dumate-embeddings-route.js`（10 项，进程内真 9080 + 两个 `sendEmbeddings` 打桩，验分流与 `bge-m3` 不被吞）。探针 `probe-dumate-embed.js` 用临时账号副本、不喂池、真实 `data/` 零写入、输出脱敏；**明细 JSON 因首跑 `--out` 只认 `--out=` 而没落盘**，维度/评分/OCR 文本未留存（脚本已修，预算已尽不再补测），如实登记在落地记录 §6。详见 docs/LANDING-2026-12-30-P50.md。
 
 ## [2.5.2] - 2026-12-28
 
@@ -731,7 +743,8 @@
 五通道（搭子 / 千问办公 / TRAE Work / Qoder / WorkBuddy）+ 三协议网关，逐批落地记录见
 [docs/LANDING-ARCHIVE-2026-11.md](docs/LANDING-ARCHIVE-2026-11.md)。
 
-[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.4...HEAD
+[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.5...HEAD
+[2.5.5]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.5
 [2.5.4]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.4
 [2.5.3]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.3
 [2.5.2]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.2
