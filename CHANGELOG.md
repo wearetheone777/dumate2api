@@ -6,6 +6,22 @@
 > [docs/LANDING-ARCHIVE-2026-11.md](docs/LANDING-ARCHIVE-2026-11.md)，
 > 按日期命名的 `CHANGES-*.md` 为当时的单次会话存档，不再逐条搬进本文件。
 
+## [Unreleased]
+
+## [2.5.6] - 2026-12-30
+
+> 自 2.5.5 起 4 个提交（9 文件、+1401/−61）：MCP 写入侧两批——P53 权限模型设计稿 + P54 第一批实现。
+> 核心一件事——**MCP stdio 服务有了写能力，但默认只读**：`--mcp-allow=<token>` 启动参数逐进程显式开启，
+> fail-closed（未知 token / 拼错的 `--mcp-*` 启动即失败，**不读环境变量**）；第一批两个幂等写工具
+> `checkin`（token `checkin`）/ `claim_rewards`（token `rewards`），返回只给白名单字段；审计 `actor='mcp'`
+> 成功与失败都记。**这是 MCP stdio 的写侧，不涉及 HTTP 管理端写口子**；`pool` / `config` / `schedule`
+> 等候选 token 本版是未知值（启动失败）。
+
+### Added
+
+- **P54 批：MCP 写入侧第一批落地——`checkin` + `claim_rewards`（2026-12-30，owner 对 P53 设计稿拍板通过）**：MCP stdio 服务从「只有三只读工具」扩到**默认只读 + 启动参数选通写能力**。授权载体只认 `--mcp-allow=<逗号能力列表>`（**不读环境变量**；未知/拼错 token 启动即失败并列出可用 token；不带该参数时 `tools/list` 与历史逐字一致，写工具根本不注册）；本版两个 token：`checkin` → 单账号双端签到、`rewards` → 单账号每日奖励。`get_status` 的 `accounts[]` 补**非敏感 `id`**（写工具据此定位，仍不返回 cookie/uid）。实现：`parseAllowlist(argv)` 纯函数 + `createServer({allow})` 工厂（默认实例只读，测试与主入口互不污染）；两个写工具**惰性 require** `admin/routes/accounts` 的 `doCheckin` / `doRewards`（与 keepalive 同款，只读模式不拉起管理端依赖，子进程 require 闭包有静态断言）；返回只给白名单字段（不透传 `info` 原始对象；`points_delta` 测不到为 `null` 不编 0）；错误码 `write_tool_disabled` / `invalid_args` / `invalid_kinds` / `unknown_account` / `upstream_error`（带业务码如 410105）/ `internal_error`（只回通用文案，栈进 stderr），成功与失败用 `isError` + JSON `ok` 双标记同口径。审计复用 `admin/auth.audit()` 落 `data/admin-audit.jsonl`（`actor='mcp'`、`action='mcp_checkin'|'mcp_rewards'`，成功与失败都记，detail 含 `ok`/`error:<code>`、pid、client 与双端摘要，不含凭证），管理端既有审计页按 actor 可筛。测试：新增 `test/unit/mcp-write-tools.test.js` 18 项（allowlist 解析/默认只读与 `write_tool_disabled`/checkin 成功·已签·unknown·invalid_args·410105·内部异常/claim_rewards 成功·manual·invalid_kinds·单类/`get_status` id 且无 cookie/审计成功与失败/子进程 stdio 冒烟与未知 token 启动失败/只读模式不加载管理端依赖），先红后绿（对改前实现 17/18 红）；`doCheckin`/`doRewards`/`getRaw` 全部打桩，**零真实上游**。文档：README「MCP / CLI」补白名单用法与两工具、`docs/ENV-VARS.md` 命名陷阱注明 `--mcp-allow` 刻意不是 env、`docs/BACKLOG.md` 回写、`docs/TEST-INDEX.md` 登记、新增 `docs/LANDING-2026-12-30-P54.md`。**未实现** `pool` / `config` / `schedule` / `checkin-all` 等候选（传 token 启动失败），未开任何 HTTP/管理端写口子，未 push/发版。
+- **P53 批：MCP 写入侧权限模型设计稿（2026-12-30，纯设计，未写实现代码）**：`src/mcp-server.js` 目前只有三个只读工具（`chat` / `list_models` / `get_status`），写操作前先出可拍板的权限与风险设计——新增 `docs/DESIGN-MCP-WRITE-2026-12-30.md`。结论：**只读默认**，`--mcp-allow=<能力列表>` 启动参数显式开启写能力（不读 env、未知 token 启动失败、调用参数 `confirm` 只防误触不充当授权，宿主进程即用户本人）；逐项列出候选取舍（单账号签到/每日奖励建议开放，一键全量/池控制/配置写归后续候选，凭证导入导出、备份/还原、Key 管理、登录器、notify webhook、agent-setup/cc-switch、计费探针、抽奖、清理、环境变量、管理员用户/会话一律永不开放）；审计复用 `admin/auth.audit()` 落 `data/admin-audit.jsonl`（`actor='mcp'`、`action='mcp_*'`、成功与失败都记）；第一批只做 `checkin`（可选第二 `claim_rewards`），含接口形状/错误码/拍板判据与分步落地路线。`docs/BACKLOG.md` 能力扩展池补「设计稿已出，待拍板」。本批**不改任何 `src/` 代码**、未跑真机。设计稿与实现的 5 处小偏离（`invalid_kinds` 独立错误码、上游业务码直接放 `error_code`、`kinds: []` 按 `invalid_kinds` 拒绝、`--mcp-allow` 两种写法都认、分支名不同）记在 `docs/LANDING-2026-12-30-P54.md` §6。详见 `docs/DESIGN-MCP-WRITE-2026-12-30.md`。
+
 ## [2.5.5] - 2026-12-30
 
 > 自 2.5.4 起 5 个提交（19 文件、+1599/−9）：搭子上游 embeddings 接入（`/v1/embeddings` 按模型名分流，
@@ -73,13 +89,6 @@
   - **登录锁定绕过**：锁定键由 `ip|username` 改为**纯 IP**（换用户名不再稀释计数）；`ipHits` 超容量时只拒绝新 IP、不再整体 `clear()` 导致洪峰下限流失效；`verifyPwd` 校验 scrypt 参数（`n ∈ [1024, 8×N_COST]` 且为 2 的幂，非法参数按不匹配处理）。
   - **余额查询缓存无单飞 / 参数无钳制**：`fetchPoints` 加 single-flight（`/points` 与 `/accounts` 并发复用同一请求）；`maxPoints` 钳到 `[1, 2000]`、`windowMs` 限定 `(0, 7天]`，非法查询参数不再放大上游压力。
 - **P41 批：9084 流式请求体的 502 缺陷修复（2026-12-29，行为变更/可用性修复）**：9084（`src/web-gateway.js`）此前把客户端的 `stream:true`（Anthropic 路径还带 `stream_options:{include_usage:true}`）**原样发给整包缓冲的上游调用**——`callWithFailover` → `httpsJSON` 只做 `JSON.parse`，上游回 SSE 文本 → 解析失败 → **流式请求一律 502 `upstream_invalid_json`**。该断点自 9084 建入口起就存在，此前只有非流式覆盖，所以一直没暴露，而流式正是 Claude Code 的默认发法（等于 9084 流式入口实际不可用）。**根因是把「流式」当成了可一路透传的全局开关**：它是对端协议的指令，不是全局开关。现在 OpenAI 与 Anthropic 两条 handler 都把上游请求体**强制非流式**（`stream:false`、删 `stream_options`），客户端要的流式由 `streamOpenAI` / `translateStreamToAnthropic` **从完整结果本地改写成 SSE**。行为变化只发生在「原本必定 502」的流式请求上；上游整包 JSON 才拿得到 `usage`，而按账号统计用量正是该网关的价值。新增 `test/unit/web-gateway-stream-upstream-body.test.js`（2 项）锁住上游请求体（`stream:false` 且无 `stream_options`，客户端仍拿到合法 SSE）。真机复验：9084 流式工具调用 200、SSE 含 `tool_use`、`stop_reason=tool_use`。详见 docs/LANDING-2026-12-29-P41.md。
-
-## [Unreleased]
-
-### Added
-
-- **P54 批：MCP 写入侧第一批落地——`checkin` + `claim_rewards`（2026-12-30，owner 对 P53 设计稿拍板通过）**：MCP stdio 服务从「只有三只读工具」扩到**默认只读 + 启动参数选通写能力**。授权载体只认 `--mcp-allow=<逗号能力列表>`（**不读环境变量**；未知/拼错 token 启动即失败并列出可用 token；不带该参数时 `tools/list` 与历史逐字一致，写工具根本不注册）；本版两个 token：`checkin` → 单账号双端签到、`rewards` → 单账号每日奖励。`get_status` 的 `accounts[]` 补**非敏感 `id`**（写工具据此定位，仍不返回 cookie/uid）。实现：`parseAllowlist(argv)` 纯函数 + `createServer({allow})` 工厂（默认实例只读，测试与主入口互不污染）；两个写工具**惰性 require** `admin/routes/accounts` 的 `doCheckin` / `doRewards`（与 keepalive 同款，只读模式不拉起管理端依赖，子进程 require 闭包有静态断言）；返回只给白名单字段（不透传 `info` 原始对象；`points_delta` 测不到为 `null` 不编 0）；错误码 `write_tool_disabled` / `invalid_args` / `invalid_kinds` / `unknown_account` / `upstream_error`（带业务码如 410105）/ `internal_error`（只回通用文案，栈进 stderr），成功与失败用 `isError` + JSON `ok` 双标记同口径。审计复用 `admin/auth.audit()` 落 `data/admin-audit.jsonl`（`actor='mcp'`、`action='mcp_checkin'|'mcp_rewards'`，成功与失败都记，detail 含 `ok`/`error:<code>`、pid、client 与双端摘要，不含凭证），管理端既有审计页按 actor 可筛。测试：新增 `test/unit/mcp-write-tools.test.js` 18 项（allowlist 解析/默认只读与 `write_tool_disabled`/checkin 成功·已签·unknown·invalid_args·410105·内部异常/claim_rewards 成功·manual·invalid_kinds·单类/`get_status` id 且无 cookie/审计成功与失败/子进程 stdio 冒烟与未知 token 启动失败/只读模式不加载管理端依赖），先红后绿（对改前实现 17/18 红）；`doCheckin`/`doRewards`/`getRaw` 全部打桩，**零真实上游**。文档：README「MCP / CLI」补白名单用法与两工具、`docs/ENV-VARS.md` 命名陷阱注明 `--mcp-allow` 刻意不是 env、`docs/BACKLOG.md` 回写、`docs/TEST-INDEX.md` 登记、新增 `docs/LANDING-2026-12-30-P54.md`。**未实现** `pool` / `config` / `schedule` / `checkin-all` 等候选（传 token 启动失败），未开任何 HTTP/管理端写口子，未 push/发版。
-- **P53 批：MCP 写入侧权限模型设计稿（2026-12-30，纯设计，未写实现代码）**：`src/mcp-server.js` 目前只有三个只读工具（`chat` / `list_models` / `get_status`），写操作前先出可拍板的权限与风险设计——新增 `docs/DESIGN-MCP-WRITE-2026-12-30.md`。结论：**只读默认**，`--mcp-allow=<能力列表>` 启动参数显式开启写能力（不读 env、未知 token 启动失败、调用参数 `confirm` 只防误触不充当授权，宿主进程即用户本人）；逐项列出候选取舍（单账号签到/每日奖励建议开放，一键全量/池控制/配置写归后续候选，凭证导入导出、备份/还原、Key 管理、登录器、notify webhook、agent-setup/cc-switch、计费探针、抽奖、清理、环境变量、管理员用户/会话一律永不开放）；审计复用 `admin/auth.audit()` 落 `data/admin-audit.jsonl`（`actor='mcp'`、`action='mcp_*'`、成功与失败都记）；第一批只做 `checkin`（可选第二 `claim_rewards`），含接口形状/错误码/拍板判据与分步落地路线。`docs/BACKLOG.md` 能力扩展池补「设计稿已出，待拍板」。本批**不改任何 `src/` 代码**、未跑真机。详见 `docs/DESIGN-MCP-WRITE-2026-12-30.md`。
 
 ## [2.5.2] - 2026-12-28
 
@@ -748,7 +757,8 @@
 五通道（搭子 / 千问办公 / TRAE Work / Qoder / WorkBuddy）+ 三协议网关，逐批落地记录见
 [docs/LANDING-ARCHIVE-2026-11.md](docs/LANDING-ARCHIVE-2026-11.md)。
 
-[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.5...HEAD
+[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.6...HEAD
+[2.5.6]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.6
 [2.5.5]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.5
 [2.5.4]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.4
 [2.5.3]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.3
