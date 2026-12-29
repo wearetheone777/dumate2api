@@ -414,3 +414,101 @@ Buddy2api v2.2.17 的 `_adopt_official`」——**一条移植进来的自愈机
 离线验证：`test/unit/qwen-fusion.test.js`（写回 / RT 被改写不写 / 重读失败不写 /
 写回抛错仍返回 ok 且有日志 / invalid_grant 措辞走通全链路，共 5 项 exchange 兜底断言）
 + `test/unit/credential-retired.test.js`（`isRefreshRejected` 判据层）。
+
+## MaaS 链路的原生能力（2026-12-30，P61 ⑦）
+
+MaaS 直连（`DUMATE_QWENWORK_MAAS=1` → `src/qwenwork/maas.js`）本来就是标准 OpenAI
+兼容端点，但 P60 之前的出站体是「只放行 model/messages/stream/max_tokens/
+temperature/top_p/tools/tool_choice/response_format/stream_options」的白名单，
+于是**能力在网关上被削掉**，不是上游不支持：
+
+| 能力 | 之前 | 现在 | 依据 |
+|---|---|---|---|
+| 原生 `tools` → `tool_calls` | 透传（可用） | 同左 + 修聚合缺陷 | 2026-10-31 起四入口全部原生；P61 真机复验 |
+| `reasoning_content` | 透传（可用） | 同左 | 真机响应帧带该字段；三个翻译器已各自映射（Anthropic thinking / Responses reasoning / Google thought），本批**未改**翻译层 |
+| `usage` | 非流式有；**流式缺**（未要 include_usage） | 流式自动补 `stream_options:{include_usage:true}` | aiboujiang `bridge.js` 同款；真机流尾拿到完整 usage |
+| `reasoning_effort` / `模型@档位` | **被吞**（MaaS 上永远上游默认档） | 放行；`qwen/pro@high` 在 MaaS 同样生效 | P0-3 的「四协议一致」此前在 MaaS 断链 |
+| `stop` / `seed` / `presence_penalty` / `frequency_penalty` / `parallel_tool_calls` | 被吞 | 放行（`aiboujiang` 的 `DIRECT_FORWARD_FIELDS` 同集合） | 源码核实 |
+| `developer` 角色 | 原样发（上游不认） | 改写成 `system` | aiboujiang `buildDirectRequestBody` |
+| 图像输入 | 消息原样透传，**不校验上限** | 走 `vision.normalize` + `assertWithinLimits`（超限 400、不发上游） | P60 的 `vision.js`；MaaS 只是换条链路，没有理由绕过 |
+| 桌面会话头 | 只有 Authorization | `x-session-id` / `x-mm-client-request-id` / `x-mm-client-trace-id` / `x-mm-client-request-source` / `x-mm-device-type` | aiboujiang `buildMaasHeaders`、dd-luka `maasHeaders` |
+
+聚合缺陷（`aggregate()`）修了两处：
+
+1. 上游 `id` 被丢（恒 `''`）→ 保留；
+2. **没有 `index` 的整包 `tool_calls`**（上游偶尔在 SSE 里直接回完整 message）
+   旧实现按 `Number(tc.index) || 0` 全部落进 index 0，两个工具会被拼成一个。
+   现在：有 `index` 按 index 归并；无 index 但有 `id` 按 id 归并、新 id 开新槽。
+
+Gemini 协议不需要新翻译器：`src/google.js` 的 `googleToOpenAI` 已把 `contents`
+（含 `inlineData` 图片、`functionDeclarations`）翻成 OpenAI 形状，MaaS 回来后再由
+`openAIToGoogle` 翻成 `functionCall` / `thought`。离线用一条 Google 请求 →
+`maas.send` → `openAIToGoogle` 的回路锁住（`test/unit/qwen-maas-native.test.js`），
+Anthropic 回路同文件覆盖。**真机只做了一次 OpenAI 形状的图片请求**，Gemini 与
+Anthropic 形状没有真机跑（见 LANDING 的「未核实」）。
+
+## 额度三桶与每日积分保护（2026-12-30，P61 ⑧-a）
+
+**三桶是推导，不是上游字段。** `/user/wallets` 只给三个总额与
+`active_wallets.wallets[]`（`balance` + `valid_to`）。桶与到期时刻的对应关系按
+`valid_to - now` 归类（口径与 thelazylancer/cpa-qwenwork 的 `quota.go` 一致）：
+**≤36 小时 → daily、≤35 天 → 30d、其余 → longterm**，各取最早。实现
+`src/qwenwork/wallet-buckets.js`（纯函数，时区固定 UTC+8）。
+
+- 没有真实每日批次时 `dailyResetAt` 给「次日 00:00（Asia/Shanghai）」兜底；
+  **`dailyWindowActive` 才是「有每日额度」的判据**（每天 0 点是约定，不是到账）。
+- `credits.fetchWallets` 增加 `buckets` / `dailyResetAt` / `monthlyResetAt` /
+  `longtermExpiresAt` / `dailyWindowActive`；坏读（余额未知）仍是 `null`，绝不补 0。
+- 管理端 `/api/admin/qwenwork/credits` 的账号行原样透出这些字段，并加
+  `dailyProtect: {enabled, switched, threshold}`。**不加顶层 `daily` 列**：
+  2026-11-02「上游停发每日额度、界面别放一张恒 0 的卡」的定案仍然成立
+  （`verify-qwen-daily-aggregate.js` 锁着它）。
+
+**每日积分保护**（`src/qwenwork/protect.js`，默认关）：
+
+| 项 | 本仓 | 社区（cpa-qwenwork） |
+|---|---|---|
+| 开关 | `DUMATE_QWENWORK_DAILY_PROTECT=1` | `daily_credit_protection`（默认 false） |
+| 阈值 | `DUMATE_QWENWORK_DAILY_PROTECT_THRESHOLD`，**必须 > 0** | `daily_credit_reserve`（默认 1.0） |
+| 判据 | daily ≤ 阈值 **且（longterm>0 或 `dailyWindowActive`）** | daily ≤ reserve 即拦 |
+| 范围 | 该账号的**所有模型**（不豁免免费档） | 同左（她的实现没有模型维度） |
+| 处置 | 剔出候选；全被剔时 429 + `Retry-After`（`rateLimitSource='gateway'`）；MaaS 链路回落应用链路 | 429 + Retry-After（最少 60s），到 `nextCSTDayStart` |
+| 失败 | fail-open（余额读不到就放行） | 快照错误不拦 |
+
+两处刻意偏离的理由（都写在 `protect.js` 文件头）：
+
+1. **阈值必须显式设 > 0**。社区默认 1.0 意味着「只开开关」就按一个用户看不见的
+   数字判定；本仓宁可多一步配置。
+2. **必须有可保护的对象**。真机账号现状是 `daily=0 / monthly=777.87 / longterm=0`
+   （2026-12-30），照抄社区口径会把整条通道永久封到次日**却什么也没保护**。
+   `daily<=阈值` 只是在「有钱会被烧」时才有意义。
+
+保护在 `index.send` 的选号前生效（`opts.probe` 跳过），MaaS 链路在 `maas.send`
+发请求前检查、命中即回落应用链路（那边可能还有没被保护的号）。
+
+## 逐轮账单归因（2026-12-30，P61 ⑧-b）
+
+`data/qwenwork-credits.jsonl` 原本只有「相邻两次余额差值」一种口径，在并发/同账号
+混流量时只能标 `concurrent`。MaaS 链路现在能拿到**精确到单轮**的账单：
+
+```
+GET https://qwenwork.cn/user/billings/sessions/{session_id}/turns/{turn_id}/details
+Authorization: Bearer <账号 OAuth token>
+User-Agent: QwenWork/<版本> (Windows; x64)   x-client-source: desktop   x-mule-language: zh-CN
+→ { data: { transaction_amount: -0.0056, details: [{ amount: -0.0056, ... }] } }
+```
+
+- `session_id`：`POST /api/desktop-sessions` 里我们传的（响应回显）；换票时生成、
+  与 T2 票一起缓存（默认 2 小时，过期前 5 分钟重换 → 新会话 id）。
+- `turn_id`：本轮 chat 请求的 `x-mm-client-request-id`（我们自己生成）。dd-luka
+  的实现里同一用户轮次内多次模型请求复用一个 id；本仓一个 HTTP 请求一个 id
+  （与 aiboujiang 的 `fetchTurnCredit` 一致），账单粒度因此是「一次网关请求」。
+- 判据：`404` / `details: []` / 正数 = 还没算完；**负数 = 实扣**（dd-luka 的
+  `billing.ts` 与 aiboujiang 的 `fetchTurnCredit` 一致）。`0 + details 非空`
+  记 0（确实没扣）。
+- 轮询：2s / 5s / 10s 三次（≈10 秒）。一开始那几秒上游常常 404，不是错误。
+- 落账：`source:'turn'`、`total=|transaction_amount|`、`transaction_amount` 原值
+  （带符号、0.0001 精度）、`turn_id` / `session_id` / 账号；请求日志接口新增
+  `qw_source` / `qw_turn_amount`，按 `req_id` 与埋点配对。
+- 边界：**应用链路没有接**（它的 `session_id` 不是桌面会话，账单归属未核实）；
+  免费档不查（上游不出账单行）；失败/超时静默（旁路观测）。

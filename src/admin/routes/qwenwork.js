@@ -209,10 +209,19 @@ async function aggregateWallets() {
     accounts.push({
       id: String(a.id),
       name: a.nickname || a.uid || `账号 ${a.id}`,
+      // 三桶（P61 ⑧-a）：**放在 buckets 里**，不加顶层 `daily` 列——
+      // 2026-11-02 的定案是「上游停发每日额度，界面上不要一张恒 0 的卡」，
+      // 而 `verify-qwen-daily-aggregate.js` 至今锁着「明细不带 daily 字段」。
+      // 保护判定与需要三桶的调用方读 buckets / *_ResetAt，两者不冲突。
+      buckets: Array.isArray(w.buckets) ? w.buckets : null,
       monthly: typeof w.monthly === 'number' ? w.monthly : null,
       longterm: typeof w.longterm === 'number' ? w.longterm : null,
       total: tKnown ? w.total : null,
       refreshAt: resetAt(w),
+      // 各桶到期/刷新时刻（推导口径见 src/qwenwork/wallet-buckets.js）
+      dailyResetAt: w.dailyResetAt || null,
+      monthlyResetAt: w.monthlyResetAt || null,
+      longtermExpiresAt: w.longtermExpiresAt || null,
       // 该账号的余额是上游坏读、已用 account-context 的权威总数校正
       misread: !!w.misread,
       // 重试后仍是全 0（可能真耗尽，也可能上游持续异常）
@@ -247,6 +256,14 @@ async function aggregateWallets() {
     partial,
     resetAt: reset,
     expiringSoon,
+    // 每日积分保护的状态（P61 ⑧-a）：开关与阈值都是 env 现读，界面据此显示
+    // 「保护已开启（阈值 X）」；未生效时 enabled=false（不暗示有默认阈值）。
+    dailyProtect: (() => {
+      try {
+        const p = require('../../qwenwork/protect');
+        return { enabled: p.active(), switched: p.enabled(), threshold: p.threshold() };
+      } catch (e) { return { enabled: false, switched: false, threshold: 0 }; }
+    })(),
     // 主账号名保留：旧调用方/日志在按它渲染；注意它**不再代表全体**
     account: accounts[0].name,
   };
@@ -961,6 +978,9 @@ const routes = [
           today: { ...todayUsage(), scope: 'gateway' },
           // 上游自己给的即将过期列表（真会作废的那部分）
           expiringSoon: agg.expiringSoon,
+          // 每日积分保护的状态（P61 ⑧-a）：开关与阈值 env 现读，未生效时
+          // enabled=false（**不暗示有默认阈值**——阈值必须显式设 > 0 才生效）。
+          dailyProtect: agg.dailyProtect || { enabled: false, switched: false, threshold: 0 },
           fetchedAt: Date.now(),
           // 主账号名（保留字段）。合计口径下它不再代表全体，改用 accountCount
           account: agg.account,

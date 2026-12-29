@@ -395,11 +395,33 @@ async function send(payload, onChunk, opts = {}) {
   // 会话粘性键：同一会话尽量落到同一账号（TRAE/长上下文场景省重放），
   // channel-pool 内部判定不健康即解绑换号
   const sessionKey = channelPool.sessionKeyFor(payload, opts);
-  const usable = channelPool.filterCandidatesByKey(CHANNEL, authStore.findUsable(), opts.key);
+  let usable = channelPool.filterCandidatesByKey(CHANNEL, authStore.findUsable(), opts.key);
   if (!usable.length) {
     // P8-C：Key 的账号白名单把所有候选挡空 → 403（权限约束），不伪装成「没有账号」503
     if (channelPool.hasAccountAllowlist(opts.key)) throw channelPool.accountAllowlistError(CHANNEL, opts.key);
     throw new Error('千问办公没有可用账号，请先添加一个');
+  }
+
+  // 每日积分保护（P61 ⑧-a，默认关）：daily 低于阈值时整号暂停到次日 0 点（CST），
+  // 保护不可再生的 longterm 充值包（口径见 protect.js 头注释）。默认关时这里
+  // **一次余额都不读**，行为与改动前逐字一致。
+  if (!opts.probe) {
+    const protect = require('./protect');
+    if (protect.active()) {
+      const g = await protect.guard(usable);
+      if (g.blocked.size) {
+        // 保护期内的账号从候选里剔掉（不是拒绝请求）：还有别的号就照用
+        usable = usable.filter((a) => !g.blocked.has(String(a.id)));
+        if (!usable.length) {
+          const e = protect.blockedError(g.blocked);
+          // 逐账号的恢复时刻进详情（排障要能回答「哪个号、等到几点」）
+          e.noAccountDetails = [...g.blocked.entries()].map(([id, v]) => ({
+            accountId: id, reason: v.reason, resetAtMs: v.resetAtMs,
+          }));
+          throw e;
+        }
+      }
+    }
   }
 
   // 选号经池状态机：冷却/熔断/禁用/暂停/在途满的账号直接跳过（不再作为

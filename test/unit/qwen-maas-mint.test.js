@@ -58,7 +58,11 @@ test('换票成功：source=mint、baseUrl 带 /v1、缓存不重复换', async 
   const post = async (url, body, headers) => {
     calls++;
     assert.match(url, /\/api\/desktop-sessions$/);
-    assert.strictEqual(body, '{}');
+    // P61 ⑧-b 起 body 带 `session_id`（逐轮账单按它定位桌面会话）。
+    // 之前是 `{}`：能换票，但账单无从归属（见 maas.js 的 mintOnce 注释）。
+    const parsed = JSON.parse(body);
+    assert.deepStrictEqual(Object.keys(parsed), ['session_id']);
+    assert.ok(/^[0-9a-f-]{36}$/i.test(parsed.session_id), 'session_id 必须是 uuid');
     assert.strictEqual(headers.Authorization, 'Bearer oauth-at');
     return MINT_OK;
   };

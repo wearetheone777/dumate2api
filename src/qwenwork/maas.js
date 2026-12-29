@@ -185,16 +185,27 @@ function trimSlash(s) {
   return String(s || '').trim().replace(/\/+$/, '');
 }
 
-/** 换一次票。成功返回 {accessKey, baseUrl, expiresAtMs}，失败返回 null（原因进 lastMintError）。 */
+/**
+ * 换一次票。成功返回 {accessKey, baseUrl, expiresAtMs, sessionId}，失败返回 null
+ * （原因进 lastMintError）。
+ *
+ * **body 必须带 session_id**（2026-12-30，P61 ⑧-b）：它是「桌面会话」的标识，
+ * 逐轮账单接口 `GET /user/billings/sessions/{session_id}/turns/{turn_id}/details`
+ * 靠它定位。CN 真机实测：响应把请求里的 `session_id` **原样回显**（aiboujiang 的
+ * `MaasSessionBroker.mint` 与 dd-luka 的 `maas.ts` 都这么用；后者甚至把
+ * 「回显不一致」当错误）。不带也能换票（P60 就是这样），但账单就无从归属。
+ */
 async function mintOnce(account, deps = {}) {
   const token = account && (account.accessToken || account.token);
   if (!token) { lastMintError = '账号没有 accessToken'; return null; }
   const post = deps.post || postJson;
   const origin = deps.origin || MINT_ORIGIN;
   const url = `${trimSlash(origin)}${constants.MAAS_MINT_PATH}`;
+  const requestedSessionId = String(deps.sessionId || '').trim() || crypto.randomUUID();
   let res;
   try {
-    res = await post(url, '{}', desktopHeaders(token), Number(deps.timeoutMs) > 0 ? deps.timeoutMs : 20000);
+    res = await post(url, JSON.stringify({ session_id: requestedSessionId }), desktopHeaders(token),
+      Number(deps.timeoutMs) > 0 ? deps.timeoutMs : 20000);
   } catch (e) {
     lastMintError = `换票失败: ${(e && e.message) || e}`;
     return null;
@@ -212,8 +223,10 @@ async function mintOnce(account, deps = {}) {
   if (!accessKey) { lastMintError = '换票响应缺少 access_token'; return null; }
   const ttl = Number(j && j.ttl_ms) > 0 ? Number(j.ttl_ms) : constants.MAAS_MINT_TTL_MS;
   const expiresAtMs = Number(j && j.expires_at_ms) > 0 ? Number(j.expires_at_ms) : Date.now() + ttl;
+  // 会话 id 以响应为准（实测回显；万一上游改写成别的 id，账单要按它查）
+  const sessionId = String((j && j.session_id) || '').trim() || requestedSessionId;
   lastMintError = '';
-  return { accessKey, baseUrl, expiresAtMs };
+  return { accessKey, baseUrl, expiresAtMs, sessionId };
 }
 
 function mintKeyOf(account) {
@@ -267,6 +280,8 @@ async function resolveCredential(opts = {}) {
         accessKey: m.accessKey,
         baseUrl: m.baseUrl ? `${m.baseUrl}/v1` : DEFAULT_BASE,
         expiresAtMs: m.expiresAtMs,
+        // 桌面会话 id：只有换票这条来源有，逐轮账单归因需要它
+        sessionId: m.sessionId || '',
         source: 'mint',
       };
     }
@@ -333,8 +348,79 @@ function normalizeModel(model) {
   return resolved;
 }
 
-function headers(ak) {
-  return { Authorization: `Bearer ${ak}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' };
+function deviceTypeOf(p = process.platform) {
+  if (p === 'win32') return 'windows';
+  if (p === 'darwin') return 'macos';
+  if (p === 'linux') return 'linux';
+  return 'unknown';
+}
+
+/**
+ * MaaS 推理请求头。除 Authorization 外的四个 `x-mm-*` 头**不是装饰**：
+ * 桌面端就是这么发的（aiboujiang 的 `buildMaasHeaders` / dd-luka 的 `maasHeaders`
+ * 逐字段一致），其中 `x-mm-client-request-id` 就是逐轮账单里的 **turn_id**
+ * ——不发它，`.../turns/{turn_id}/details` 无从来查那一轮的明细。
+ */
+function headers(cred, requestId) {
+  const h = {
+    Authorization: `Bearer ${cred.accessKey}`,
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream',
+    'x-mm-client-request-id': requestId,
+    'x-mm-client-trace-id': crypto.randomUUID().replace(/-/g, ''),
+    'x-mm-client-request-source': 'qwenwork_desktop',
+    'x-mm-device-type': deviceTypeOf(),
+  };
+  if (cred.sessionId) h['x-session-id'] = cred.sessionId;
+  return h;
+}
+
+// 透传字段（2026-12-30，P61 ⑦，对齐 aiboujiang 的 DIRECT_FORWARD_FIELDS）：
+// 原先只放行 model/messages/stream/max_tokens/temperature/top_p/tools/tool_choice/
+// response_format/stream_options——`reasoning_effort` 被静默吞掉，于是
+// `qwen/pro@high` 在 MaaS 链路上永远是上游默认档；`stop` / 采样惩罚 / `seed` /
+// `parallel_tool_calls` 同理。这里只**放行**，不改值。
+const FORWARD_FIELDS = [
+  'max_tokens', 'max_completion_tokens', 'temperature', 'top_p', 'stop',
+  'presence_penalty', 'frequency_penalty', 'seed', 'response_format',
+  'parallel_tool_calls',
+];
+
+/** 图像归一 + 上限校验（P60 的 vision.js）：**必须在选号/请求之前**，超限 400 */
+function prepareMessages(payload) {
+  const vision = require('./vision');
+  const norm = vision.normalize((payload && payload.messages) || []);
+  vision.assertWithinLimits(norm.imageUrls);
+  return norm.messages;
+}
+
+/**
+ * 组装发往 MaaS 的请求体（纯函数，单测直接打）。
+ *
+ * 与 P60 的非法白名单相比补了四件事：
+ *   1. `developer` 角色 → `system`（千问不认 developer，aiboujiang 同款改写）；
+ *   2. 图像已由 `prepareMessages` 归一成 `image_url` part，这里原样带；
+ *   3. `reasoning_effort`（含 `模型@档位` 后缀）；
+ *   4. 流式时补 `stream_options: {include_usage:true}`——MaaS 只在显式要求时
+ *      才在流尾给 usage，缺了它四条协议入口的 token 全是 0。
+ */
+function buildOutboundPayload(payload, opts = {}) {
+  const src = payload || {};
+  const messages = (Array.isArray(opts.messages) ? opts.messages : (src.messages || []))
+    .map((m) => (m && m.role === 'developer' ? { ...m, role: 'system' } : m));
+  const stream = !!src.stream;
+  const out = { model: opts.model, messages, stream };
+  for (const k of FORWARD_FIELDS) {
+    if (src[k] != null) out[k] = src[k];
+  }
+  if (src.tools) out.tools = src.tools;
+  if (src.tool_choice) out.tool_choice = src.tool_choice;
+  // 档位：显式后缀优先（`模型@high`），其次 body 的 reasoning_effort
+  const effort = opts.effort || src.reasoning_effort;
+  if (effort) out.reasoning_effort = String(effort);
+  if (stream) out.stream_options = src.stream_options || { include_usage: true };
+  else if (src.stream_options) out.stream_options = src.stream_options;
+  return out;
 }
 
 /** 单次 https POST；复用 qwenwork/chat 的 StringDecoder 纪律。 */
@@ -373,14 +459,30 @@ function post(url, body, hdrs, onChunk) {
   });
 }
 
+/**
+ * 把 MaaS 的 SSE 帧聚合成一个 chat.completion（非流式出口）。
+ *
+ * tool_calls 的合并有三个必须处理好的形状（2026-12-30，P61 ⑦）：
+ *   1. 流式增量：首帧 `index` + `id` + `name`，后续帧只有 `index` + 参数片段；
+ *   2. 多工具：不同 `index` 是不同调用（旧实现按 `Number(tc.index) || 0`，
+ *      **没有 index 的整轮 message 形状会被全部压进 index 0**，多工具并成一个）；
+ *   3. 整包 message（上游偶尔在 SSE 里直接回完整 `tool_calls`，无 index）：
+ *      按 `id` 归并，新 id 就开新槽。
+ */
 function aggregate(payloads, model) {
   let content = '';
   let reasoning = '';
   let finish = 'stop';
   let usage = null;
-  const toolCalls = [];
+  let id = '';
+  const calls = new Map(); // key: `i<n>`（有 index）/ `id<id>` / `n<m>`（兜底）
+  const slotById = (tcId) => {
+    for (const v of calls.values()) if (v.id === tcId) return v;
+    return null;
+  };
   for (const p of payloads) {
     let j; try { j = JSON.parse(p); } catch (e) { continue; }
+    if (j.id) id = String(j.id);
     if (j.usage) usage = j.usage;
     for (const ch of j.choices || []) {
       const d = ch.delta || ch.message || {};
@@ -388,20 +490,33 @@ function aggregate(payloads, model) {
       if (d.reasoning_content) reasoning += d.reasoning_content;
       if (ch.finish_reason) finish = ch.finish_reason;
       for (const tc of d.tool_calls || []) {
-        const idx = Number(tc.index) || 0;
-        toolCalls[idx] = toolCalls[idx] || { id: '', type: 'function', function: { name: '', arguments: '' } };
-        if (tc.id) toolCalls[idx].id = tc.id;
-        if (tc.type) toolCalls[idx].type = tc.type;
-        if (tc.function && tc.function.name) toolCalls[idx].function.name += tc.function.name;
-        if (tc.function && tc.function.arguments) toolCalls[idx].function.arguments += tc.function.arguments;
+        const hasIndex = tc.index != null && Number.isFinite(Number(tc.index));
+        let key = '';
+        let slot = null;
+        if (hasIndex) {
+          key = `i${Number(tc.index)}`;
+          slot = calls.get(key) || null;
+        } else if (tc.id) {
+          slot = slotById(tc.id);
+          key = slot ? null : `id${tc.id}`;
+        }
+        if (!slot) {
+          if (!key) key = `n${calls.size}`;
+          slot = { id: '', type: 'function', function: { name: '', arguments: '' } };
+          calls.set(key, slot);
+        }
+        if (tc.id) slot.id = tc.id;
+        if (tc.type) slot.type = tc.type;
+        if (tc.function && tc.function.name) slot.function.name += tc.function.name;
+        if (tc.function && tc.function.arguments) slot.function.arguments += tc.function.arguments;
       }
     }
   }
   const message = { role: 'assistant', content: content || null };
   if (reasoning) message.reasoning_content = reasoning;
-  if (toolCalls.length) message.tool_calls = toolCalls.filter(Boolean);
+  if (calls.size) message.tool_calls = [...calls.values()];
   return {
-    id: '', object: 'chat.completion', created: Math.floor(Date.now() / 1000), model,
+    id, object: 'chat.completion', created: Math.floor(Date.now() / 1000), model,
     choices: [{ index: 0, finish_reason: finish, message }],
     ...(usage ? { usage } : {}),
   };
@@ -424,8 +539,26 @@ function parseError(raw, status) {
 /** 发对话请求。payload 已是 OpenAI chat 形状；返回聚合 chat.completion 或流式回调。 */
 async function send(payload, onChunk, opts = {}) {
   const deps = opts.deps || {};
+  // 图像归一 + 上限校验放最前：超限 400，**不碰凭证、不发上游**（P60 的
+  // `vision.assertWithinLimits` 口径；P61 起 MaaS 链路也走这条校验）。
+  const messages = prepareMessages(payload);
+  // `模型@档位` 后缀：应用链路由 index.runOnce 剥，MaaS 链路要自己剥——
+  // 否则档位在 MaaS 上永远是默认值（P0-3 的「四个协议一致生效」在这里断链）。
+  const spec = require('./chat').resolveModelSpec(payload && payload.model);
+  const model = normalizeModel(spec.model);
+  const account = opts.account || accountForMint(deps);
+  // 每日积分保护（默认关）：MaaS 只用账号池的 preferred，保护时同样要拦。
+  // **被拦时回落应用链路**而不是直接 429——应用链路会在**全部**账号都被拦时
+  // 才回 429，且它能换到别的号；MaaS 只是加速链路，不该比主链路更早放弃。
+  if (!opts.probe && account) {
+    const protect = require('./protect');
+    if (protect.active()) {
+      const g = await protect.guard([account], deps.protect || {});
+      if (g.blocked.size) return require('./index').send(payload, onChunk, opts);
+    }
+  }
   // 凭证来源：换票优先（跨平台），失败回落旧 DPAPI 文件（Windows）。
-  let cred = await resolveCredential({ account: opts.account, deps });
+  let cred = await resolveCredential({ account, deps });
   if (!cred) {
     // 两条路都拿不到票：**回落应用链路**（与改动前 available()=false 时同效）。
     // 区别只在判定时机——以前是路由层判「MaaS 不可用」直接不选它，现在
@@ -433,46 +566,60 @@ async function send(payload, onChunk, opts = {}) {
     // index.send 不会回调 maas.send（status() 才用 meta），没有递归风险。
     return require('./index').send(payload, onChunk, opts);
   }
-  const body = { ...payload, model: normalizeModel(payload && payload.model) };
+  // 请求日志的账号列：MaaS 只用 preferred 一个号，但**必须上报**——否则
+  // 埋点里这条请求不知道花的谁的钱（P61 顺带补上，此前恒为空）。
+  if (account && opts && typeof opts.onAccount === 'function') {
+    const name = account.nickname || account.uid || `账号 ${account.id}`;
+    try { opts.onAccount(name, account.id); } catch (e) { /* 上报失败不影响请求 */ }
+  }
   // mapped_model 埋点：MaaS 链路下客户端名可能被别名改写，不报就落空。
   if (opts && typeof opts.onModel === 'function') {
-    try { opts.onModel(body.model); } catch (e) { /* 上报失败不影响请求 */ }
+    try { opts.onModel(model); } catch (e) { /* 上报失败不影响请求 */ }
   }
   // link 字段：请求日志据此区分主链路与 MaaS 备选链路。
   if (opts && typeof opts.onLink === 'function') {
     try { opts.onLink('maas'); } catch (e) { /* 上报失败不影响请求 */ }
   }
-  // MaaS 直连不需要、也不认识应用链路的 chat_context/business/chat_task。
-  // 网关发来的是干净 OpenAI chat 形状；这里白名单化避免把私有字段带过去。
-  const clean = {
-    model: body.model,
-    messages: body.messages,
-    stream: body.stream,
-    // 预算字段：server.js 直连通道已按 qwenwork 档位钳过 max_tokens，不能丢。
-    ...(body.max_tokens != null ? { max_tokens: body.max_tokens } : {}),
-    ...(body.max_completion_tokens != null ? { max_completion_tokens: body.max_completion_tokens } : {}),
-    ...(body.temperature != null ? { temperature: body.temperature } : {}),
-    ...(body.top_p != null ? { top_p: body.top_p } : {}),
-    ...(body.tools ? { tools: body.tools } : {}),
-    ...(body.tool_choice ? { tool_choice: body.tool_choice } : {}),
-    ...(body.response_format ? { response_format: body.response_format } : {}),
-    ...(body.stream_options ? { stream_options: body.stream_options } : {}),
-  };
-  const stream = !!(payload && payload.stream);
+  const outbound = buildOutboundPayload(payload, { model, effort: spec.effort, messages });
+  const stream = !!outbound.stream;
+  // turn_id：逐轮账单按它查明细（同一个 id 也发给上游做请求关联）
+  const requestId = crypto.randomUUID();
   const frames = [];
   const chatPost = deps.postStream || post;
   const doPost = (cr) => chatPost(
     `${trimSlash(cr.baseUrl)}/chat/completions`,
-    JSON.stringify(clean),
-    headers(cr.accessKey),
+    JSON.stringify(outbound),
+    headers(cr, requestId),
     stream ? (inner) => { frames.push(inner); if (onChunk) onChunk(inner); } : null,
   );
+  // 逐轮账单归因（P61 ⑧-b）：异步、不阻塞响应、失败静默。只在换票来源
+  // （有桌面会话 id）且不是免费档时做——免费档上游根本不出账单行。
+  const scheduleBilling = (usedCred) => {
+    try {
+      if (!opts.reqId || !usedCred || usedCred.source !== 'mint' || !usedCred.sessionId) return;
+      if (!account || !(account.accessToken || account.token)) return;
+      if (model === FREE_MODEL || /minimax/i.test(model)) return;
+      const turnBilling = require('./turn-billing');
+      if (!turnBilling.enabled()) return;
+      turnBilling.attributeTurn({
+        account,
+        reqId: opts.reqId,
+        sessionId: usedCred.sessionId,
+        turnId: requestId,
+        model,
+        startedAt: opts.startedAt,
+        // 请求耗时在响应结束这一刻定下来（归因是几秒后的事，别让它去算）
+        durationMs: opts.startedAt ? Date.now() - opts.startedAt : null,
+        deps: deps.billing,
+      }).catch(() => { /* 旁路观测：失败绝不冒到主请求 */ });
+    } catch (e) { /* 旁路观测同上 */ }
+  };
   let res = await doPost(cred);
   // 401/403（票过期/被拒）：**重换一次并重试一次**（P1-⑥）。
   // 只在还没往下游写过帧时重试——已经吐过内容再发一遍会让客户端看到两段。
   if ((res.status === 401 || res.status === 403) && frames.length === 0) {
     invalidate();
-    const retry = await resolveCredential({ account: opts.account, deps, force: true });
+    const retry = await resolveCredential({ account, deps, force: true });
     if (retry && retry.accessKey !== cred.accessKey) {
       cred = retry;
       res = await doPost(cred);
@@ -487,6 +634,7 @@ async function send(payload, onChunk, opts = {}) {
     // server.js 的流式分支会自己补 [DONE]。MaaS 已经发了就不要重复。
     // post() 已把 MaaS 自己发的 [DONE] 回调给 onChunk，server.js 也会再补一个；
     // 重复 [DONE] 对 OpenAI 客户端无害，但不额外制造。
+    scheduleBilling(cred);
     return { status: res.status, headers: res.headers, frames };
   }
   // 实测 MaaS 即使 stream=false 也回 SSE（text/event-stream）。按同样规则聚合。
@@ -498,12 +646,15 @@ async function send(payload, onChunk, opts = {}) {
     if (inner && inner !== '[DONE]') payloads.push(inner);
   }
   if (payloads.length) {
-    return aggregate(payloads, body.model);
+    scheduleBilling(cred);
+    return aggregate(payloads, model);
   }
   // stream=false 实测回 application/json。server.js 的 OpenAI 分支直接把这个
   // 对象送回客户端，所以必须返回标准 chat.completion 形状，不能包 {raw}。
   try {
-    return JSON.parse(res.raw);
+    const out = JSON.parse(res.raw);
+    scheduleBilling(cred);
+    return out;
   } catch (e) {
     throw parseError(res.raw, res.status);
   }
@@ -522,5 +673,7 @@ module.exports = {
   enabled, available, meta, normalizeModel, send, invalidate, FREE_MODEL,
   // P1-⑥：换票入口（单测直接打这几只，生产只经 send/available/meta）
   resolveCredential, resolveMint, mintOnce, _resetMint,
+  // P61 ⑦：出站组装与聚合（纯函数，单测直接打；生产只经 send）
+  prepareMessages, buildOutboundPayload, aggregate, headers, deviceTypeOf,
   MINT_ORIGIN,
 };

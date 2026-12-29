@@ -140,6 +140,9 @@
 | `DUMATE_QWENWORK_MAAS_MINT_ORIGIN` | `https://gateway.qwenwork.cn` | MaaS 换票 origin（`POST {origin}/api/desktop-sessions`）。国际版部署可设 `https://gateway.qwenwork.ai`（路径/字段核实自 magpie-qwenwork 0.4.0） |
 | `DUMATE_QWENWORK_MAAS_BASE` | `https://api9.qwenwork.cn/v1` | MaaS 基址覆盖（换票返回的 `base_url` 或缓存文件里的 `baseUrl` 优先） |
 | `DUMATE_QWENWORK_DYNAMIC_CATALOG` | 未设（**默认开**） | 动态模型目录 `GET /api/desktop/chat-modes`（TTL 10 分钟 / 超时 5 秒 / 失败回落静态表）。设 `0`/`off` 关闭；**现读 env**，改开关不必重启。CN 网关 2026-12-30 真机验证通过（16 条目，零积分） |
+| `DUMATE_QWENWORK_DAILY_PROTECT` | 未设（关闭） | 设 `1` 启用**每日积分保护**：账号 `daily` 余额 ≤ 阈值时，该账号整体暂停到次日 00:00（Asia/Shanghai），期间请求回 429 + `Retry-After`（可退避重试），保护不可再生的 longterm 充值包。**阈值必须另设且 > 0 才生效**；默认关时不读任何余额。仅影响对话请求（`index.send` 选号前 / MaaS 请求前），探针与只读接口不受影响。口径与实际差异见 `docs/CHANNEL-QWENWORK.md` |
+| `DUMATE_QWENWORK_DAILY_PROTECT_THRESHOLD` | 未设（=0，不生效） | 每日积分保护的阈值（credits）。`0`/未设/非法值 = 保护不生效（社区实现默认 1.0，本仓刻意要求显式设置，避免「只开了开关」的部署被一个看不见的阈值判定） |
+| `DUMATE_QWENWORK_TURN_BILLING` | 未设（**默认开**） | MaaS 链路的**逐轮账单归因**：请求结束后异步 `GET https://qwenwork.cn/user/billings/sessions/{sid}/turns/{tid}/details`（2s/5s/10s 三次，取不到静默放弃），把 `transaction_amount`（带符号、0.0001 精度）写进 `data/qwenwork-credits.jsonl`（`source:'turn'`）。设 `0`/`off` 关闭。只对有换票会话（`session_id`）且非免费档的请求生效 |
 | `DUMATE_QWENWORK_MAAS_CRED` / `_CRED_WIN` | `%USERPROFILE%\.qwenworkcn\engine-maas-key.dat` | PowerShell 侧缓存文件路径覆盖（两个变量都认；`_CRED_WIN` 优先）。WSL 下要写 Windows 可见路径 |
 | `DUMATE_QWENWORK_LANGFUSE` / `DUMATE_LANGFUSE` | 未设（关闭） | 设 `1` 开启请求埋点导出到 Langfuse。需同时设 URL 与 KEY；失败吞掉，不影响网关 |
 | `DUMATE_LANGFUSE_QWENWORK_ONLY` | `1` | 默认只导 qwenwork 通道；设 `0` 导出全部通道 |

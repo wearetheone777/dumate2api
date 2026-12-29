@@ -40,6 +40,7 @@
 const https = require('https');
 const path = require('path');
 const constants = require('./constants');
+const { bucketsOf } = require('./wallet-buckets');
 
 const SITE_ORIGIN = 'https://qwenwork.cn';
 const WALLETS_PATH = '/user/wallets';
@@ -117,7 +118,13 @@ async function fetchQuotaRemaining(token, opts = {}) {
  * 返回形状（`daily/monthly/longterm` 在**坏读校正**后可能是 null——见下）：
  *   { ok, daily, monthly, longterm, total, paid,
  *     refreshAt, activeWallets, expiringSoon, fetchedAt,
+ *     buckets, dailyWindowActive, dailyResetAt, monthlyResetAt, longtermExpiresAt,
  *     retried?, misread?, poolsUnknown? }
+ *
+ * `buckets`（P61，2026-12-30）是**推导**视图：上游只给三个总额，桶与 `valid_to`
+ * 的对应关系按时间远近推（daily ≤36h / 30d ≤35d / 其余 longterm），实现与来源在
+ * `wallet-buckets.js`。`dailyResetAt` 在没有真实每日批次时给「次日 0 点（CST）」，
+ * 而 `dailyWindowActive` 才是「真有每日额度」的判据（每日积分保护只认它）。
  */
 async function fetchWallets(opts = {}) {
   const token = tokenOf(opts.account);
@@ -260,6 +267,22 @@ async function fetchWallets(opts = {}) {
   // 合计：坏读时用权威总数，否则是三池之和。未知就如实 null，不补 0。
   out.total = misread ? authoritativeTotal : (out.daily + out.monthly + out.longterm);
   out.paid = misread ? null : (out.monthly + out.longterm);
+
+  // 三桶 + 到期（P61 ⑧-a，2026-12-30）：上游只给三个总额和一份 active_wallets
+  // 的 valid_to，桶与到期时刻的对应关系是**按时间远近推导**的（口径与来源见
+  // wallet-buckets.js 头注释）。坏读（余额未知）时余额传 null——推导出的
+  // 到期时刻仍然可用（它是钱包批次的属性，不是余额的）。
+  const view = bucketsOf({
+    daily: out.daily,
+    monthly: out.monthly,
+    longterm: out.longterm,
+    wallets: activeWallets,
+  });
+  out.dailyWindowActive = view.dailyWindowActive;
+  out.dailyResetAt = view.dailyResetAt;
+  out.monthlyResetAt = view.monthlyResetAt;
+  out.longtermExpiresAt = view.longtermExpiresAt;
+  out.buckets = view.buckets;
   caches.set(key, { at: Date.now(), data: out });
   return out;
 }
