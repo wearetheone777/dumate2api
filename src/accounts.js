@@ -60,7 +60,10 @@ function parseCookie(cookieStr) {
 // 所以这里只做「这份 cookie 是否具备基本要素」的判定。
 function cookieSummary(cookieStr) {
   const c = parseCookie(cookieStr);
-  const has = (k) => Object.prototype.hasOwnProperty.call(c, k) && c[k];
+  // 必须显式转成布尔：`&& c[k]` 会把 **cookie 的值本身**当成返回值，
+  // 于是 cookie_summary.has_bduss 变成整条 BDUSS——而 cookie_summary 会
+  // 随 toPublic 进管理端接口（P48 上传导入的自检发现，2026-12-29 修）。
+  const has = (k) => Object.prototype.hasOwnProperty.call(c, k) && !!c[k];
   return {
     has_bduss: has('BDUSS'),
     has_stoken: has('STOKEN'),

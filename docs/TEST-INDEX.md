@@ -165,6 +165,7 @@
 | `node --test test/unit/account-allowlist-channels.test.js` | `account_allowlist` 全通道生效（P8 批 C 项，5 项）：`filterCandidatesByKey` 通道:id 与裸 id、空白名单原样；channel-pool `pickCandidate` 只选白名单账号、全挡 null；web-pool `pick` 过滤 + 全挡 `callWithFailover/Stream` 403 不外呼；`fallback-web` 透传 key；源码守卫（千问/Qoder/TRAE/server/9084 三处接线） |
 | `node --test test/unit/key-lifecycle.test.js` | Key 生命周期与 429 自愈头（P8 批 D 项，4 项）：`expires_at` ISO/数字串归一 ms、非法 create/update 抛错；`isExpired` 存量非法 fail-closed 与时间判据；子 Key 父 Key ISO 过期 → `parent_revoked`；起 9080/9084 子进程 `daily_limit.requests=1` 第二发 429 带 `Retry-After`（>0）且保留 `reset_at` |
 | `node --test test/unit/qoder-retry-pool-accounting.test.js` | Qoder 瞬时重试池记账（P8 批 E 项，3 项）：`pickRetryCandidate` 守在途帽（cap=1 占满返回 null）、命中即 acquire/release 归零、冷却不禁但白名单生效；源码守卫 qoder/index.js 走 `pickRetryCandidate` 不再手工构造未 acquire 的 sel |
+| `node --test test/unit/p48-auth-upload.test.js` | 上传 auth.json 导入 + 桌面自动同步（P48，10 项）：`profilesFromAuth` 加密/明文两形态；`/accounts/import-auth` 同 bceAccountId created→unchanged→updated 且数量不变；7 类错误 code（missing/bad json/no key/bad key length/wrong key/not_bce/404 profileId）；响应与审计不含 BDUSS 字面量或 key base64（含 `cookieSummary.has_bduss` 必须是 boolean）；路由器真 HTTP 401/200/413；`desktop-auth-sync` 默认关零动作、mtime 未变 skip、mtime 变才更新同账号、未知账号不新建、失败不推进 mtime。**改 `src/auth-import.js` / `src/desktop-auth-sync.js` / `src/admin/routes/accounts-import.js` 或 `accounts.cookieSummary` 先跑它** |
 
 ## 千问
 
@@ -258,3 +259,4 @@
 | WorkBuddy（连坐、窗口探针、网页打卡） | `docs/CHANNEL-WORKBUDDY.md` |
 | 显示名、凭证退场与回落 | `docs/CREDENTIALS-ACCOUNTS.md` |
 | 2026-11 各落地批次全文 | `docs/LANDING-ARCHIVE-2026-11.md` |
+| 上传 auth.json 导入 / 桌面 Cookie 自动同步（P48） | `docs/LANDING-2026-12-29-P48.md` |
