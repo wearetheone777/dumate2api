@@ -221,7 +221,7 @@ function desktopActivityHeaders(cookie, opts = {}) {
  * 码原样透出上游 message，不替它编解释。
  */
 const CHECKIN_ERROR_HINTS = {
-  410105: '上游按客户端版本拒绝了签到请求（v2.4.0 起已改为桌面形状头）：请把本网关升级到 v2.4.0+，或把 DUMATE_DESKTOP_VERSION 调到上游要求的新版本',
+  410105: '上游按客户端版本拒绝了该请求（v2.4.0 起已改为桌面形状头）：请把本网关升级到 v2.4.0+，或把 DUMATE_DESKTOP_VERSION 调到上游要求的新版本',
 };
 
 /**
@@ -517,6 +517,129 @@ const api = {
       };
     }
     return { ok: true, result: pick(res) };
+  },
+
+  // ---- 新手引导任务（2026-12-29 P47）----
+  //
+  // 端点按开源实现 L0NE-6/DuMate-Daily（dumate_daily.py）确证，走 **console
+  // 域**（与 P45 PC 端签到同一个 base）：
+  //   GET  /api/ai_apaas/console/dumate/user_tasks/status?task_type=newbie_task
+  //   GET  /api/ai_apaas/console/dumate/user_tasks/options?task_type=newbie_task
+  //   POST /api/ai_apaas/console/dumate/user_tasks/progress
+  //   POST /api/ai_apaas/console/dumate/user_tasks/action
+  //
+  // **它不是「任务列表」**：status 只回一个 stage（not_started → get_to_know →
+  // install_skill → start_task → completed），options 回的是**用户偏好选项**
+  // （人设 / 风格 / 称呼 / 技能包），progress 是把选中的偏好推进到某个 stage，
+  // action 的 `task_complete` 是完成引导并领取奖励。真机 2026-12-29 只读实测：
+  // status 200 + stage=not_started，options 200 且五类选项各有 5~6 个
+  // `option_key`；progress/action 未在真机执行（偏好选择属于用户决定，见
+  // src/dumate-rewards.js 的分类）。
+  //
+  // 出站形状：与 PC 端签到同一套桌面头（含 csrftoken）；写动作的失败面同口径
+  // （业务码原样带出 + 已知码给 CHECKIN_ERROR_HINTS 提示）。
+  async newbieTaskStatus(cookie, eopts = {}) {
+    const headers = { ...desktopActivityHeaders(cookie, eopts), ...((eopts && eopts.headers) || {}) };
+    const res = await request(cookie, 'GET', `${PC_BASE}/api/ai_apaas/console/dumate/user_tasks/status?task_type=newbie_task`, undefined, { ...eopts, headers, origin: PC_BASE, referer: `${PC_BASE}/` });
+    if (!res.ok) return { ok: false, error: errOf(res), expired: res.expired };
+    const r = pick(res) || {};
+    return {
+      ok: true,
+      // 上游字段名以真机为准，这里做兼容取值
+      stage: String(r.stage || '').trim().toLowerCase(),
+      popup_closed: !!(r.popup_closed ?? r.popupClosed),
+      personas: r.personas ?? [],
+      styles: r.styles ?? [],
+      titles: r.titles ?? [],
+      skill_packs: r.skill_packs ?? r.skillPacks ?? [],
+      // 有的账号 status 里会带 totalPoints（当前实现没观测到，缺失即 null，不回填 0）
+      total_points: strictCount(r.totalPoints ?? r.total_points),
+      raw: r,
+    };
+  },
+
+  async newbieTaskOptions(cookie, eopts = {}) {
+    const headers = { ...desktopActivityHeaders(cookie, eopts), ...((eopts && eopts.headers) || {}) };
+    const res = await request(cookie, 'GET', `${PC_BASE}/api/ai_apaas/console/dumate/user_tasks/options?task_type=newbie_task`, undefined, { ...eopts, headers, origin: PC_BASE, referer: `${PC_BASE}/` });
+    if (!res.ok) return { ok: false, error: errOf(res), expired: res.expired };
+    const r = pick(res) || {};
+    return {
+      ok: true,
+      personas: r.personas ?? [],
+      styles: r.styles ?? [],
+      titles: r.titles ?? [],
+      skill_packs: r.skill_packs ?? r.skillPacks ?? [],
+      raw: r,
+    };
+  },
+
+  async newbieTaskProgress(cookie, body, eopts = {}) {
+    const headers = { ...desktopActivityHeaders(cookie, eopts), ...((eopts && eopts.headers) || {}) };
+    const res = await request(cookie, 'POST', `${PC_BASE}/api/ai_apaas/console/dumate/user_tasks/progress`, body || {}, { ...eopts, headers, origin: PC_BASE, referer: `${PC_BASE}/` });
+    if (!res.ok) {
+      const code = bizCodeOf(res);
+      return {
+        ok: false, error: errOf(res), code, expired: res.expired,
+        hint: (code != null && CHECKIN_ERROR_HINTS[code]) || '',
+      };
+    }
+    return { ok: true, result: pick(res) };
+  },
+
+  async newbieTaskAction(cookie, body, eopts = {}) {
+    const headers = { ...desktopActivityHeaders(cookie, eopts), ...((eopts && eopts.headers) || {}) };
+    const res = await request(cookie, 'POST', `${PC_BASE}/api/ai_apaas/console/dumate/user_tasks/action`, body || {}, { ...eopts, headers, origin: PC_BASE, referer: `${PC_BASE}/` });
+    if (!res.ok) {
+      const code = bizCodeOf(res);
+      return {
+        ok: false, error: errOf(res), code, expired: res.expired,
+        hint: (code != null && CHECKIN_ERROR_HINTS[code]) || '',
+      };
+    }
+    return { ok: true, result: pick(res) };
+  },
+
+  // ---- 分享广场每日奖励（2026-12-29 P47）----
+  //
+  // 开源依据同上：GET /api/dumate/share/square/user/profile（role /
+  // firstReward / dailyReward）、POST /api/dumate/share/square/reward/claim
+  // （body {}）→ `{rewardCount, totalPoints}`。真机 2026-12-29：profile 200
+  // （role=creator, firstReward=100, dailyReward=10）；claim 200 但
+  // `rewardCount=0 / totalPoints=0`（当天无可领奖励，未产生积分变化）。
+  // **totalPoints 是本次响应里的值、不能当账户总额**：积分变化一律用
+  // loginBonusInfo 前后差测量（见 src/dumate-rewards.js）。
+  async shareProfile(cookie, eopts = {}) {
+    const headers = { ...desktopActivityHeaders(cookie, eopts), ...((eopts && eopts.headers) || {}) };
+    const res = await request(cookie, 'GET', `${PC_BASE}/api/dumate/share/square/user/profile`, undefined, { ...eopts, headers, origin: PC_BASE, referer: `${PC_BASE}/` });
+    if (!res.ok) return { ok: false, error: errOf(res), expired: res.expired };
+    const r = pick(res) || {};
+    return {
+      ok: true,
+      role: String(r.role || ''),
+      daily_reward: strictCount(r.dailyReward ?? r.daily_reward),
+      first_reward: strictCount(r.firstReward ?? r.first_reward),
+      raw: r,
+    };
+  },
+
+  async shareRewardClaim(cookie, eopts = {}) {
+    const headers = { ...desktopActivityHeaders(cookie, eopts), ...((eopts && eopts.headers) || {}) };
+    const res = await request(cookie, 'POST', `${PC_BASE}/api/dumate/share/square/reward/claim`, {}, { ...eopts, headers, origin: PC_BASE, referer: `${PC_BASE}/` });
+    if (!res.ok) {
+      const code = bizCodeOf(res);
+      return {
+        ok: false, error: errOf(res), code, expired: res.expired,
+        hint: (code != null && CHECKIN_ERROR_HINTS[code]) || '',
+      };
+    }
+    const r = pick(res) || {};
+    return {
+      ok: true,
+      // 严格解析：缺失即 null（不是 0）——0 是「本次没有奖励」的真实读数
+      reward_count: strictCount(r.rewardCount ?? r.reward_count),
+      total_points: strictCount(r.totalPoints ?? r.total_points),
+      raw: r,
+    };
   },
 
   // ---- 积分 ----

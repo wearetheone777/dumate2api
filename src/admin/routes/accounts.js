@@ -7,6 +7,8 @@ const webPool = require('../../web-pool');
 const accountPool = require('../../pool').pool;
 const taskRunner = require('../../task-runner');
 const taskScheduler = require('../../task-scheduler');
+const rewards = require('../../dumate-rewards');
+const rewardLedger = require('../../reward-ledger');
 const records = require('../../records');
 const taskCaps = require('../../task-caps');
 const ledger = require('../../checkin-ledger');
@@ -63,6 +65,10 @@ const nickInflight = new Map();
 // 正在飞的签到请求（按账号 id）：点击/一键/自动任务可能并发，只发一次
 // POST /points/loginBonus，其余调用复用同一个 Promise（2026-12-17 P0-5）。
 const checkinInflight = new Map();
+// 正在飞的每日奖励领取（按账号 + 奖励种类）：单号点击/一键领取并发时共享
+// 一次上游调用——否则两次并发领取会各打一次 claim，靠上游幂等兜底是拿
+// 用户账号试错（与签到 checkinInflight 同一条纪律，2026-12-29 P47）。
+const rewardsInflight = new Map();
 
 function withTimeout(promise, ms) {
   return Promise.race([
@@ -439,6 +445,58 @@ async function doCheckinOnce(account) {
 }
 
 /**
+ * 每日奖励领取（2026-12-29 P47）：分享广场 + 新手引导。
+ *
+ * 单飞键带 `kinds`：只领分享和两个都领是两件事，不能互相复用结果；
+ * 同一组合的并发调用共享一次 Promise。
+ *
+ * 结果写回账号记录（`rewards`），列表页无需再打上游就能显示「今天领过没」；
+ * 真正入账的明细在 `daily-rewards.jsonl`（按天 + 种类幂等）与 activity.jsonl。
+ */
+function doRewards(account, kinds) {
+  const id = account && account.id;
+  const want = (Array.isArray(kinds) && kinds.length ? kinds : rewards.KINDS).filter((k) => rewards.KINDS.includes(k));
+  const key = `${id}|${want.join(',')}`;
+  if (id != null && rewardsInflight.has(key)) return rewardsInflight.get(key);
+  const task = rewards.runForAccount(account, { kinds: want }).then((r) => {
+    try {
+      accounts.patchInternal(id, {
+        rewards: {
+          last_at: Date.now(),
+          last_result: r.ok ? 'ok' : 'failed',
+          share: r.share || null,
+          newbie: r.newbie || null,
+        },
+      });
+    } catch (e) { /* 状态写回失败不影响领取本身 */ }
+    return r;
+  }).finally(() => {
+    if (rewardsInflight.get(key) === task) rewardsInflight.delete(key);
+  });
+  if (id != null) rewardsInflight.set(key, task);
+  return task;
+}
+
+/** 今天各账号已领到的奖励（本地账本，只读） */
+function todayRewards() {
+  const day = rewardLedger.dayOf();
+  const rows = rewardLedger.rowsInRange({ channel: 'dumate', fromDay: day, toDay: day });
+  return rows.map((r) => {
+    // 账本里的 account 是写入当时冻结的名字；显示名是账号属性，读取时按
+    // account_id 重解析一次（与活动流水 /records 同口径），账号已删除才回落冻结值
+    const raw = accounts.getRaw(r.account_id);
+    return {
+      account_id: r.account_id,
+      account: raw ? accounts.displayName(raw) : r.account,
+      kind: r.kind,
+      points: r.credits,
+      source: r.source,
+      at: r.at,
+    };
+  });
+}
+
+/**
  * 把积分包按到期日聚合成「哪天会损失多少」。
  *
  * 为什么按天而不是逐包：
@@ -765,6 +823,56 @@ const routes = [
     },
   },
   {
+    // 每日奖励：分享广场（可自动）+ 新手引导（仅 start_task 阶段可领）
+    method: 'POST',
+    path: '/:id/rewards',
+    handler: async ({ res, params, body }) => {
+      const acc = accounts.getRaw(params[0]);
+      if (!acc) return sendJSON(res, 404, { error: '账号不存在' });
+      const kinds = body && Array.isArray(body.kinds) ? body.kinds : null;
+      if (kinds && kinds.some((k) => !rewards.KINDS.includes(k))) {
+        return sendJSON(res, 400, { error: `kinds 只支持 ${rewards.KINDS.join(' / ')}` });
+      }
+      const result = await doRewards(acc, kinds || undefined);
+      require('../../admin/auth').audit('admin', 'web_daily_rewards',
+        accounts.displayName(acc), `${result.ok ? 'ok' : result.error}`);
+      return sendJSON(res, result.ok ? 200 : 502, result);
+    },
+  },
+  {
+    // 一键领取每日奖励：并发跑所有启用账号，单个失败不影响其余
+    method: 'POST',
+    path: '/rewards-all',
+    handler: async ({ res }) => {
+      const targets = accounts.load().accounts.filter((a) => a.enabled);
+      if (!targets.length) return sendJSON(res, 200, { results: [], ok_count: 0, fail_count: 0, manual_count: 0 });
+      await backfillAll(targets);
+      const { mapLimit } = require('./bulk');
+      const results = await mapLimit(targets, 4, (a) => doRewards(a)
+        .catch((e) => ({ id: a.id, name: accounts.displayName(a), ok: false, error: e.message })));
+      const ok = results.filter((r) => r.ok).length;
+      // 「新手引导需手动」不是失败：单独计数，界面据此区分「没得领」与「领失败」
+      const manual = results.filter((r) => r.newbie && r.newbie.state === 'manual').length;
+      require('../../admin/auth').audit('admin', 'web_daily_rewards_all', '',
+        `${ok}/${results.length}，需手动 ${manual}`);
+      return sendJSON(res, 200, {
+        results, ok_count: ok, fail_count: results.length - ok, manual_count: manual,
+      });
+    },
+  },
+  {
+    // 今天已领到的每日奖励（本地账本；只读，不打上游）
+    method: 'GET',
+    path: '/rewards',
+    handler: ({ res }) => sendJSON(res, 200, {
+      today: rewardLedger.dayOf(),
+      kinds: rewards.KINDS,
+      rows: todayRewards(),
+      note: '只列本系统成功领取并入账的奖励；在客户端里直接领过的不在这里。'
+        + '新手引导的偏好选择属于用户操作，网关只领「已就绪」的奖励。',
+    }),
+  },
+  {
     // 账号详情：签到信息 + 抽奖状态 + 积分，并发取
     method: 'GET',
     path: '/:id/status',
@@ -849,6 +957,16 @@ const routes = [
           packages: points.packages,
         } : { error: points.error },
         tasks: tasks.ok ? tasks.tasks : { error: tasks.error },
+        // 任务「能自动 / 需手动」的诚实分类（单一来源 src/dumate-task-types.js）：
+        // 界面把不能自动的理由直接展示，避免「为什么这几个没做」被当成漏跑。
+        task_kinds: tasks.ok
+          ? tasks.tasks.map((t) => ({ task_id: t.task_id, title: t.title, task_type: t.task_type, ...taskRunner.classifyTaskKind(t) }))
+          : [],
+        // 每日奖励：今天已入账的（本地账本）+ 最近一次领取结果（账号记录）
+        rewards: {
+          today: todayRewards().filter((r) => Number(r.account_id) === Number(acc.id)),
+          last: acc.rewards || null,
+        },
       });
     },
   },
@@ -1279,6 +1397,8 @@ const routes = [
           checkin: '签到',
           task: '任务',
           draw: '抽奖',
+          // 每日奖励（分享广场 / 新手引导，2026-12-29 P47）
+          reward: '每日奖励',
           // 服务端自动发放，不是本系统触发的动作，单独一类
           grant: '自动发放',
         },
@@ -1717,4 +1837,4 @@ const routes = [
   },
 ];
 
-module.exports = { routes, LOGIN_URL, doCheckin };
+module.exports = { routes, LOGIN_URL, doCheckin, doRewards };

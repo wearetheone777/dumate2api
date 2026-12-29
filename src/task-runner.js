@@ -17,14 +17,9 @@ const web = require('./dumate-web');
 const pool = require('./web-pool');
 const records = require('./records');
 const taskCaps = require('./task-caps');
-
-// 可自动完成的任务类型
-const AUTO_TYPES = new Set(['QUERY_INPUT', 'USE_SKILL']);
-// 永远不自动做：要真人手机端/邀请他人/自动续费（付费）——社区用户裁定，别伪造
-const NEVER_AUTO_TYPES = new Set([
-  'DUAL_LOGIN', 'MOBILE_PUSH', 'DOWNLOAD_MOBILE_CHAT', 'INVITATION', 'INVITED',
-  'FIRST_PRO_AUTO_RENEW', 'PRO_AUTO_RENEW', 'COFFEE2026',
-]);
+// 能自动/不能自动的分类是单一来源（src/dumate-task-types.js）：
+// 管理端「每日奖励」卡片也读同一张表，避免两处判据漂移。
+const { AUTO_TYPES, NEVER_AUTO_TYPES, classifyTaskKind } = require('./dumate-task-types');
 
 // 每个账号的运行记录。落盘是为了让「今天跑过没」跨重启可见。
 const fs = require('fs');
@@ -312,4 +307,4 @@ async function listTasks() {
   return out;
 }
 
-module.exports = { runAll, runForAccount, listTasks, recentRuns, AUTO_TYPES, NEVER_AUTO_TYPES, LOG_FILE };
+module.exports = { runAll, runForAccount, listTasks, recentRuns, AUTO_TYPES, NEVER_AUTO_TYPES, classifyTaskKind, LOG_FILE };

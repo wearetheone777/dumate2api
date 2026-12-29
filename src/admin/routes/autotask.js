@@ -3,7 +3,7 @@
 // 签到是幂等的（当天已签就跳过），所以定时任务的安全边界是「多跑无害」。
 // 抽奖不同——它消耗次数且不可逆，所以只提供手动触发，不做定时。
 const accounts = require('../../accounts');
-const { doCheckin } = require('./accounts');
+const { doCheckin, doRewards } = require('./accounts');
 const { sendJSON } = require('../router');
 const { readJSON, writeJSON } = require('../store');
 const makeup = require('../../traework/makeup');
@@ -19,6 +19,9 @@ function loadConfig() {
     enabled: !!saved.enabled,
     hour: Number.isInteger(saved.hour) ? saved.hour : DEFAULT_HOUR,
     minute: Number.isInteger(saved.minute) ? saved.minute : DEFAULT_MINUTE,
+    // 每日奖励（分享广场 + 新手引导，2026-12-29 P47）：默认关。
+    // 新手引导只在 start_task 阶段才领，偏好选择永远不会被自动代做。
+    rewards: !!saved.rewards,
     // 上次真正跑过的本地日期（YYYY-MM-DD）。补跑判定的第二条证据：
     // 「今天该跑但没跑过」——没有它，进程重启就会重复补跑（虽然幂等，但会白打上游）。
     lastRunDay: typeof saved.last_run_day === 'string' ? saved.last_run_day : '',
@@ -30,6 +33,7 @@ function saveConfig() {
     enabled: state.enabled,
     hour: state.hour,
     minute: state.minute,
+    rewards: !!state.rewards,
     last_run_day: state.lastRunDay || '',
     updated_at: Date.now(),
   });
@@ -94,6 +98,21 @@ async function runOnce(trigger) {
     const results = await mapLimit(targets, 4, (a) => doCheckin(a)
       .catch((e) => ({ id: a.id, ok: false, error: e.message })));
     const ok = results.filter((r) => r.ok).length;
+
+    // 每日奖励（2026-12-29 P47，默认关）：签到之后顺手领。奖励失败**不能**
+    // 让签到记成失败——两者互不连累；这里单独统计并在结果里如实分列。
+    let rewardSummary = null;
+    if (state.rewards) {
+      const rr = await mapLimit(targets, 4, (a) => doRewards(a)
+        .catch((e) => ({ id: a.id, ok: false, error: e.message })));
+      const rOk = rr.filter((r) => r.ok).length;
+      const manual = rr.filter((r) => r.newbie && r.newbie.state === 'manual').length;
+      rewardSummary = {
+        total: rr.length, ok_count: rOk, fail_count: rr.length - rOk,
+        manual_count: manual, results: rr,
+      };
+    }
+
     state.last_run_at = Date.now();
     // 记录「今天跑过了」：补跑判定靠它幂等，重启不会重复补
     state.lastRunDay = makeup && require('../../checkin-ledger').dayOf(Date.now());
@@ -105,8 +124,10 @@ async function runOnce(trigger) {
       ok_count: ok,
       fail_count: results.length - ok,
       results,
+      rewards: rewardSummary,
     };
-    require('../../admin/auth').audit('system', 'auto_checkin', '', `${ok}/${results.length} (${trigger})`);
+    require('../../admin/auth').audit('system', 'auto_checkin', '',
+      `${ok}/${results.length} (${trigger})${rewardSummary ? `，奖励 ${rewardSummary.ok_count}/${rewardSummary.total}` : ''}`);
     return state.last_result;
   } finally {
     state.running = false;
@@ -119,6 +140,8 @@ function snapshot() {
     enabled: state.enabled,
     hour: state.hour,
     minute: state.minute,
+    // 每日奖励是否随自动签到一起领（默认关，2026-12-29 P47）
+    rewards: !!state.rewards,
     last_run_at: state.last_run_at,
     last_result: state.last_result,
     next_run_at: state.next_run_at,
@@ -126,7 +149,8 @@ function snapshot() {
     // 补跑（P1-8）：上次跑的是哪一天、这次是不是补跑、为什么补
     last_run_day: state.lastRunDay || '',
     catchup_reason: state.catchup_reason || '',
-    note: '自动签到每日执行一次（幂等，重复执行无副作用）。抽奖消耗次数且不可逆，仅支持手动触发。',
+    note: '自动签到每日执行一次（幂等，重复执行无副作用）。抽奖消耗次数且不可逆，仅支持手动触发。'
+      + '每日奖励（分享广场 / 新手引导）默认只手动领取；开启后随本定时任务一起跑，新手引导只领「已就绪」的奖励。',
     // 机器睡眠/进程晚启动时，时间点已过也会**立即补跑一次**（P1-8），
     // 判据见 src/traework/makeup.js 的 shouldCatchUp
     catchup_note: '今天的时间点已过但没跑过时，启动或保存配置会立刻补跑一次；跑过即不再补。',
@@ -146,6 +170,7 @@ const routes = [
     path: '',
     handler: ({ res, body }) => {
       if (body && body.enabled !== undefined) state.enabled = !!body.enabled;
+      if (body && body.rewards !== undefined) state.rewards = !!body.rewards;
       if (body && body.hour !== undefined) {
         const h = parseInt(body.hour, 10);
         if (!Number.isInteger(h) || h < 0 || h > 23) {

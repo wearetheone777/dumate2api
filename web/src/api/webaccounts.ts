@@ -36,10 +36,56 @@ export interface WebAccount {
     last_result: string
     my_prizes: any[]
   }
+  /** 每日奖励（2026-12-29 P47）：最近一次领取结果（分享广场 / 新手引导） */
+  rewards?: {
+    last_at: number
+    last_result: 'ok' | 'failed'
+    share: DailyRewardItem | null
+    newbie: DailyRewardItem | null
+  } | null
   points: { left: number; total: number; used: number } | null
   points_at: number | null
   cookie_len: number
   cookie_summary: CookieSummary
+}
+
+/**
+ * 每日奖励单类结果（2026-12-29 P47：分享广场 / 新手引导）。
+ *
+ * `manual` 不是失败：新手引导还停在偏好选择阶段（需要用户自己在客户端选
+ * 人设/风格/技能包），网关只领「已就绪」的奖励。`points` 为 null 表示
+ * 上游确认了动作但 totalPoints 差额不可测，界面要显示「未知」而不是 0。
+ */
+export interface DailyRewardItem {
+  kind: 'share' | 'newbie'
+  state: 'claimed' | 'done' | 'manual' | 'failed'
+  points: number | null
+  points_confirmed?: boolean
+  reward_count?: number | null
+  stage_before?: string
+  stage_after?: string
+  points_before?: number | null
+  points_after?: number | null
+  error?: string
+  error_code?: number | null
+  note?: string
+  already?: boolean
+}
+
+export interface DailyRewardsResult {
+  id: number
+  name: string
+  ok: boolean
+  error?: string
+  share?: DailyRewardItem | null
+  newbie?: DailyRewardItem | null
+}
+
+export interface DailyRewardsAllResult {
+  results: DailyRewardsResult[]
+  ok_count: number
+  fail_count: number
+  manual_count: number
 }
 
 /** 双端签到单端状态（搭子通道；其余通道无此结构） */
@@ -93,6 +139,20 @@ export interface AccountStatus {
     error?: string
   }
   tasks: any[] | { error: string }
+  /** 成长计划任务的自动/手动分类（单一来源 src/dumate-task-types.js） */
+  task_kinds?: Array<{
+    task_id: number
+    title: string
+    task_type: string
+    kind: 'auto' | 'never' | 'manual'
+    auto: boolean
+    reason: string
+  }>
+  /** 每日奖励（今天已入账的 + 最近一次领取结果） */
+  rewards?: {
+    today: Array<{ kind: 'share' | 'newbie'; points: number | null; source: string; at: number }>
+    last: WebAccount['rewards']
+  }
 }
 
 /** 双端签到单端结果（2026-12-29 P45） */

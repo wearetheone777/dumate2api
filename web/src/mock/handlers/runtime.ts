@@ -165,6 +165,21 @@ function wbRulesView(req: MockRequest) {
   return out
 }
 
+// 自动签到/每日奖励配置（P47）：rewards 默认 false（只手动领取）
+const autoCheckinState = {
+  enabled: false,
+  hour: 9,
+  minute: 17,
+  rewards: false,
+  last_run_at: null as number | null,
+  last_result: null as any,
+  next_run_at: null as number | null,
+  running: false,
+  last_run_day: '',
+  catchup_reason: '',
+  note: '自动签到每日执行一次（幂等）。每日奖励默认只手动领取。',
+}
+
 const balanceRefreshState = {
   enabled: false,
   minutes: 10,
@@ -290,6 +305,20 @@ export default [
   },
 
   // ================= 自动签到 / 余额巡检（/auto-checkin） =================
+  // 每日奖励开关（2026-12-29 P47）：默认关；改它只影响定时任务是否顺手领奖励
+  { method: 'GET', path: '/auto-checkin', handler: () => ({ ...autoCheckinState }) },
+  {
+    method: 'POST',
+    path: '/auto-checkin',
+    handler: (req: MockRequest) => {
+      const b = (req.body || {}) as { enabled?: boolean; rewards?: boolean; hour?: number; minute?: number }
+      if (b.enabled !== undefined) autoCheckinState.enabled = !!b.enabled
+      if (b.rewards !== undefined) autoCheckinState.rewards = !!b.rewards
+      if (b.hour !== undefined) autoCheckinState.hour = Number(b.hour)
+      if (b.minute !== undefined) autoCheckinState.minute = Number(b.minute)
+      return { ok: true, ...autoCheckinState }
+    },
+  },
   { method: 'GET', path: '/auto-checkin/balance-refresh', handler: () => ({ ok: true, ...balanceRefreshState }) },
   {
     method: 'POST',

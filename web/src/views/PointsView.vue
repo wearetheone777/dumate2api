@@ -1252,6 +1252,69 @@
       </div>
     </div>
 
+    <!-- 每日奖励（2026-12-29 P47）：分享广场可自动；新手引导只领「已就绪」
+         的奖励，偏好选择（人设/风格/称呼/技能包）是用户决定，网关不代做。 -->
+    <a-card title="每日奖励（分享广场 / 新手引导）" :bordered="false">
+      <a-alert type="info" show-icon class="mb-3">
+        <template #message>分享广场可自动领取；新手引导只领「已就绪」的奖励</template>
+        <template #description>
+          <div>
+            新手引导的开头是选择助手人设 / 风格 / 称呼 / 技能包——这是用户偏好，
+            网关不会替你选（不伪造行为）。在客户端完成这些选择后（stage =
+            start_task），这里才能一键领奖；更早的阶段会如实显示「需手动」。
+          </div>
+          <div class="text-slate-500">
+            积分按领取前后 <span class="font-mono">totalPoints</span> 差额入账；
+            差额测不到时显示「积分未知」而不是 0。额度已领过的当天重复点不会重复入账。
+          </div>
+        </template>
+      </a-alert>
+      <!-- 用普通 flex 容器而不是 a-space：按钮 + 说明 + 开关是一组常驻控件，
+           块级 flex 的高度/换行不依赖 AntD Space 的排版实现。 -->
+      <div class="flex flex-wrap items-center gap-2 mb-2">
+        <a-button
+          type="primary"
+          :loading="rewardClaiming"
+          :disabled="!canClaimCurrentRewards"
+          @click="claimCurrentRewards"
+        >
+          领取当前账号
+        </a-button>
+        <a-button
+          :loading="rewardClaimingAll"
+          :disabled="!(allPoints?.accounts?.length)"
+          @click="claimAllRewards"
+        >
+          一键领取全部账号
+        </a-button>
+        <span class="text-xs text-slate-500">随每日自动签到一起领取</span>
+        <a-switch
+          size="small"
+          aria-label="随每日自动签到一起领取每日奖励"
+          :checked="rewardAutoEnabled"
+          :loading="rewardAutoSaving"
+          :disabled="readonly"
+          @change="toggleRewardAuto"
+        />
+      </div>
+      <div v-if="rewardAutoEnabled && !rewardAutoScheduleOn" class="text-xs text-orange-700 mb-2">
+        自动签到排程尚未开启——此开关要等排程开启后才会实际执行。
+      </div>
+      <div v-if="rewardMsg" class="text-xs mb-2" :class="rewardMsgFailed ? 'text-red-600' : 'text-slate-600'">
+        {{ rewardMsg }}
+      </div>
+      <div class="text-xs text-slate-500">
+        今日已入账：
+        <template v-if="rewardRows.length">
+          <a-tag v-for="(r, i) in rewardRows" :key="i" :color="r.kind === 'share' ? 'green' : 'purple'" class="mr-1">
+            {{ r.account || `账号 ${r.account_id}` }} · {{ r.kind === 'share' ? '分享广场' : '新手引导' }}
+            {{ r.points == null ? '积分未知' : `+${r.points}` }}
+          </a-tag>
+        </template>
+        <span v-else>没有记录（本系统今日未领；在客户端里直接领的看不到）</span>
+      </div>
+    </a-card>
+
     <div v-if="!accountOptions.length" class="text-xs text-slate-500">
       <template v-if="allPointsErr">账号列表读取失败：{{ allPointsErr }}（可刷新重试）</template>
       <template v-else-if="loading">正在读取账号…</template>
@@ -1301,8 +1364,8 @@
         type="info"
         show-icon
         class="mb-3"
-        message="积分由服务端按天自动发放，没有签到或任务领取接口"
-        description="登录奖励（login_bonus）为每日自动发放 500，成长计划奖励（growth_plan_*）由服务端按账号状态发放。客户端只提供查询接口，无手动领取能力。"
+        message="积分发放分「服务端自动发」与「可手动领取」两类"
+        description="登录奖励（login_bonus）为服务端按天自动发放，成长计划奖励（growth_plan_*）由服务端按账号状态发放；签到（网页端 / PC 端）、分享广场每日奖励与新手引导奖励是可领取动作——入口在账号管理页与上方「每日奖励」卡。本表只汇总查询到的额度包，领取记录在操作流水里。"
       />
       <a-spin v-if="loading && !current" size="small" />
       <a-table
@@ -1492,6 +1555,16 @@
                 <span v-if="record.error" class="text-xs text-red-600 ml-1">{{ record.error }}</span>
               </template>
             </template>
+            <template v-else-if="record.type === 'reward'">
+              {{ record.kind === 'share' ? '分享广场每日奖励' : '新手引导奖励' }}
+              <a-tag color="purple" class="ml-1">已领取</a-tag>
+              <!-- points_confirmed === false：上游确认了动作（stage 已完成），
+                   但 totalPoints 差额不可测——显示「未知」，不写 +0 -->
+              <span v-if="record.points_confirmed === false" class="text-xs text-orange-700 ml-1">
+                积分差额未观测到
+              </span>
+              <span v-if="record.note" class="text-xs text-slate-400 ml-1">{{ record.note }}</span>
+            </template>
             <template v-else-if="record.type === 'task'">
               {{ record.title }}
               <a-tag v-if="record.already" color="default" class="ml-1">已发放</a-tag>
@@ -1584,6 +1657,7 @@ import TableDensitySwitch from '@/components/TableDensitySwitch.vue'
 import LabSelect from '@/components/LabSelect.vue'
 import { exportRowsCsv } from '@/utils/exportCsv'
 import { errText, withActionHint } from '@/utils/errText'
+import { rewardLine } from '@/utils/dailyRewards'
 
 // message 走 App.useApp() 的上下文实例（App.vue 已包 <a-app>）
 const { message } = App.useApp()
@@ -2252,6 +2326,7 @@ const opTypeOptions = [
   { label: '签到', value: 'checkin' },
   { label: '任务', value: 'task' },
   { label: '抽奖', value: 'draw' },
+  { label: '每日奖励', value: 'reward' },
   { label: '自动发放', value: 'grant' },
 ]
 const opDayOptions = [
@@ -2277,10 +2352,110 @@ const opColumns = [
   { title: '积分', key: 'points', width: '19%' },
 ]
 
+// ---- 每日奖励（2026-12-29 P47）----
+// 分享广场（纯领取）+ 新手引导（只领 start_task 阶段）。账本只覆盖本系统
+// 成功领到的；客户端里直接领过的在这页看不到，文案里必须说清楚。
+// viewer 只读：服务端对写操作一律 403，按钮/开关要藏或禁用
+const readonly = computed(() => !isAdmin.value)
+const rewardRows = ref<Array<{ account_id: number; account: string; kind: 'share' | 'newbie'; points: number | null }>>([])
+const rewardClaiming = ref(false)
+const rewardClaimingAll = ref(false)
+const rewardAutoEnabled = ref(false)
+const rewardAutoScheduleOn = ref(false)
+const rewardAutoSaving = ref(false)
+const rewardMsg = ref('')
+const rewardMsgFailed = ref(false)
+const canClaimCurrentRewards = computed(() => selectedId.value !== 'local' && !!current.value)
+
+async function loadRewards() {
+  try {
+    const { data } = await client.get('/web-accounts/rewards')
+    rewardRows.value = data.rows || []
+  } catch (e) {
+    // 只读账本失败不影响这页其它区块；不弹 toast（进页即可见，别刷屏）
+    rewardRows.value = []
+  }
+  try {
+    const { data } = await client.get('/auto-checkin')
+    rewardAutoEnabled.value = !!data.rewards
+    rewardAutoScheduleOn.value = !!data.enabled
+  } catch (e) {
+    // 排程读数失败时开关保持「关」，不凭空断言排程在跑
+    rewardAutoEnabled.value = false
+    rewardAutoScheduleOn.value = false
+  }
+}
+
+async function claimCurrentRewards() {
+  if (readonly.value || rewardClaiming.value) return
+  const id = Number(selectedId.value)
+  if (!id) return
+  rewardClaiming.value = true
+  try {
+    const { data } = await client.post(`/web-accounts/${id}/rewards`)
+    rewardMsg.value = [rewardLine('分享广场', data.share), rewardLine('新手引导', data.newbie)].join('；')
+    rewardMsgFailed.value = [data.share, data.newbie].some((r) => r && r.state === 'failed')
+    if (rewardMsgFailed.value) message.error(rewardMsg.value)
+    else message.success(rewardMsg.value)
+    await loadRewards()
+  } catch (e: any) {
+    rewardMsg.value = errText(e, '领取每日奖励失败')
+    rewardMsgFailed.value = true
+    message.error(rewardMsg.value)
+  } finally {
+    rewardClaiming.value = false
+  }
+}
+
+async function claimAllRewards() {
+  if (readonly.value || rewardClaimingAll.value) return
+  rewardClaimingAll.value = true
+  try {
+    const { data } = await client.post('/web-accounts/rewards-all')
+    const total = (data.results || []).length
+    if (!total) {
+      rewardMsg.value = '没有可领取的账号'
+      rewardMsgFailed.value = false
+      message.info(rewardMsg.value)
+      return
+    }
+    rewardMsg.value = `成功 ${data.ok_count} / ${total}`
+      + `${data.fail_count ? `，失败 ${data.fail_count}` : ''}`
+      + `${data.manual_count ? `，${data.manual_count} 个新手引导需手动` : ''}`
+    rewardMsgFailed.value = !!data.fail_count
+    if (data.fail_count) message.warning(rewardMsg.value)
+    else message.success(rewardMsg.value)
+    await loadRewards()
+  } catch (e: any) {
+    rewardMsg.value = errText(e, '批量领取每日奖励失败')
+    rewardMsgFailed.value = true
+    message.error(rewardMsg.value)
+  } finally {
+    rewardClaimingAll.value = false
+  }
+}
+
+async function toggleRewardAuto(v: boolean) {
+  if (readonly.value || rewardAutoSaving.value) return
+  rewardAutoSaving.value = true
+  try {
+    const { data } = await client.post('/auto-checkin', { rewards: v })
+    rewardAutoEnabled.value = !!data.rewards
+    rewardAutoScheduleOn.value = !!data.enabled
+    message.success(v ? '已开启：每日定时任务将同时领取每日奖励' : '已关闭：每日奖励只手动领取')
+  } catch (e: any) {
+    // 保存失败要把开关拨回去，不能显示成已开启
+    rewardAutoEnabled.value = !v
+    message.error(errText(e, '保存失败'))
+  } finally {
+    rewardAutoSaving.value = false
+  }
+}
+
 const opTypeText = (t: string) => ops.value?.types?.[t] || t
 const opTypeColor = (t: string) =>
   t === 'checkin' ? 'green' : t === 'task' ? 'blue' : t === 'draw' ? 'orange'
-    : t === 'grant' ? 'cyan' : 'default'
+    : t === 'reward' ? 'purple' : t === 'grant' ? 'cyan' : 'default'
 
 // 导出操作明细为 CSV。取的是当前已拉到的 ops.rows（服务端按天数/类型/账号
 // 过滤后的当前结果，导出即当前视图），不改数据获取逻辑。自动发放行的时间
@@ -2640,6 +2815,7 @@ onMounted(() => {
     load()
     loadOps()
     loadOpAccounts()
+    loadRewards()
   }
   window.addEventListener('resize', onResize)
   window.addEventListener('lab:theme', onThemePaint)
@@ -2661,6 +2837,7 @@ watch(() => channelStore.current, () => {
     load()
     loadOps()
     loadOpAccounts()
+    loadRewards()
   }
 })
 
