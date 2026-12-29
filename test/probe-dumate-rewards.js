@@ -52,7 +52,7 @@ const mask = (s) => {
 
 function readAccount(id) {
   const file = path.join(DATA_DIR, 'web-accounts.json');
-  const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const raw = require('../src/creds-crypto').readJSON(file).data;
   const a = raw.accounts.find((x) => Number(x.id) === id);
   if (!a) throw new Error(`账号 ${id} 不在 ${file}`);
   if (!a.enabled) throw new Error(`账号 ${id} 已停用`);

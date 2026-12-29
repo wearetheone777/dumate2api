@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **P56 批：账号凭据落盘加密（G12，2026-12-30，owner 拍板）**：`data/` 下五个账号文件（`web-accounts.json` / `qwenwork-accounts.json` / `traework-accounts.json` / `qoder-accounts.json` / `workbuddy-accounts.json`）不再明文落盘，改为 `{ enc:'v1', alg:'aes-256-gcm', iv, tag, data }` 信封（密文是整份 JSON 的 AES-256-GCM）。新增 `src/creds-crypto.js` 作为**唯一**的加密读/加密写实现，五个通道的 `load()`/`save()` 全部收口到它（缓存 + mtime + 文件锁 + 原子写 + 0600 沿用既有约定）。密钥是本机文件 `data/.creds.key`（32 字节、0600，首次加密写时生成；`DUMATE_CREDS_KEY_FILE` 可指向别处）——**不用 Windows DPAPI**：DPAPI 只 Windows 且绑用户登录态，而网关要在 Linux / WSL / Docker 跑。**兼容读**：旧明文文件照读（每文件每进程一条告警），读失败（错 key / 坏信封 / 缺 key / 坏 JSON）一律抛 `CredsError` 且**绝不把文件当空数据覆盖**——缺 key 时**不生成新密钥**（否则旧密文永久废掉）。显式迁移入口 `POST /api/admin/creds/migrate`（幂等，已加密跳过）+ `GET /api/admin/creds/status`（密钥状态 + 各文件是否已加密/能否解开）；**本轮不迁移真实 `data/`**，留 owner 点按钮。备份导出不含密钥（分区表未收录 `.creds.key`），备份导入/还原与账号导入/导出仍走 `save()`（加密写）；`.creds.key` 在存储管理页归「凭证（protected）」。测试：`test/unit/p56-creds-encrypt.test.js` 11 项（往返/明文兼容/错 key/坏信封/缺 key 不覆盖/五通道/自定义 key 路径/迁移幂等/备份不含密钥/备份导入加密写/端点接线，先红后绿），并更新 4 个直接读账号文件的旧测试改用解密读。**边界**：加密只防磁盘备份/云端同步/误传拿到文件，防不了本机被读。`*-accounts-trash.json`（回收站）与 `keys.json` / `admin-users.json` 不在本批范围，仍明文（另计）。详见 `docs/LANDING-2026-12-30-P56.md`。
+
 ## [2.5.6] - 2026-12-30
 
 > 自 2.5.5 起 4 个提交（9 文件、+1401/−61）：MCP 写入侧两批——P53 权限模型设计稿 + P54 第一批实现。

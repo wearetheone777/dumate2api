@@ -39,6 +39,8 @@ const KNOWN = {
   'qoder-accounts.json': { category: 'credentials', note: 'Qoder 账号（含 refresh token）' },
   'traework-accounts.json': { category: 'credentials', note: 'TRAE 账号（含 refresh token）' },
   'workbuddy-accounts.json': { category: 'credentials', note: 'WorkBuddy 账号（含 refresh token）' },
+  // 账号文件的本机加密密钥（P56）：整个 data/ 账号库的解密钥匙，等同最高敏感度
+  '.creds.key': { category: 'credentials', note: '账号文件加密密钥（P56，等同密码）' },
   // 配置与运行态（protected）
   'model-map.json': { category: 'config', note: '模型映射/别名' },
   'livecfg.json': { category: 'config', note: '面板热配置' },
