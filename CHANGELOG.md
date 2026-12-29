@@ -76,6 +76,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **P53 批：MCP 写入侧权限模型设计稿（2026-12-30，纯设计，未写实现代码）**：`src/mcp-server.js` 目前只有三个只读工具（`chat` / `list_models` / `get_status`），写操作前先出可拍板的权限与风险设计——新增 `docs/DESIGN-MCP-WRITE-2026-12-30.md`。结论：**只读默认**，`--mcp-allow=<能力列表>` 启动参数显式开启写能力（不读 env、未知 token 启动失败、调用参数 `confirm` 只防误触不充当授权，宿主进程即用户本人）；逐项列出候选取舍（单账号签到/每日奖励建议开放，一键全量/池控制/配置写归后续候选，凭证导入导出、备份/还原、Key 管理、登录器、notify webhook、agent-setup/cc-switch、计费探针、抽奖、清理、环境变量、管理员用户/会话一律永不开放）；审计复用 `admin/auth.audit()` 落 `data/admin-audit.jsonl`（`actor='mcp'`、`action='mcp_*'`、成功与失败都记）；第一批只做 `checkin`（可选第二 `claim_rewards`），含接口形状/错误码/拍板判据与分步落地路线。`docs/BACKLOG.md` 能力扩展池补「设计稿已出，待拍板」。本批**不改任何 `src/` 代码**、未跑真机。详见 `docs/DESIGN-MCP-WRITE-2026-12-30.md`。
+
 ## [2.5.2] - 2026-12-28
 
 > 自 2.5.1 起 24 个提交（57 文件、+4289/−181）：P33–P38 六批，加上未随 v2.5.1 发布的
