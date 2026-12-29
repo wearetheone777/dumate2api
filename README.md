@@ -42,7 +42,7 @@ Claude Code ──── Anthropic ────────┼──→ DuMate2A
 **方式一：下载发行包（推荐）**——[Releases](https://github.com/wearetheone777/dumate2api/releases) 里的 `dumate2api-v<版本>.zip` 解压即跑，只需本机有 **Node 18+**（前端已构建、唯一运行期依赖 `playwright-core` 已打进包，不需要 git / pnpm）：
 
 ```bash
-unzip dumate2api-v2.5.6.zip && cd dumate2api-v2.5.6
+unzip dumate2api-v2.5.7.zip && cd dumate2api-v2.5.7
 ./start.sh              # macOS / Linux（Windows 双击 start.bat）
 ```
 
@@ -359,13 +359,14 @@ node test/probe-oai.js / probe-anth.js    # 原始 SSE 探针（需网关在线�
 | 文件 | 内容 | 敏感度 |
 |---|---|---|
 | `keys.json` | API Key（sha256 + 明文，明文供管理端查看复制） | 中 |
-| `web-accounts.json` | 网页账号，**cookie 明文存** | **高** |
-| `*-accounts.json`（qwenwork / traework / qoder / workbuddy） | 直连凭证（含 refresh token） | **高（等同密码）** |
+| `web-accounts.json` | 网页账号，**落盘加密**（AES-256-GCM 信封） | **高（等同密码）** |
+| `*-accounts.json`（qwenwork / traework / qoder / workbuddy） | 直连凭证（含 refresh token），**落盘加密** | **高（等同密码）** |
+| `.creds.key`（或 `DUMATE_CREDS_KEY_FILE`） | 上述账号文件的**本机加密密钥**（32 字节，0600） | **最高（丢失即账号库不可解，泄露即全部账号可解）** |
 | `admin-users.json` / `admin.secret` | 管理员口令（scrypt）与会话密钥 | **高** |
 | `*-trash.json` | 五通道回收站（凭据原样保留，30 天可恢复） | **高** |
 | `requests.jsonl` / `activity.jsonl` / `*-credits.jsonl` / `alert-events.jsonl` | 埋点、操作记录、积分归因、告警事件流水（fired / silence / resolved） | 低（含调用来源 IP/UA，可在通道风控页关闭记录） |
 
-> `data/` 已在 `.gitignore`。**不要提交，不要放进任何备份镜像**——凭证被复制走是直接可用的。凭证文件创建时自动收紧权限（POSIX 0600 / Windows ACL），但这不替代「不要外传」的纪律。管理端「数据管理」页导出备份默认脱敏，含凭据需显式确认。
+> `data/` 已在 `.gitignore`。**不要提交，不要放进任何备份镜像**——凭证被复制走是直接可用的。账号凭据文件**落盘加密**（2026-12-30 起）：密文是 `{ enc:'v1', alg:'aes-256-gcm', … }` 信封，密钥在 `data/.creds.key`（或 `DUMATE_CREDS_KEY_FILE` 指向的文件），**密钥与账号文件必须一起备份/一起恢复**——只拷账号文件而没有密钥，账号库解不开（会明确报错，不会被当成空库覆盖）。旧明文账号文件仍可直接读，用管理端 `POST /api/admin/creds/migrate`（或 `GET /api/admin/creds/status` 查看待迁移）一次性加密。**加密只防「磁盘备份 / 云端同步 / 误传」拿到文件，防不了本机被读**：进程运行时密钥与明文都在内存里。权限仍收紧到当前用户（POSIX 0600 / Windows ACL），但这不替代「不要外传」的纪律。管理端「数据管理」页导出备份默认脱敏，含凭据需显式确认；**备份文件本身不含密钥**。
 
 ## 交流与反馈
 

@@ -1,14 +1,19 @@
 // src/accounts.js - 多账号存储（百度搭子网页端）
 //
 // 与 keys.js 的区别：key 是「我们签发给调用方的凭证」，只存哈希即可；
-// 账号 cookie 是「上游签发给我们的凭证」，必须能原样取出来去调上游，
-// 所以只能明文存。这也意味着 data/ 目录的权限就是这些账号的权限边界，
-// 界面上要如实说明这一点。
+// 账号 cookie 是「上游签发给我们的凭证」，必须能原样取出来去调上游。
+//
+// 落盘加密（2026-12-30 P56）：cookie 不再明文落盘，`web-accounts.json` 是
+// `{ enc:'v1', alg:'aes-256-gcm', iv, tag, data }` 信封，密钥在 `data/.creds.key`
+// （或 `DUMATE_CREDS_KEY_FILE`），32 字节 0600。读写统一走 `creds-crypto.js`：
+// 旧明文文件仍能读（附一次性告警），解不开（错 key/坏信封/缺 key）时**抛错、
+// 绝不当空数据覆盖**。加密只防「磁盘备份/云端同步拿到文件」，防不了本机被读
+// ——详见 docs/LANDING-2026-12-30-P56.md 的边界说明。
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const filelock = require('./filelock');
-const fileperm = require('./fileperm');
+const creds = require('./creds-crypto');
 const { normalizeProxyUrl, redactProxyUrl } = require('./proxy-agent');
 const cookieUtil = require('./cookie');
 
@@ -28,23 +33,16 @@ function mtimeOf() {
 function load() {
   const mtime = mtimeOf();
   if (cache.data && cache.mtime === mtime) return cache.data;
-  let raw;
-  try { raw = JSON.parse(fs.readFileSync(filePath(), 'utf8')); }
-  catch (e) { raw = null; }
+  // 坏文件 / 错 key / 缺 key 一律抛错（creds-crypto），绝不返回空对象——
+  // 否则后续 save() 会用空数据覆盖掉整个账号库。
+  const raw = creds.readJSON(filePath()).data;
   const data = { accounts: Array.isArray(raw && raw.accounts) ? raw.accounts : [] };
   cache = { mtime, data };
   return data;
 }
 
 function save(data) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const target = filePath();
-  const tmp = `${target}.tmp`;
-  // 权限收紧（fileperm.js）：cookie 明文落盘是既有取舍（上游要原样取用），
-  // 至少把文件收窄到当前用户，不让同机其他账户直接读到
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
-  fileperm.harden(tmp);
-  filelock.renameAtomic(tmp, target);
+  creds.writeJSON(filePath(), data);
   cache = { mtime: mtimeOf(), data };
   return data;
 }

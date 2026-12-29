@@ -43,6 +43,13 @@ if (!fs.existsSync(SRC_ACCOUNTS)) {
 }
 fs.copyFileSync(SRC_ACCOUNTS, path.join(TMP, 'web-accounts.json'));
 try { fs.chmodSync(path.join(TMP, 'web-accounts.json'), 0o600); } catch (e) { /* 尽力 */ }
+// 账号文件已落盘加密（P56）：源目录若有本机密钥 .creds.key，一并复制到临时目录，
+// 否则（迁移过的真实账号）拷过去的密文解不开。未迁移的明文源没有这个文件。
+const SRC_KEY = path.join(path.dirname(SRC_ACCOUNTS), '.creds.key');
+if (fs.existsSync(SRC_KEY)) {
+  fs.copyFileSync(SRC_KEY, path.join(TMP, '.creds.key'));
+  try { fs.chmodSync(path.join(TMP, '.creds.key'), 0o600); } catch (e) { /* 尽力 */ }
+}
 process.env.DUMATE_ADMIN_DATA = TMP;
 process.env.DUMATE_POOL_STATE = path.join(TMP, 'pool-state.json');
 

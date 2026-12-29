@@ -30,6 +30,7 @@
 | `DUMATE_REQUIRE_KEY` | 已废除 | **鉴权已强制**（2026-11-01），无 key 的模型请求一律 401；设 `0` 不再改变行为，仅启动日志告警 |
 | `DUMATE_ADMIN_PORT` / `DUMATE_ADMIN_HOST` | `9081` / `127.0.0.1` | 管理端监听 |
 | `DUMATE_ADMIN_DATA` | `<repo>/data` | 覆盖数据目录（管理端与网关必须一致） |
+| `DUMATE_CREDS_KEY_FILE` | `<DUMATE_ADMIN_DATA>/.creds.key` | 账号文件落盘加密（P56）的本机密钥文件路径（32 字节、0600，首次加密写时生成）。**密钥与账号文件必须一起备份/恢复**；换了路径但要读旧密文时，旧密钥文件仍在原处。只认路径，不给则不读这个变量 |
 | `DUMATE_MIN_MAX_TOKENS` / `DUMATE_MAX_MAX_TOKENS` | `65536` / `131072` | 输出预算钳制区间（`0` 关闭下限策略） |
 | `DUMATE_AUTOSTART` | `auto` | `auto`=无实例才拉起 / `always`=总是自己拉起 / `off`=只用已有实例 |
 | `DUMATE_UPSTREAM_PORT` | `8980` | 自建后端端口 |

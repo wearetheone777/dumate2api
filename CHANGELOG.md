@@ -8,6 +8,25 @@
 
 ## [Unreleased]
 
+## [2.5.7] - 2026-12-30
+
+> 自 2.5.6 起 2 个提交（23 文件、+924/−78）：账号凭据落盘加密（G12 / P56）。
+> 核心一件事——**`data/` 下五个账号文件不再明文落盘**，改为 aes-256-gcm 信封，
+> 统一走 `src/creds-crypto.js` 的加密读/加密写；密钥是本机文件 `data/.creds.key`
+> （或 `DUMATE_CREDS_KEY_FILE` 指向的文件，32 字节 0600）。旧明文**兼容读**，
+> 读失败一律抛 `CredsError` 且**绝不覆盖原文件**；迁移是 **owner 显式动作**
+> （`POST /api/admin/creds/migrate`，幂等），本版**不迁移真实 `data/`**。
+> **务必看清边界**：加密只防「只拿到文件」的场景（磁盘备份 / 云端同步 / 误传），
+> 整盘拷走 `data/` 会连密钥一起带走——建议把密钥放到 `data/` 之外。
+
+### Added
+
+- **P56 批：账号凭据落盘加密（G12，2026-12-30，owner 拍板）**：`data/` 下五个账号文件（`web-accounts.json` / `qwenwork-accounts.json` / `traework-accounts.json` / `qoder-accounts.json` / `workbuddy-accounts.json`）不再明文落盘，改为 `{ enc:'v1', alg:'aes-256-gcm', iv, tag, data }` 信封（密文是整份 JSON 的 AES-256-GCM）。新增 `src/creds-crypto.js` 作为**唯一**的加密读/加密写实现，五个通道的 `load()`/`save()` 全部收口到它（缓存 + mtime + 文件锁 + 原子写 + 0600 沿用既有约定）。密钥是本机文件 `data/.creds.key`（32 字节、0600，首次加密写时生成；`DUMATE_CREDS_KEY_FILE` 可指向别处）——**不用 Windows DPAPI**：DPAPI 只 Windows 且绑用户登录态，而网关要在 Linux / WSL / Docker 跑。**兼容读**：旧明文文件照读（每文件每进程一条告警），读失败（错 key / 坏信封 / 缺 key / 坏 JSON）一律抛 `CredsError` 且**绝不把文件当空数据覆盖**——缺 key 时**不生成新密钥**（否则旧密文永久废掉）。显式迁移入口 `POST /api/admin/creds/migrate`（幂等，已加密跳过）+ `GET /api/admin/creds/status`（密钥状态 + 各文件是否已加密/能否解开）；**本轮不迁移真实 `data/`**，留 owner 点按钮。备份导出不含密钥（分区表未收录 `.creds.key`），备份导入/还原与账号导入/导出仍走 `save()`（加密写）；`.creds.key` 在存储管理页归「凭证（protected）」。测试：`test/unit/p56-creds-encrypt.test.js` 12 项（往返/明文兼容/错 key/坏信封/缺 key 不覆盖/五通道/自定义 key 路径/迁移幂等/备份不含密钥/备份导入加密写/端点行为与接线，先红后绿），并更新 4 个直接读账号文件的旧测试改用解密读。**边界**：加密只防磁盘备份/云端同步/误传拿到文件，防不了本机被读；**若担心整盘拷走 `data/` 会把密钥一起带走，建议把 `DUMATE_CREDS_KEY_FILE` 指到 `data/` 之外**。`*-accounts-trash.json`（回收站）与 `keys.json` / `admin-users.json` 不在本批范围，本轮仍明文（另计）。详见 `docs/LANDING-2026-12-30-P56.md`。
+
+### Changed
+
+- **账号存储读取语义：文件损坏/解不开时不再静默回落成空库（P56，行为变更，运维须知）**：五个存储的 `load()` 原先把任何解析异常都吞成 `{ accounts: [] }`，于是 RMW（`upsert`/`patch`/`remove`）会走「load 空 → 改 → save」用空库覆盖整个账号文件——加密后这种失败模式的代价从「丢一份配置」升级成「毁掉全部账号」。现在 `readJSON` 对坏 JSON / 坏信封 / 错 key / 缺 key 一律抛 `CredsError`，`load()` 不再兜底；`load()` 在 `save()` 之前，抛错即经 `withLock` 的 `finally` 释放锁、`save()` 走不到，文件字节不变。`writeJSON` 目标已是信封却缺 key 时**拒绝写入**（生成新 key 等于把旧密文永久废掉），只有「目标不存在 / 仍是明文」才允许生成密钥。**迁移不自动化**：`GET /api/admin/creds/status` 的 `pendingMigration` 列出明文文件，`POST /api/admin/creds/migrate` 才真正重写；本版不迁移真实 `data/`。
+
 ## [2.5.6] - 2026-12-30
 
 > 自 2.5.5 起 4 个提交（9 文件、+1401/−61）：MCP 写入侧两批——P53 权限模型设计稿 + P54 第一批实现。
@@ -757,7 +776,8 @@
 五通道（搭子 / 千问办公 / TRAE Work / Qoder / WorkBuddy）+ 三协议网关，逐批落地记录见
 [docs/LANDING-ARCHIVE-2026-11.md](docs/LANDING-ARCHIVE-2026-11.md)。
 
-[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.6...HEAD
+[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.7...HEAD
+[2.5.7]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.7
 [2.5.6]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.6
 [2.5.5]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.5
 [2.5.4]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.4

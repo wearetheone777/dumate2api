@@ -686,7 +686,8 @@ per-key 限流（低价值场景）。
 | `admin.secret` | 会话签名密钥，与用户表分开存 |
 | `admin-audit.jsonl` | 管理操作审计 |
 | `requests.jsonl` | 网关埋点，超 32MB 轮转一次留 `.1` |
-| `web-accounts.json` | 网页账号，**cookie 明文存**（上游要求原样重放，与 keys 的只存哈希是两种策略） |
+| `web-accounts.json` | 网页账号，**落盘加密**（2026-12-30 P56：`{enc:'v1',alg:'aes-256-gcm',…}` 信封，密钥见 `.creds.key`；旧明文仍可读，`POST /api/admin/creds/migrate` 迁移） |
+| `.creds.key`（或 `DUMATE_CREDS_KEY_FILE`） | 五个 `*-accounts.json` 的**本机加密密钥**（32 字节、0600）。**必须与账号文件一起备份/恢复**；只拷账号文件没有密钥会明确报错（不当空库覆盖） |
 | `*-trash.json` | 五个账号回收站（批次十六，`web-accounts-trash.json` / `qwenwork-` / `traework-` / `qoder-` / `workbuddy-accounts-trash.json`）：软删除的记录整体搬到这里（**凭据原样保留**，30 天可恢复），live 账号文件根本不含回收站成员——pool/keepalive/FEFO 等消费方零改动。不在备份分区表里（trash 是暂存区不是配置）；解析失败时全部写路径拒绝（宁可不写） |
 | `activity.jsonl` | 统一操作记录（签到/任务/抽奖），按时间排序 |
 | `task-runs.jsonl` / `task-scheduler.json` | 任务执行历史 / 轮询配置 |
@@ -734,7 +735,7 @@ per-key 限流（低价值场景）。
 | 模块 | 职责 |
 |---|---|
 | `dumate-web.js` | 网页端 API 封装（签到 / 任务 / 抽奖 / 积分）。**网关闭包内**——回落链路靠它调网页接口 |
-| `accounts.js` | 网页账号存储，cookie **明文存**（必须原样重放）。**网关闭包内**（`web-pool.js` 依赖）。显示名解析 `displayName()` / 对外序列化 `toPublic()` 都在这里，见 `docs/CREDENTIALS-ACCOUNTS.md` |
+| `accounts.js` | 网页账号存储，cookie **落盘加密**（P56 起经 `creds-crypto.js`；解密后原样取用）。**网关闭包内**（`web-pool.js` 依赖）。显示名解析 `displayName()` / 对外序列化 `toPublic()` 都在这里，见 `docs/CREDENTIALS-ACCOUNTS.md` |
 | `web-pool.js` | 网页凭证账号池，轮询 + 故障转移。**被两个入口共用**：9084 遗留独立网关 + 9080 的回落链路 |
 | `web-gateway.js` | 9084 遗留独立网关（按需启动），用网页凭证跑模型（独立进程，不进网关加载闭包） |
 | `task-runner.js` / `task-scheduler.js` | 任务自动跑 + 后台轮询（纯管理端） |
