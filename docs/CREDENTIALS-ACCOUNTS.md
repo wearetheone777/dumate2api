@@ -178,3 +178,12 @@ msg="qianfan") 派生，首次经 `accounts.ensureDeviceId` 文件锁内写进 `
 `deviceId`（不同账号不共享，不用真实 MachineGuid）。真机 A/B（2026-12-17，两个账号）：`model-text` 两形状都 200；`official` 解锁
 `ernie-v55-flash-preview`/`doubao-seed-2-1-lite`（web 下 400 required headers invalid），
 `minimax-m4`/`glm-54` 从 400 变 403 `model_access_denied`（两账号均无权限）。
+
+**可选真实设备 ID（2026-12-30 P51 / G6）**：设备 ID 的来源优先级变为
+`DUMATE_DEVICE_ID`（显式值）→ `DUMATE_DEVICE_ID_FILE`（桌面 `device_id.json` 路径，
+`auto` 用平台默认位置）→ 上述每账号虚拟生成。**真实值整机共享、所有账号发同一个，
+且不写进 `web-accounts.json`**；未设两个变量时虚拟路径逐字不变。读取实现集中在
+`src/dumate-device.js`，聊天（official）、签到/双端签到、参考图 BOS 三条链路共用
+`client-shape.ensureDeviceId` 这一个取用点。多账号共用真实设备 ID 会让上游把账号看成
+同一台机器（更接近官方客户端行为，也意味着账号间可关联/可能连坐），默认不开；取舍与
+读取失败的回退口径见 `docs/LANDING-2026-12-30-P51.md`。

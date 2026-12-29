@@ -11,6 +11,9 @@ const https = require('https');
 const { EventEmitter } = require('events');
 
 delete process.env.DUMATE_WEB_BASE;
+// 真实设备来源默认关闭（P51）；下面的用例显式打开
+delete process.env.DUMATE_DEVICE_ID;
+delete process.env.DUMATE_DEVICE_ID_FILE;
 const web = require('../../src/dumate-web');
 const audio = require('../../src/dumate-audio');
 
@@ -59,6 +62,27 @@ test('claimLoginBonus：出站带齐桌面 6 件套（domain 换域重试也保�
   assert.strictEqual(h['X-Requested-With'], 'XMLHttpRequest');
   assert.strictEqual(h.csrftoken, 'csrf-local');
   assert.strictEqual(h['X-Dumate-Device-Id'], '1|windows.' + 'a'.repeat(64));
+});
+
+test('claimLoginBonus：真实设备 ID（DUMATE_DEVICE_ID）覆盖账号虚拟值——签到头同一来源', async () => {
+  reset();
+  script.push(json({ code: 0, success: true, result: true }));
+  const real = '1|windows.' + 'f'.repeat(64);
+  process.env.DUMATE_DEVICE_ID = real;
+  try {
+    const r = await web.api.claimLoginBonus(COOKIE, {
+      account: { id: 999002, uid: 'u1', cookie: COOKIE, deviceId: '1|windows.' + 'a'.repeat(64) },
+    });
+    assert.strictEqual(r.ok, true);
+    const h = reqlog[0].headers;
+    assert.strictEqual(h['X-Dumate-Device-Id'], real);
+    // 其余桌面头不受影响
+    assert.strictEqual(h['X-Dumate-Client-Type'], 'desktop');
+    assert.strictEqual(h['dumate-version'], audio.DUMATE_VERSION);
+    assert.strictEqual(h['User-Agent'], audio.DESKTOP_UA);
+    assert.strictEqual(h['X-Requested-With'], 'XMLHttpRequest');
+    assert.strictEqual(h.csrftoken, 'csrf-local');
+  } finally { delete process.env.DUMATE_DEVICE_ID; }
 });
 
 test('claimLoginBonus：不传 account 时省略 device 头，其余 5 个头照发', async () => {

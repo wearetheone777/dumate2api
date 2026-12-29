@@ -13,6 +13,10 @@ process.env.DUMATE_POOL_STATE = path.join(TMP, 'pool-state.json');
 delete process.env.DUMATE_PROXY;
 delete process.env.DUMATE_WEB_BASE;
 delete process.env.DUMATE_CLIENT_SHAPE;
+// 真实设备来源默认关闭（P51）；本文件锁形状与「同账号设备稳定」，不测真实来源
+delete process.env.DUMATE_DEVICE_ID;
+delete process.env.DUMATE_DEVICE_ID_FILE;
+delete process.env.DUMATE_USER_DATA_DIR;
 
 const accounts = require('../../src/accounts');
 const webPool = require('../../src/web-pool');

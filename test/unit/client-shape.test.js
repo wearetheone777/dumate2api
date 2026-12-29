@@ -10,6 +10,10 @@ const { tmpDir } = require('../helpers/tmpdir');
 const TMP = tmpDir('client-shape');
 process.env.DUMATE_ADMIN_DATA = TMP;
 delete process.env.DUMATE_CLIENT_SHAPE;
+// 真实设备来源默认关闭；本文件只显式在对应用例里打开
+delete process.env.DUMATE_DEVICE_ID;
+delete process.env.DUMATE_DEVICE_ID_FILE;
+delete process.env.DUMATE_USER_DATA_DIR;
 
 const accounts = require('../../src/accounts');
 const cs = require('../../src/client-shape');
@@ -131,4 +135,70 @@ test('accountIdOf：cookie 的 bce-login-accountid 优先于旧记录上的 user
   assert.strictEqual(cs.accountIdOf(fresh), cid);
   const h = cs.dumateChatHeaders(fresh, { shape: 'official' });
   assert.strictEqual(h['X-Dumate-Account-Id'], cid);
+});
+
+// 2026-12-30 P51 / G6：可选真实设备 ID（显式 env / 桌面 device_id.json）。
+// 真实值整机共享、不落账号库；未配置时上面的虚拟设备用例逐字不变。
+test('真实设备 ID（DUMATE_DEVICE_ID）：所有账号同一个，只换设备头，其它头逐字段不变', () => {
+  const a = newAccount('realA');
+  const b = newAccount('realB');
+  const fixed = {
+    shape: 'official',
+    sessionKey: 'm:fixed',
+    accountId: 'acc-fixed',
+    requestId: '00000000-0000-4000-8000-000000000001',
+    traceId: 'a'.repeat(32),
+    spanId: 'b'.repeat(16),
+  };
+  const baseline = cs.dumateChatHeaders(a, fixed);
+  assert.ok(cs.DEVICE_ID_RE.test(baseline[cs.DEVICE_HEADER]), '未配置真实来源时仍是虚拟设备');
+  const virtualA = accounts.getRaw(a.id).deviceId;
+  const real = '1|windows.' + 'c'.repeat(64);
+  process.env.DUMATE_DEVICE_ID = real;
+  try {
+    const ha = cs.dumateChatHeaders(a, fixed);
+    const hb = cs.dumateChatHeaders(b, fixed);
+    assert.strictEqual(ha[cs.DEVICE_HEADER], real);
+    assert.strictEqual(hb[cs.DEVICE_HEADER], real, '整机共享：不同账号拿到同一个真实设备 ID');
+    // 除设备头外逐字段不变（请求 ID/Traceparent/账号头/Baggage/会话头都没被波及）
+    const strip = (h) => {
+      const { [cs.DEVICE_HEADER]: _ignored, ...rest } = h;
+      return rest;
+    };
+    assert.deepStrictEqual(strip(ha), strip(baseline));
+    // 不写回账号库、不改账号对象上的虚拟 ID
+    assert.strictEqual(accounts.getRaw(a.id).deviceId, virtualA);
+    assert.strictEqual(a.deviceId, virtualA);
+    assert.notStrictEqual(virtualA, real);
+  } finally { delete process.env.DUMATE_DEVICE_ID; }
+  // 撤掉配置后回到原来的虚拟设备（已落盘值继续复用）
+  assert.strictEqual(cs.dumateChatHeaders(a, fixed)[cs.DEVICE_HEADER], virtualA);
+});
+
+test('真实设备 ID 文件来源：DUMATE_DEVICE_ID_FILE 优先于账号已落盘的虚拟值，且不写回', () => {
+  const acc = newAccount('realfile');
+  const virtual = cs.ensureDeviceId(acc);
+  assert.ok(cs.DEVICE_ID_RE.test(virtual));
+  const real = '1|windows.' + 'd'.repeat(64);
+  const file = path.join(TMP, 'device_id.json');
+  fs.writeFileSync(file, JSON.stringify({ device_id: real }));
+  process.env.DUMATE_DEVICE_ID_FILE = file;
+  try {
+    const h = cs.dumateChatHeaders(acc, { shape: 'official' });
+    assert.strictEqual(h[cs.DEVICE_HEADER], real);
+    assert.strictEqual(accounts.getRaw(acc.id).deviceId, virtual, '真实值不落账号库');
+  } finally { delete process.env.DUMATE_DEVICE_ID_FILE; }
+  assert.strictEqual(cs.dumateChatHeaders(acc, { shape: 'official' })[cs.DEVICE_HEADER], virtual);
+});
+
+test('web 形状不受真实设备 ID 影响（本就不发设备头）', () => {
+  const acc = newAccount('realweb');
+  process.env.DUMATE_DEVICE_ID = '1|windows.' + 'e'.repeat(64);
+  try {
+    const h = cs.dumateChatHeaders(acc, { shape: 'web' });
+    assert.deepStrictEqual(h, {
+      'X-Dumate-Client-Type': 'web',
+      'X-Dumate-Account-Id': 'global',
+    });
+  } finally { delete process.env.DUMATE_DEVICE_ID; }
 });
