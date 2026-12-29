@@ -26,9 +26,24 @@ const creditsPath = require.resolve('../src/qwenwork/credits');
 const realCredits = require(creditsPath);
 
 // 假余额形状：daily 恒 0（上游现状），monthly 是唯一有余额的池
+// 三桶字段（P61 ⑧-a）：fetchWallets 的推导视图原样透出到账号行，
+// 界面/调用方据此读 daily / 30d / longterm 与各自的到期时刻。
+const BUCKETS = [
+  { window: 'daily', balance: 0, resetAt: '2026-12-31T00:00:00+08:00' },
+  { window: '30d', balance: 100, resetAt: '2026-12-20T00:00:00+08:00' },
+  { window: 'longterm', balance: 0, resetAt: null },
+];
 const FAKE = {
-  1: { daily: 0, monthly: 100, longterm: 0, total: 100, refreshAt: '2026-12-01T00:00:00+08:00' },
-  2: { daily: 0, monthly: 100, longterm: 0, total: 100, refreshAt: '2026-12-01T00:00:00+08:00' },
+  1: {
+    daily: 0, monthly: 100, longterm: 0, total: 100, refreshAt: '2026-12-01T00:00:00+08:00',
+    dailyResetAt: '2026-12-31T00:00:00+08:00', monthlyResetAt: '2026-12-20T00:00:00+08:00',
+    longtermExpiresAt: null, buckets: BUCKETS,
+  },
+  2: {
+    daily: 0, monthly: 100, longterm: 0, total: 100, refreshAt: '2026-12-01T00:00:00+08:00',
+    dailyResetAt: '2026-12-31T00:00:00+08:00', monthlyResetAt: '2026-12-20T00:00:00+08:00',
+    longtermExpiresAt: null, buckets: BUCKETS,
+  },
 };
 let failIds = new Set(); // 这些账号返回查询失败
 let misreadIds = new Set(); // 这些账号返回坏读校正态（池子 null、total 权威）
@@ -48,6 +63,8 @@ realCredits.fetchWallets = async (opts = {}) => {
       daily: null, monthly: null, longterm: null,
       total: 42.5, misread: true, poolsUnknown: true, authoritativeTotal: 42.5,
       refreshAt: f.refreshAt,
+      dailyResetAt: f.dailyResetAt, monthlyResetAt: f.monthlyResetAt,
+      longtermExpiresAt: f.longtermExpiresAt, buckets: f.buckets,
       activeWallets: [], expiringSoon: { count: 0, total: 0, wallets: [] },
       fetchedAt: Date.now(),
     };
@@ -57,6 +74,8 @@ realCredits.fetchWallets = async (opts = {}) => {
       ok: true, error: '',
       daily: null, monthly: null, longterm: null, total: null,
       refreshAt: f.refreshAt,
+      dailyResetAt: f.dailyResetAt, monthlyResetAt: f.monthlyResetAt,
+      longtermExpiresAt: f.longtermExpiresAt, buckets: f.buckets,
       activeWallets: [], expiringSoon: { count: 0, total: 0, wallets: [] },
       fetchedAt: Date.now(),
     };
@@ -66,6 +85,9 @@ realCredits.fetchWallets = async (opts = {}) => {
     daily: f.daily, monthly: f.monthly, longterm: f.longterm,
     total: f.total,
     refreshAt: f.refreshAt,
+    // P61：三桶推导视图（真实 fetchWallets 会给，这里照形状造）
+    dailyResetAt: f.dailyResetAt, monthlyResetAt: f.monthlyResetAt,
+    longtermExpiresAt: f.longtermExpiresAt, buckets: f.buckets,
     activeWallets: [], expiringSoon: { count: 0, total: 0, wallets: [] },
     fetchedAt: Date.now(),
   };
@@ -178,6 +200,16 @@ function reset() { failIds = new Set(); misreadIds = new Set(); unknownIds = new
     String(c3.accounts.find((x) => x.id === '2').total));
   check('每账号明细不带 daily 字段', c3.accounts.every((x) => x.daily === undefined),
     JSON.stringify(c3.accounts.map((x) => Object.keys(x))));
+  // P61 ⑧-a：三桶与到期时刻**放在 buckets 里**（不加顶层 daily 列，见上一条），
+  // 调用方既要能读每日余额（保护判定），又不能让界面多一张恒 0 的卡。
+  check('三桶（daily/30d/longterm）可读', c3.accounts.every((x) =>
+    Array.isArray(x.buckets) && x.buckets.map((b) => b.window).join(',') === 'daily,30d,longterm'),
+  JSON.stringify(c3.accounts[0] && c3.accounts[0].buckets));
+  check('各桶到期时刻透出', c3.accounts.every((x) =>
+    x.dailyResetAt === '2026-12-31T00:00:00+08:00' && x.monthlyResetAt === '2026-12-20T00:00:00+08:00'
+    && x.longtermExpiresAt === null));
+  check('每日积分保护状态透出', !!c3.dailyProtect && typeof c3.dailyProtect.enabled === 'boolean',
+    JSON.stringify(c3.dailyProtect));
 
   console.log('');
   console.log('== 上游坏读校正过的账号：池子 null、total 可信，计入 misreadAccounts ==');

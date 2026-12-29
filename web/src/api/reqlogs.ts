@@ -107,6 +107,14 @@ export interface ReqLogRow {
   // 上游已停止发放每日免费额度，新记录 free 恒 0、pool 恒 paid，那三列
   // 只会显示一排零和同一个标签。历史行里的字段仍在账本里，只是不再透出。
   qw_total?: number
+  /**
+   * 消耗口径（2026-12-30，P61）：`turn` = 上游逐轮账单明细
+   * （`/user/billings/sessions/{sid}/turns/{tid}/details`，仅 MaaS 链路，精确）；
+   * null/缺省 = 余额差值（应用链路）。与 TRAE 的 tw_source 同思路。
+   */
+  qw_source?: 'turn' | null
+  /** 上游账单原值（带符号、0.0001 精度），只有 turn 口径有 */
+  qw_turn_amount?: number | null
   /** true = 与相邻请求并发，差值可能含别人消耗 */
   qw_concurrent?: boolean
   qw_balance?: { daily: number; monthly: number; longterm: number } | null
