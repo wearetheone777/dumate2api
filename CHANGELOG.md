@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **P58 批：MCP 写入侧第二批——`checkin_all` / `pool_control` / `get_schedule`+`set_schedule`+`run_keepalive`（2026-12-30，owner 对第二批逐项拍板通过）**：`--mcp-allow` 新增三个能力 token（`checkin-all` / `pool` / `schedule`），`config`（`update_config`）按拍板**保留候选、不实现**——传该 token 仍按未知 token 启动失败，`tools/list` 里没有 `update_config`；不带 `--mcp-allow` 时 `tools/list` 与历史逐字一致。① `checkin-all` → `checkin_all`：复用 `admin/routes/accounts` 新抽出的 `doCheckinAll` / `doRewardsAll`（并发上限 4 + 逐条兜底都在那里，MCP 不新写并发），两批各写一行审计，返回每批 `ok_count/fail_count` 与逐账号 `{id,name,ok,error}`（无 cookie/uid）。② `pool` → `pool_control`：单账号 `freeze` / `revive` / `pause` / `resume` / `balance`，**`confirm:true` 必填（缺则 `confirm_required`）**、**不提供 all**、`freeze` 时长服务端**钳到 24 小时**（`FREEZE_MAX_MS`），`balance` 打上游后把余额写回池与账号记录；返回 `{ok,action,account:{id,name},state,error}`（`balance` 另带 `balance:{left,total,unfrozen}`），`pool.status` 按白名单裁剪。③ `schedule` → `get_schedule`（只读四类**落盘**配置，倍率监控只读展示）/ `set_schedule`（需 `confirm:true`；改保活/自动签到/告警，**任何含 rate+monitor 的参数一律 `rate_monitor_not_allowed`**，不静默忽略；先全量校验再写，任一非法一条不写）/ `run_keepalive`（沿用 `already_running` 单飞，触发式返回）。**跨进程语义如实**：MCP 是独立 stdio 进程，排程只由管理端进程持有——`set_schedule` 只写共享配置文件、**不在 MCP 进程里架定时器**（`keepalive` / `autotask` 新增 `writeConfigFile` 走与 `configure` 同一份 `previewConfig` 校验），改动在管理端下次启动/重排时生效；`get_schedule` 因而只回落盘配置，看不到管理端内存里的 running/next_run_at。错误码在第一批基础上新增 `confirm_required` / `invalid_action` / `rate_monitor_not_allowed`；审计仍落 `data/admin-audit.jsonl`（`actor='mcp'`，`pool` 按动作细分 `mcp_pool_<action>`，`checkin_all` 两批各一行，成功与失败都记，不含凭证）。测试：新增 `test/unit/mcp-write-tools-batch2.test.js` 16 项（白名单与工具注册/default 只读不变/`config` 仍未知/`confirm_required`/freeze 钳制与单账号/`doCheckinAll`+`doRewardsAll` 并发 ≤4 与逐条兜底/`checkin_all` 两批审计与输出无凭证/`set_schedule` 拒倍率监控与全量校验/`run_keepalive` 单飞/子进程 stdio 冒烟与 `config` 启动失败），先红后绿（对改前源码 16/16 红）；扩展 P54 测试的能力表断言。**越界声明**：不实现 `config`/`update_config`，不开放计费排程，不新增 `pool-revive-all` 之类全局 all 动作；未 push / 未开 PR / 未发版。详见 `docs/LANDING-2026-12-30-P58.md`。
+
 ## [2.5.7] - 2026-12-30
 
 > 自 2.5.6 起 2 个提交（23 文件、+924/−78）：账号凭据落盘加密（G12 / P56）。

@@ -125,16 +125,22 @@ pnpm cli "问题"            # CLI 单次问答；不带参数进交互式 REPL
 }
 ```
 
-本版写能力两个 token（都是**单账号、幂等、不碰凭证**）：
+写能力按 token 分组（`checkin` / `rewards` 单账号、幂等、不碰凭证）：
 
 | token | 工具 | 作用 |
 |---|---|---|
 | `checkin` | `checkin` | 单个账号双端签到（`{account: <id>}`，`id` 来自 `get_status` 的 `accounts[].id`） |
 | `rewards` | `claim_rewards` | 单个账号每日奖励（`{account, kinds?: ["share","newbie"]}`；新手引导需用户先选偏好时返回 `state:"manual"`，不算失败） |
+| `checkin-all` | `checkin_all` | 一键签到**所有启用账号**并接着一键领每日奖励；每批并发上限 4、逐条兜底，返回逐账号 `{id,name,ok,error}` |
+| `pool` | `pool_control` | 单账号池运维：`freeze`（时长**钳到 ≤24h**）/ `revive` / `pause` / `resume` / `balance`（打上游刷新余额）。**必须 `confirm:true`**；不提供 all |
+| `schedule` | `get_schedule` / `set_schedule` / `run_keepalive` | 读排程、改保活/自动签到/告警的开关与时刻（`set_schedule` 需 `confirm:true`）、触发一轮保活。**倍率监控 `dumate-rate-monitor` 只读展示，任何设置它的参数都会被拒（`rate_monitor_not_allowed`）** |
 
-写工具成功与失败都写 `data/admin-audit.jsonl`（`actor='mcp'`、`action='mcp_*'`），可在管理端
-「审计日志」按 `actor=mcp` 回看；返回值只给白名单字段，凭证/uid/cookie 不会进入模型上下文。
-`pool` / `config` / `schedule` 等候选能力尚未实现，传这些 token 会启动失败。
+- **确认字段 `confirm:true` 只是防误触，不是授权**；授权只认启动参数里的 token。
+- `schedule` 写的是**共享配置文件**：MCP 进程不持有定时器（排程只由管理端进程持有，见 `src/boot.js`），
+  因此**改动在管理端下次启动时生效**——管理端目前没有对这几个文件的 mtime 热加载。
+- `config`（`update_config`）**刻意不实现**，传这个 token 仍然启动失败。
+- 写工具成功与失败都写 `data/admin-audit.jsonl`（`actor='mcp'`、`action='mcp_*'`），可在管理端
+  「审计日志」按 `actor=mcp` 回看；返回值只给白名单字段，凭证/uid/cookie 不会进入模型上下文。
 
 ## Docker 部署
 

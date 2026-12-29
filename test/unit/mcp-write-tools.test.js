@@ -84,21 +84,23 @@ test('parseAllowlist：默认只读、合法 token、重复/空白容错、显�
 });
 
 test('parseAllowlist：未知 token / 缺值 / 未知 --mcp-* 参数都抛错（fail-closed）', () => {
-  assert.throws(() => mcp.parseAllowlist(['--mcp-allow=pool']), /未知的 --mcp-allow 能力: pool/);
-  assert.throws(() => mcp.parseAllowlist(['--mcp-allow=checkin,nope']), /本版可用：checkin, rewards/);
+  // config（update_config）是**刻意不实现**的候选：每版都必须仍是未知 token
+  assert.throws(() => mcp.parseAllowlist(['--mcp-allow=config']), /未知的 --mcp-allow 能力: config/);
+  assert.throws(() => mcp.parseAllowlist(['--mcp-allow=checkin,nope']),
+    /本版可用：checkin, rewards, checkin-all, pool, schedule/);
   assert.throws(() => mcp.parseAllowlist(['--mcp-allow']), /缺少值/);
   assert.throws(() => mcp.parseAllowlist(['--mcp-alow=checkin']), /未知启动参数 --mcp-alow/);
 });
 
 test('allow token 表与本版实现一致；奖励 kinds 与 dumate-rewards.KINDS 同源', () => {
-  assert.deepStrictEqual([...mcp.ALLOW_TOKENS], ['checkin', 'rewards']);
+  assert.deepStrictEqual([...mcp.ALLOW_TOKENS], ['checkin', 'rewards', 'checkin-all', 'pool', 'schedule']);
   assert.deepStrictEqual(
-    Object.keys(mcp.WRITE_CAPABILITIES).map((t) => mcp.WRITE_CAPABILITIES[t].tool),
-    ['checkin', 'claim_rewards'],
+    Object.values(mcp.WRITE_CAPABILITIES).flatMap((c) => c.tools),
+    ['checkin', 'claim_rewards', 'checkin_all', 'pool_control', 'get_schedule', 'set_schedule', 'run_keepalive'],
   );
   // 单一来源守卫：schema enum 不能与上游实现漂移
   assert.deepStrictEqual(
-    mcp.WRITE_TOOL_DEFS.rewards.inputSchema.properties.kinds.items.enum,
+    mcp.WRITE_TOOL_DEFS.claim_rewards.inputSchema.properties.kinds.items.enum,
     rewards.KINDS,
   );
   assert.deepStrictEqual(mcp.REWARD_KINDS, rewards.KINDS);
@@ -441,14 +443,16 @@ test('子进程：--mcp-allow 注册写工具，initialize→tools/list→tools/
   assert.strictEqual(code, 0, `stderr=${s.stderr}`);
 });
 
-test('子进程：未知 / 候选 token 启动即失败（非零退出并写明可用 token）', async () => {
-  for (const bad of ['--mcp-allow=pool', '--mcp-allow=checkin,config', '--mcp-allow']) {
+test('子进程：未知 / 未实现 token（config）启动即失败（非零退出并写明可用 token）', async () => {
+  for (const bad of ['--mcp-allow=config', '--mcp-allow=checkin,config', '--mcp-allow']) {
     const s = startMcp(['--mcp', bad]);
     s.child.stdin.end();
     const { code } = await s.exit;
     assert.strictEqual(code, 1, `${bad} 应非零退出`);
     assert.ok(/--mcp-allow|未知/.test(s.stderr), `stderr 应写明原因：${s.stderr}`);
-    if (bad !== '--mcp-allow') assert.ok(s.stderr.includes('checkin, rewards'), `应列出可用 token：${s.stderr}`);
+    if (bad !== '--mcp-allow') {
+      assert.ok(s.stderr.includes('checkin, rewards, checkin-all, pool, schedule'), `应列出可用 token：${s.stderr}`);
+    }
   }
 });
 
