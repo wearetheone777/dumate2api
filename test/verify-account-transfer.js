@@ -17,6 +17,7 @@ const path = require('path');
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'd2a-transfer-'));
 process.env.DUMATE_ADMIN_DATA = DIR;
 
+const creds = require('../src/creds-crypto');
 const transfer = require('../src/account-transfer');
 
 let failures = 0;
@@ -32,7 +33,8 @@ function reset() {
 }
 
 function readFile(name) {
-  try { return JSON.parse(fs.readFileSync(path.join(DIR, name), 'utf8')); }
+  // 账号文件已落盘加密（P56）：解信封读原文，而不是直接 JSON.parse 密文。
+  try { return creds.readJSON(path.join(DIR, name)).data || { accounts: [] }; }
   catch (e) { return { accounts: [] }; }
 }
 

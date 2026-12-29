@@ -91,7 +91,7 @@ test('设备 ID 按账号生成并持久化到账号记录：不同账号不同�
   assert.ok(cs.DEVICE_ID_RE.test(da) && cs.DEVICE_ID_RE.test(db));
   assert.notStrictEqual(da, db, '账号之间设备不共享');
   assert.strictEqual(accounts.getRaw(a.id).deviceId, da, '设备写入账号记录');
-  const raw = JSON.parse(fs.readFileSync(path.join(TMP, 'web-accounts.json'), 'utf8'));
+  const raw = require('../../src/creds-crypto').readJSON(path.join(TMP, 'web-accounts.json')).data;
   assert.strictEqual(raw.accounts.find((x) => x.id === a.id).deviceId, da);
   // 第二次直接读记录上的 deviceId 复用
   assert.strictEqual(cs.ensureDeviceId(accounts.getRaw(a.id)), da);

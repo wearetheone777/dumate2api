@@ -33,7 +33,7 @@ test('配代理的账号：list() 只给脱敏形态，原始凭证不出进程'
   const blob = JSON.stringify(rows);
   assert.ok(!blob.includes('s3cret'), 'list() 输出不得包含代理明文凭证');
   // 原始 URL 仍留在存储里（网关建连要用）
-  const raw = JSON.parse(fs.readFileSync(path.join(TMP, 'workbuddy-accounts.json'), 'utf8'));
+  const raw = require('../../src/creds-crypto').readJSON(path.join(TMP, 'workbuddy-accounts.json')).data;
   assert.strictEqual(raw.accounts.find((a) => a.uid === 'uid-proxy-1').proxy, RAW);
 });
 

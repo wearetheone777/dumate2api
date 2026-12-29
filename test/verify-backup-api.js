@@ -14,6 +14,7 @@ const path = require('path');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'dumate-backup-api-'));
 process.env.DUMATE_ADMIN_DATA = TMP;
 
+const creds = require('../src/creds-crypto');
 const backupRoutes = require('../src/admin/routes/backup');
 const wbAuth = require('../src/workbuddy/auth');
 
@@ -61,6 +62,11 @@ const seedAccounts = [
 ];
 function snapshotFile(name) {
   try { return fs.readFileSync(fjson(name), 'utf8'); } catch (e) { return null; }
+}
+// 账号文件已落盘加密（P56）：要按内容比较时解信封读原文，不能直接 JSON.parse 密文
+function readAccounts(name) {
+  try { return creds.readJSON(fjson(name)).data || { accounts: [] }; }
+  catch (e) { return { accounts: [] }; }
 }
 
 (async () => {
@@ -130,13 +136,13 @@ function snapshotFile(name) {
   });
 
   await check('POST /import keepLocal：命中全跳过，内容不变（格式化差异不算改动）', async () => {
-    const before = JSON.parse(snapshotFile('workbuddy-accounts.json'));
+    const before = readAccounts('workbuddy-accounts.json');
     const out = await call('POST', '/import', { envelope: env, policy: 'keepLocal' });
     assert.strictEqual(out.status, 200);
     assert.strictEqual(out.body.results['accounts-workbuddy'].skipped, 2);
     assert.strictEqual(out.body.results['accounts-workbuddy'].added, 0);
     assert.strictEqual(out.body.results['accounts-workbuddy'].conflicts, 2, 'conflicts 是计数不是清单');
-    assert.deepStrictEqual(JSON.parse(snapshotFile('workbuddy-accounts.json')), before);
+    assert.deepStrictEqual(readAccounts('workbuddy-accounts.json'), before);
   });
 
   await check('POST /import overwrite（脱敏来件）：改昵称但**凭据保留**', async () => {

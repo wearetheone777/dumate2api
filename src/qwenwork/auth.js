@@ -16,7 +16,7 @@ const crypto = require('crypto');
 const c = require('./constants');
 const { explainError } = require('../errtext');
 const filelock = require('../filelock');
-const fileperm = require('../fileperm');
+const creds = require('../creds-crypto');
 
 const FILE = 'qwenwork-accounts.json';
 
@@ -28,29 +28,23 @@ function filePath() {
   return path.join(dataDir(), FILE);
 }
 
-/** 读全部账号。按 mtime 失效重读（与 traework/auth.js 同一策略） */
+/** 读全部账号。按 mtime 失效重读（与 traework/auth.js 同一策略）。
+ * 落盘加密（P56）：走 creds-crypto 解密；坏文件/错 key/缺 key 抛错，返回空。 */
 let cache = { mtime: -1, data: null };
 function load() {
   let mtime = 0;
   try { mtime = fs.statSync(filePath()).mtimeMs; } catch (e) { /* 文件不存在 */ }
   if (cache.data && cache.mtime === mtime) return cache.data;
-  let raw = null;
-  try { raw = JSON.parse(fs.readFileSync(filePath(), 'utf8')); } catch (e) { /* 坏文件当空 */ }
+  const raw = creds.readJSON(filePath()).data;
   const data = { accounts: Array.isArray(raw && raw.accounts) ? raw.accounts : [] };
   cache = { mtime, data };
   return data;
 }
 
-/** 原子写：先 .tmp 再 rename。中途被 kill 不会留下半个 JSON */
+/** 原子加密写（creds-crypto）：先 .tmp 再 rename，信封落盘 */
 function save(data) {
-  fs.mkdirSync(dataDir(), { recursive: true });
-  const target = filePath();
-  const tmp = `${target}.tmp`;
-  // 权限收紧（fileperm.js）：token 与明文手机号只留在当前用户可读的文件里
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
-  fileperm.harden(tmp);
-  filelock.renameAtomic(tmp, target);
-  cache = { mtime: fs.statSync(target).mtimeMs, data };
+  creds.writeJSON(filePath(), data);
+  cache = { mtime: fs.statSync(filePath()).mtimeMs, data };
   return data;
 }
 
