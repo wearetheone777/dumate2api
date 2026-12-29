@@ -477,6 +477,44 @@ function doRewards(account, kinds) {
   return task;
 }
 
+/**
+ * 一键签到所有启用账号（HTTP `/checkin-all` 与 MCP `checkin_all` 共用一处逻辑）。
+ *
+ * 并发上限 4 + 逐条兜底（审计 2026-12-28 #38/#108）：单号 reject 不拖垮整批。
+ * `deps.doCheckin` 只给离线测试注入（生产调用方不传，用模块内的 doCheckin）。
+ * @returns {Promise<{results:Array, ok_count:number, fail_count:number}>}
+ */
+async function doCheckinAll(deps = {}) {
+  const run = deps.doCheckin || doCheckin;
+  const targets = accounts.load().accounts.filter((a) => a.enabled);
+  if (!targets.length) return { results: [], ok_count: 0, fail_count: 0 };
+  // 签到记录里要写账号名，先补昵称——否则 activity.jsonl 会冻结占位名
+  await backfillAll(targets);
+  const { mapLimit } = require('./bulk');
+  const results = await mapLimit(targets, 4, (a) => run(a)
+    .catch((e) => ({ id: a.id, ok: false, error: e.message })));
+  const ok = results.filter((r) => r.ok).length;
+  return { results, ok_count: ok, fail_count: results.length - ok };
+}
+
+/**
+ * 一键领取所有启用账号的每日奖励（HTTP `/rewards-all` 与 MCP `checkin_all` 共用）。
+ * 「新手引导需手动」不是失败：单独计数，调用方据此区分「没得领」与「领失败」。
+ * @returns {Promise<{results:Array, ok_count:number, fail_count:number, manual_count:number}>}
+ */
+async function doRewardsAll(deps = {}) {
+  const run = deps.doRewards || doRewards;
+  const targets = accounts.load().accounts.filter((a) => a.enabled);
+  if (!targets.length) return { results: [], ok_count: 0, fail_count: 0, manual_count: 0 };
+  await backfillAll(targets);
+  const { mapLimit } = require('./bulk');
+  const results = await mapLimit(targets, 4, (a) => run(a)
+    .catch((e) => ({ id: a.id, name: accounts.displayName(a), ok: false, error: e.message })));
+  const ok = results.filter((r) => r.ok).length;
+  const manual = results.filter((r) => r.newbie && r.newbie.state === 'manual').length;
+  return { results, ok_count: ok, fail_count: results.length - ok, manual_count: manual };
+}
+
 /** 今天各账号已领到的奖励（本地账本，只读） */
 function todayRewards() {
   const day = rewardLedger.dayOf();
@@ -808,18 +846,12 @@ const routes = [
     method: 'POST',
     path: '/checkin-all',
     handler: async ({ res }) => {
-      const targets = accounts.load().accounts.filter((a) => a.enabled);
-      if (!targets.length) return sendJSON(res, 200, { results: [], ok_count: 0, fail_count: 0 });
-      // 签到记录里要写账号名，先补昵称——否则 activity.jsonl 会冻结占位名
-      await backfillAll(targets);
-      // 并发上限 + 逐条兜底（审计 2026-12-28，#38/#108）：原先 Promise.all 全量并发，
-      // 单号 reject 会拖垮整批。改 mapLimit + 每条 catch。
-      const { mapLimit } = require('./bulk');
-      const results = await mapLimit(targets, 4, (a) => doCheckin(a)
-        .catch((e) => ({ id: a.id, ok: false, error: e.message })));
-      const ok = results.filter((r) => r.ok).length;
-      require('../../admin/auth').audit('admin', 'web_checkin_all', '', `${ok}/${results.length}`);
-      return sendJSON(res, 200, { results, ok_count: ok, fail_count: results.length - ok });
+      const out = await doCheckinAll();
+      // 空库不写审计（与改造前逐字一致：原实现 targets 为空时提前返回）
+      if (!out.results.length) return sendJSON(res, 200, out);
+      require('../../admin/auth').audit('admin', 'web_checkin_all', '',
+        `${out.ok_count}/${out.results.length}`);
+      return sendJSON(res, 200, out);
     },
   },
   {
@@ -844,20 +876,11 @@ const routes = [
     method: 'POST',
     path: '/rewards-all',
     handler: async ({ res }) => {
-      const targets = accounts.load().accounts.filter((a) => a.enabled);
-      if (!targets.length) return sendJSON(res, 200, { results: [], ok_count: 0, fail_count: 0, manual_count: 0 });
-      await backfillAll(targets);
-      const { mapLimit } = require('./bulk');
-      const results = await mapLimit(targets, 4, (a) => doRewards(a)
-        .catch((e) => ({ id: a.id, name: accounts.displayName(a), ok: false, error: e.message })));
-      const ok = results.filter((r) => r.ok).length;
-      // 「新手引导需手动」不是失败：单独计数，界面据此区分「没得领」与「领失败」
-      const manual = results.filter((r) => r.newbie && r.newbie.state === 'manual').length;
+      const out = await doRewardsAll();
+      if (!out.results.length) return sendJSON(res, 200, out);
       require('../../admin/auth').audit('admin', 'web_daily_rewards_all', '',
-        `${ok}/${results.length}，需手动 ${manual}`);
-      return sendJSON(res, 200, {
-        results, ok_count: ok, fail_count: results.length - ok, manual_count: manual,
-      });
+        `${out.ok_count}/${out.results.length}，需手动 ${out.manual_count}`);
+      return sendJSON(res, 200, out);
     },
   },
   {
@@ -1837,4 +1860,4 @@ const routes = [
   },
 ];
 
-module.exports = { routes, LOGIN_URL, doCheckin, doRewards };
+module.exports = { routes, LOGIN_URL, doCheckin, doRewards, doCheckinAll, doRewardsAll };

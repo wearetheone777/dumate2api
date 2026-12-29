@@ -28,15 +28,47 @@ function loadConfig() {
   };
 }
 
-function saveConfig() {
-  writeJSON(CONFIG_FILE, {
-    enabled: state.enabled,
-    hour: state.hour,
-    minute: state.minute,
-    rewards: !!state.rewards,
-    last_run_day: state.lastRunDay || '',
+// 落盘字段的唯一形状（saveConfig / writeConfigFile 共用）
+function fileShape(cfg, lastRunDay) {
+  return {
+    enabled: cfg.enabled,
+    hour: cfg.hour,
+    minute: cfg.minute,
+    rewards: !!cfg.rewards,
+    last_run_day: lastRunDay || '',
     updated_at: Date.now(),
-  });
+  };
+}
+
+function saveConfig(cfg = state) {
+  writeJSON(CONFIG_FILE, fileShape(cfg, state.lastRunDay));
+}
+
+/**
+ * 把 patch 校验成完整配置（纯函数；非法值抛错）。configure / writeConfigFile
+ * 共用这一份校验（配置漂移的根因就是同一规则写了两遍）。先校验后应用。
+ */
+function previewConfig(patch = {}, base = state) {
+  const next = {
+    enabled: base.enabled === true,
+    hour: base.hour,
+    minute: base.minute,
+    rewards: base.rewards === true,
+  };
+  const p = patch || {};
+  if (p.enabled !== undefined) next.enabled = !!p.enabled;
+  if (p.rewards !== undefined) next.rewards = !!p.rewards;
+  if (p.hour !== undefined) {
+    const h = parseInt(p.hour, 10);
+    if (!Number.isInteger(h) || h < 0 || h > 23) throw new Error('hour 需为 0-23');
+    next.hour = h;
+  }
+  if (p.minute !== undefined) {
+    const m = parseInt(p.minute, 10);
+    if (!Number.isInteger(m) || m < 0 || m > 59) throw new Error('minute 需为 0-59');
+    next.minute = m;
+  }
+  return next;
 }
 
 let state = {
@@ -157,6 +189,29 @@ function snapshot() {
   };
 }
 
+/** 管理端进程：校验 → 改内存 → 重排 → 落盘（HTTP POST 用）。 */
+function configure(patch = {}) {
+  const next = previewConfig(patch, state);   // 先全量校验，再整体应用
+  Object.assign(state, next);
+  schedule();
+  saveConfig();
+  return snapshot();
+}
+
+/** 只读**落盘**配置（MCP 进程看不到管理端内存状态，快照读文件）。 */
+function config() { return loadConfig(); }
+
+/**
+ * 只写配置文件、不排程（MCP `set_schedule` 用）。理由同 keepalive.writeConfigFile：
+ * 排程只由管理端进程持有，MCP 里 configure() 会凭空架定时器、还可能立刻补跑一轮。
+ */
+function writeConfigFile(patch = {}) {
+  const cur = loadConfig();
+  const next = previewConfig(patch, cur);
+  writeJSON(CONFIG_FILE, fileShape(next, cur.lastRunDay));
+  return next;
+}
+
 const routes = [
   {
     method: 'GET',
@@ -169,27 +224,15 @@ const routes = [
     method: 'POST',
     path: '',
     handler: ({ res, body }) => {
-      if (body && body.enabled !== undefined) state.enabled = !!body.enabled;
-      if (body && body.rewards !== undefined) state.rewards = !!body.rewards;
-      if (body && body.hour !== undefined) {
-        const h = parseInt(body.hour, 10);
-        if (!Number.isInteger(h) || h < 0 || h > 23) {
-          return sendJSON(res, 400, { error: 'hour 需为 0-23' });
-        }
-        state.hour = h;
+      let snap;
+      try {
+        snap = configure(body || {});
+      } catch (e) {
+        return sendJSON(res, 400, { error: e.message });
       }
-      if (body && body.minute !== undefined) {
-        const m = parseInt(body.minute, 10);
-        if (!Number.isInteger(m) || m < 0 || m > 59) {
-          return sendJSON(res, 400, { error: 'minute 需为 0-59' });
-        }
-        state.minute = m;
-      }
-      schedule();
-      saveConfig();
       require('../../admin/auth').audit('admin', 'auto_checkin_config',
-        state.enabled ? 'on' : 'off', `${state.hour}:${String(state.minute).padStart(2, '0')}`);
-      return sendJSON(res, 200, { ...snapshot(), ok: true });
+        snap.enabled ? 'on' : 'off', `${snap.hour}:${String(snap.minute).padStart(2, '0')}`);
+      return sendJSON(res, 200, { ...snap, ok: true });
     },
   },
   {
@@ -274,4 +317,4 @@ const routes = [
   },
 ];
 
-module.exports = { routes, schedule, state };
+module.exports = { routes, schedule, state, config, previewConfig, configure, writeConfigFile };

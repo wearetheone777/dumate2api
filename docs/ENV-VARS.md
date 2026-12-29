@@ -234,8 +234,8 @@
   「`DUMATE_<通道大写>_<旋钮>`」动态拼接规则（所以下面会双写 DUMATE），而倍率监控是独立模块、
   自己直接读固定名。**两种命名并存是事实**，别去"统一"它们：throttle 那族是自动派生的
   （加通道不用改代码），监控这族是手写死的（六个变量各有语义，不值得为它建一套规则）。
-- **`--mcp-allow` 是命令行参数、不是环境变量**（P54，2026-12-30）：MCP 写工具授权**刻意只认启动参数**
-  （`node src/mcp-server.js --mcp --mcp-allow=checkin,rewards`），不读任何 env——env 会被宿主继承或
+- **`--mcp-allow` 是命令行参数、不是环境变量**（P54/P58，2026-12-30）：MCP 写工具授权**刻意只认启动参数**
+  （`node src/mcp-server.js --mcp --mcp-allow=checkin,rewards,checkin-all,pool,schedule`），不读任何 env——env 会被宿主继承或
   全局 shell 设置无意打开写面。所以本表没有、也不应该有 `DUMATE_MCP_ALLOW`；搜不到它不是缺口。
 
 ## 还没进这份表的变量（如实记缺口，不是遗漏的 bug）
