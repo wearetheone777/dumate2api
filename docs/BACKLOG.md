@@ -9,6 +9,7 @@
 | 事项 | 现状与阻塞 | 入口 |
 |---|---|---|
 | **能力扩展池**（逐条单独立项，不在当前批次） | 视频分镜 / 首尾帧（`video_elements/async`）、MCP connector 写入侧、IM 桥、记忆库、云端 Agent SSE、企业版（无企业账号无法验证）、新号福利/兑换码（ToS 风险，需单独决策） | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-7 |
+| **搭子 rerank / qianfan-ocr 已实测可用，是否接入待拍板（P50-G8，2026-12-29）** | 真机探针 4 次内确认：`POST /gateway/apis/v1/rerank`（`qwen3-reranker-4b`）200、`POST /gateway/apis/v1/chat/completions`（`qianfan-ocr` + 图片 data URI）200（见 `docs/LANDING-2026-12-30-P50.md` §0）。本轮只接了 embeddings。**rerank** 需新开路径（本仓无既有 rerank 面）并定 `results` 字段/排序/usage 的对外形状；**OCR** 需先把 `qianfan-ocr` 登记进 `modelmap`（否则无前缀名被静默兜底成 `model-text`）并确认模态/输出上限。两者都应等真实调用方与 owner 拍板后单独立项，接入时无需重新探能力 | `src/dumate-embeddings.js`（同链路参照）；`probe-dumate-embed.js`；`docs/LANDING-2026-12-30-P50.md` |
 | **搭子双端签到的「多 300」真机复测（P45，2026-12-29）** | 双端签到已实现（网页端 + PC 端各出结果、按端记账，见 `docs/LANDING-2026-12-29-P45.md`），但真机验收当天两个账号两端都 `has_issued=true`：服务端 00:00 自动发一笔 500 分 `login_bonus`，对已领端补发 PC POST 余额差额为 0。**需在某端 `has_issued=false` 的日子**跑 `node test/probe-dumate-dual-checkin.js --yes` 记录两端 `totalPoints` 差额，确认社区所说「网页端 200 + PC 端 300」是否成立；若服务端恒自动发 500 且两端 claim 均 no-op，则双端收益是可观测性而非多加 300，**owner 2026-12-29 拍板：保留双端动作，每天两端各打一次**；等 `has_issued=false` 的日子复跑探针再定去留 | `src/dumate-web.js` 的 `pcLoginBonusInfo`/`pcClaimLoginBonus`；`test/probe-dumate-dual-checkin.js` |
 
 ## 已知缺口（有代码证据，暂无法离线闭环）
@@ -23,6 +24,7 @@
 | 9084 `sendJSON` 在 `headersSent` 后静默 return | P21 查证：当前**不可达**（所有上游失败出口都在发头之前判定，已发头后的收尾走 `safeEnd`），但若将来在发头后新增出口，表现会是「连接挂住」而不是抛错（9080 的同名函数在这种情况下会抛 `ERR_HTTP_HEADERS_SENT`，P16-3 已为此加了 `safeSendErrorJSON`）。本批不改，只登记 | `src/web-gateway.js` 的 `sendJSON` |
 | **搭子每日奖励的两条真机路径待复测（P47，2026-12-29）** | 分享广场 claim 当天返回 `rewardCount=0`（无可领），未观测到「+10 入账」；新手引导 `progress/action` 未真机执行（偏好选择不代做，账号 stage 也未到 `start_task`）。**需在有可领分享奖励的日子**跑 `node test/probe-dumate-rewards.js --yes`，并另找一个 `stage=start_task` 的账号验证「action → status=completed → totalPoints 差额」。本轮真机预算记账有失误（管道截断可能导致 6→9 次），见 `docs/LANDING-2026-12-29-P47.md` §4 | `src/dumate-rewards.js`；`test/probe-dumate-rewards.js` |
 | **P47 真机探针的预算纪律** | 探针输出**不要用 `| head` 截断**：EPIPE 发生前脚本可能已把后续写请求发出，事后无法证明请求数。以后一律 `> 文件` 再查看 | `test/probe-dumate-rewards.js` |
+| **搭子 embeddings 的详细形状未留档（P50-G8，2026-12-29）** | 4 次硬预算已用尽，首跑 `--out` 只认 `--out=` 导致明细 JSON 没落盘：只确认 `POST /embeddings` 200 与顶层键（`object/model/id/data/usage`），**向量维度、批量 `input: string[]`、逐次 token/积分未测**。探针脚本已修（两种 `--out`/`--max-requests` 写法都认），要补证据需再获 1–2 次真机授权 | `probe-dumate-embed.js`；`docs/LANDING-2026-12-30-P50.md` §6 |
 
 ## 已具备能力（登记，非待办）
 
