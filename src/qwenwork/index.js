@@ -30,6 +30,8 @@ const CHANNEL = 'qwenwork';
 // 压成四态文案 + 冷却概况，替代原来的笼统「没有可用账号」。
 const cooldown = require('./cooldown');
 const modelOverrides = require('./model-overrides');
+// 动态模型目录（2026-12-30，P60 P1-⑤）：本文件只同步读缓存；后台刷新在 fetchModelList
+const chatModes = require('./chat-modes');
 // FEFO（临期积分优先）：数据源 expiring.js（写方是管理端 /accounts）
 const expiringSnap = require('../expiring');
 
@@ -70,6 +72,10 @@ function status() {
     accounts: usable.length,
     // G1 MaaS 备选链路：只暴露元数据，不暴露 accessKey
     maas: require('./maas').meta(),
+    // 动态桌面目录（P1-⑤）：enabled/fresh/count/lastError，不含凭证
+    catalog: (() => {
+      try { return chatModes.status(); } catch (e) { return null; }
+    })(),
     // ACP 链路上游实定档位（最近一次建会话的 extra_data.mode；无会话 null）
     acpMode: (() => {
       try { return require('./acp').lastMode(); } catch (e) { return null; }
@@ -163,7 +169,16 @@ function markFailure(account, msg) {
  */
 async function runOnce(account, payload, onChunk, opts) {
   const auth = await chat.ensureAccount(authStore, account);
-  const modelKey = chat.resolveModelKey(payload && payload.model);
+  // 模型解析的**共享点**（P0-3）：`model@effort` 在这里剥掉，档位覆盖本请求的
+  // reasoning_effort。四个协议入口最终都经 provider.send → runOnce 走到这里，
+  // 所以 OpenAI / Anthropic / Google / Responses 一致生效。
+  const spec = chat.resolveModelSpec(payload && payload.model);
+  const modelKey = spec.model;
+  // mapped_model 埋点：默认记的是 route.model（含 `@high`），这里改成真正发给
+  // 上游的档位键，排障时不会把后缀误当成模型名的一部分。
+  if (opts && typeof opts.onModel === 'function') {
+    try { opts.onModel(modelKey); } catch (e) { /* 上报失败不影响请求 */ }
+  }
   // 出站代理（E 包接线）：账号 proxy 字段 > 全局 DUMATE_PROXY，无代理 null 直连。
   // 千问账号记录暂无 proxy 字段（代理字段只在搭子 web 账号上），走全局默认。
   const agent = proxyAgent.getAgentFor(account);
@@ -177,7 +192,10 @@ async function runOnce(account, payload, onChunk, opts) {
 
   /** 一个修复轮的构造与签名：追加了消息后签名内容必然变，每轮重建 */
   const buildRound = async (p) => {
-    const bodyJson = chat.buildBody(modelKey, p, { sessionId: pinnedSession });
+    // P0-3：后缀档位覆盖 body 里的 reasoning_effort（没后缀时原逻辑不变）。
+    // 派生一份 payload，不改调用方的 reqBody（同一对象还会被路由/埋点读）。
+    const effective = spec.effort ? { ...p, reasoning_effort: spec.effort } : p;
+    const bodyJson = chat.buildBody(modelKey, effective, { sessionId: pinnedSession });
     // encode 进 worker（审计 P1-5b），签名构造不再独占事件循环
     return bridge.prepareInferAsync({
       uid: auth.uid,
@@ -355,14 +373,19 @@ async function send(payload, onChunk, opts = {}) {
   const errors = [];
   // 重试耗尽时（没有更多可重试的账号）记下的归因结果，挂到最后的错误上
   let noAccountAv = null;
-  // 上游模型名（去掉通道前缀）：池的模型级负缓存与故障喂入都按它记
-  const model = payload && payload.model ? String(payload.model).replace(/^qwen\//, '') : '';
+  // 图像上限预检（P0-1）：超限直接 400，**不选号、不请求上游**。
+  // 放在这里而不是只放在 buildBody：buildBody 在选号之后，失败会被记成
+  // 账号 lastError 并喂池冷却——那是客户端请求的问题，不该罚账号。
+  chat.validateImages(payload);
+  // 上游模型名（去掉通道前缀与 `model@effort` 后缀）：池的模型级负缓存与
+  // 故障喂入都按它记——`pro@high` 与 `pro@low` 是同一个上游模型，共享负缓存。
+  const modelSpec = chat.resolveModelSpec(payload && payload.model);
+  const model = modelSpec.model;
   // A1（2026-11-27）：禁用模型在选号前拦截——不消耗账号、不扣积分，回 403
   // 明确报错（不静默兜底、不进 /v1/models）。key 用 resolveModelKey 解析后的值，
   // 别名（如 qwenwork-advanced → pro）也拦得住。
   if (model) {
-    const resolved = chat.resolveModelKey(model);
-    if (modelOverrides.isDisabled(resolved)) {
+    if (modelOverrides.isDisabled(model)) {
       const e = new Error(`模型 ${model} 已被禁用（管理端逐模型开关），请改用其它模型`);
       e.statusCode = 403;
       e.code = 'model_disabled';
@@ -615,9 +638,12 @@ async function fetchModelList(force = false) {
       req.end();
     });
     if (res.status === 200) {
-      const entries = parseModelsResponse(JSON.parse(res.raw));
+      // P1-⑤：应用链路的模型表 + 桌面动态目录的能力位合并（目录拉不到时原样）
+      const entries = chatModes.applyTo(parseModelsResponse(JSON.parse(res.raw)));
       if (entries.length) {
         modelsCache = { at: Date.now(), entries, keys: entries.map((e) => e.key), lastFetchError: '' };
+        // stale-while-revalidate：不 await，目录慢/挂都不拖慢模型页
+        try { chatModes.maybeRefresh(account); } catch (e) { /* 目录不影响拉表 */ }
         // A1：目录刷新后清理——目录里没有的模型，禁用与覆盖都清掉（不残留）
         try { modelOverrides.prune(entries.map((e) => e.key)); } catch (e) { /* 清理失败不影响拉取 */ }
         // 成功拉到就告诉 model-info：界面据此把倍率/上下文标成「上游下发」
@@ -662,7 +688,8 @@ async function listModels(force = false) {
 async function listModelEntries(force = false) {
   const r = await fetchModelList(force);
   if (r.entries.length) return r.entries;
-  return constants.FALLBACK_MODELS.map((key) => ({
+  // 静态兜底也吃动态目录的能力位（目录成功过、应用链路模型表失败时仍能显示）
+  return chatModes.applyTo(constants.FALLBACK_MODELS.map((key) => ({
     key, name: key, rate: null, rateOriginal: null,
     contextWindow: null, contextTiers: [], multimodal: false, enabled: true,
     // 静态兜底的能力位：上游没返，给中性默认（reasoning 用全局开关、toolCall 默认开）
@@ -670,7 +697,7 @@ async function listModelEntries(force = false) {
     modalities: ['text'], reasoning: constants.REASONING_ON, toolCall: true,
     // 标记静态兜底：界面据此显示「无倍率是因为拉表失败」，而不是当成上游本来不给
     fallback: true,
-  }));
+  })));
 }
 
 /** 最近一次拉表失败原因（'' = 成功或还没拉过）。给模型信息接口如实上报 */

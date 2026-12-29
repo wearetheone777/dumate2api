@@ -118,6 +118,15 @@ const FALLBACK_MODELS = [
   // 2026-11-27 新增（上游目录 14 档中缺的 6 个，全部真机 200）
   'qwen4-max', 'qwen3.8-flash', 'glm-5.4', 'ling-3.1-flash',
   'kimi-k3.1-pro', 'minimax-m3.1-flash', 'step-5-preview',
+  // 2026-12-30（P60 P0-4）：对照 magpie-qwenwork 0.4.0 的 2026-12-25 上游目录
+  // 快照补的档位。**只补缺的**——旧档一个不删（删档会破坏现有调用方）。
+  // 该快照里还有 `gpt-6.1-sol`（Frontier），但本仓没有 CN 账号实测证据，
+  // 按「不盲加」纪律**不收**（它只出现在国际版目录），列在文档待验证清单里。
+  'minimax-m4',
+  // 同日 CN 真机目录（GET /api/v2/model/list，2026-12-30）里实际存在的键：
+  // `kimi-k3.2-flash`、`step-5`（预览名 `step-5-preview` 已不在目录，但保留别名）。
+  // 旧档一个不删；`qwen3.8-max` 仍然只是别名（目录里只有 preview 键）。
+  'kimi-k3.2-flash', 'step-5',
 ];
 const DEFAULT_MODEL = 'pro';
 // 思考模式开关（2026-11-27 融合 P1-1，见 docs/PLAN-QWENWORK-GITHUB-MERGE.md §6.1）。
@@ -125,6 +134,51 @@ const DEFAULT_MODEL = 'pro';
 // DUMATE_QWENWORK_REASONING=0 关闭。**默认值经真机对照后定**（见方案 §10 P1-1）。
 // 注意：搭子对 reasoning_effort 不敏感是**搭子**的结论，千问通道按社区实测透传。
 const REASONING_ON = process.env.DUMATE_QWENWORK_REASONING !== '0';
+
+// ---- 每请求思考档后缀 `model@effort`（2026-12-30，P60 P0-3）----
+// 客户端传 `qwen/pro@high` 时按**最后一个 @** 拆开。只有后缀命中这四档才生效
+// （大小写不敏感）；其余 `@xxx` 一律当原模型名——含 @ 的模型名不该因为我们
+// 不认识一个后缀就 400。档位词表与本项目的 reasoning_effort 同一套；`none`
+// 不在其中（千问的「关思考」走 DUMATE_QWENWORK_REASONING 全局开关，不在这里
+// 编一个半开半关的语义）。
+const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh'];
+
+// ---- 输出预算（2026-12-30，P60 P0-2）----
+// buildBody 的默认值与**按模型上限**。网关路径（server.js）会先经
+// budget.resolveQwenMaxTokens（默认 131072 / 下限 16384）钳一道，这里兜的是
+// **绕过网关的进程内调用**（CLI / MCP / chatlab / 直接 send）。
+// 上级实测：上游接受 [1, 131072]（131073 起 400，pro/flash 边界一致）；
+// glm-5.3 2026-12-30 由 owner 定案为 131072。未登记模型按上游通用上限处理。
+const MAX_TOKENS_DEFAULT = 65536;
+const MAX_TOKENS_CEILING = 131072;
+const MODEL_MAX_TOKENS = {
+  'glm-5.3': 131072,
+};
+
+// ---- 动态模型目录 `/api/desktop/chat-modes`（2026-12-30，P60 P1-⑤）----
+// 默认开（路径/请求头/响应字段已由 magpie-qwenwork 0.4.0 源码核实，见
+// docs/CHANNEL-QWENWORK.md）。失败/超时（≤5s）一律回落静态表，不阻塞请求。
+// 设 0 / off 关闭。
+function envFlag(name, def) {
+  const v = String(process.env[name] || '').trim().toLowerCase();
+  if (!v) return def;
+  if (['0', 'off', 'false', 'no'].includes(v)) return false;
+  if (['1', 'on', 'true', 'yes'].includes(v)) return true;
+  return def;
+}
+const DYNAMIC_CATALOG = envFlag('DUMATE_QWENWORK_DYNAMIC_CATALOG', true);
+const CHAT_MODES_PATH = '/api/desktop/chat-modes';
+const CHAT_MODES_TTL_MS = 10 * 60 * 1000;
+const CHAT_MODES_TIMEOUT_MS = 5000;
+
+// ---- MaaS 换票（2026-12-30，P60 P1-⑥）----
+// 用账号自己的 OAuth device token 换 2 小时 MaaS access key，跨平台可用，
+// 不再依赖 Windows DPAPI 文件。路径/请求头/响应字段已由 magpie-qwenwork
+// 0.4.0 源码核实（POST {gateway}/api/desktop-sessions；响应 access_token /
+// base_url / ttl_ms / expires_at_ms）。CN 网关 2026-12-30 真机验证通过（回 201）。
+const MAAS_MINT_PATH = '/api/desktop-sessions';
+const MAAS_MINT_TTL_MS = 2 * 60 * 60 * 1000;
+const MAAS_MINT_REFRESH_BEFORE_MS = 5 * 60 * 1000;
 // 协议映射（2026-11-27 融合 G3，见 docs/PLAN-QWENWORK-GITHUB-MERGE-ROUND2.md §G3）。
 // 依据 zhangzhangco/qwenwork-openai-gateway 的 MECHANISM.md 直连实测：模型目录项带
 // provider 字段，anthropic provider 走 /v1/messages、openai 走 /v1/responses、
@@ -155,9 +209,15 @@ const MODEL_ALIASES = {
   'glm-5.3-flash': 'glm-5.3-flash',
   'kimi-k3.1-pro': 'kimi-k3.1-pro',
   'minimax-m3.1-flash': 'minimax-m3.1-flash',
-  'step-5-preview': 'step-5-preview',
+  // 2026-12-30 CN 真机目录：上游键是 `step-5`；预览名继续可用（老客户端）
+  'step-5': 'step-5',
+  'step-5-preview': 'step-5',
+  'kimi-k3.2-flash': 'kimi-k3.2-flash',
   'qwen4-max': 'qwen4-max',              // 上游没有 qwen4-max-preview 键，落到 qwen4-max
   'qwen4-max-preview': 'qwen4-max',
+  // 2026-12-30（P60 P0-4）：magpie-qwenwork 0.4.0 的 2026-12-25 目录快照里出现、
+  // 本仓缺的档位。只加显式别名（原样透传），不动旧映射。
+  'minimax-m4': 'minimax-m4',
   // ---- 2026-11-27 第二轮融合 G2：MaaS 清单新档位（zhangzhangco/qwenwork-openai-gateway
   // 2026-11-26 直连实测 15/15）。**第三方档位未在本项目应用链路实测过，只进别名
   // （显式请求才透传），不进 FALLBACK_MODELS、不进 /v1/models**——与第一轮纪律一致。
@@ -210,6 +270,17 @@ module.exports = {
   DEFAULT_MODEL,
   MODEL_ALIASES,
   REASONING_ON,
+  EFFORT_LEVELS,
+  MAX_TOKENS_DEFAULT,
+  MAX_TOKENS_CEILING,
+  MODEL_MAX_TOKENS,
+  DYNAMIC_CATALOG,
+  CHAT_MODES_PATH,
+  CHAT_MODES_TTL_MS,
+  CHAT_MODES_TIMEOUT_MS,
+  MAAS_MINT_PATH,
+  MAAS_MINT_TTL_MS,
+  MAAS_MINT_REFRESH_BEFORE_MS,
   PROTOCOL_BY_PROVIDER,
   PROTOCOL_DEFAULT,
 };
