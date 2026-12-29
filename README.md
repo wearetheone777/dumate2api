@@ -324,6 +324,7 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 | `DUMATE_METRICS_TOKEN` | 未设 | 设了才要求 `/api/admin/metrics` 带 `Bearer <token>` |
 | `DUMATE_INFO_KEEPALIVE_NONSTREAM` | 未设（关） | 非流式 1xx（102 Processing）保活开关：**只有显式 `1/on/true/yes` 才开**，未设置 / 空值 / `0/off/false/no` / 任何非法值一律关（fail-safe）。默认关的原因：python 的 http.client → urllib3 → requests 栈会把 102 当最终响应，200~300ms 返回空正文（P23 实测，owner 2026-12-27 拍板改关）；流式不受它管。相关旋钮：`DUMATE_INFO_KEEPALIVE_MS`（默认 5000）、`DUMATE_INFO_KEEPALIVE_GRACE_MS`（非流式延迟窗口，默认 3000）、`DUMATE_GOOGLE_KEEPALIVE_MS`（直连 Google，默认 5000） |
 | `DUMATE_DESENSITIZE` / `DUMATE_TOOL_OUTPUT_CAP` | 未设（关） | 出站提示词合规词脱敏 / 超大工具输出截断（都只对搭子路径生效） |
+| `DUMATE_DUMATE_EXTRA_PARAMS` / `DUMATE_DUMATE_AUTO_NO_THINKING` | 未设（关） | 搭子出站请求体的两个可选抬头（P59）：前者配合 `DUMATE_DUMATE_REQUEST_SOURCE` / `DUMATE_DUMATE_USER_DOMAIN_ID` 往 body 顶层加 `extra_parameters`（上游是否认未验证）；后者对自动路由模型（`model-text` / `dm-auto-model/*`）在客户端没给档位时补 `thinking:{type:'disabled'}`（省积分、降延迟，但可能影响质量）。都只对搭子通道生效 |
 | `DUMATE_LANGFUSE` / `_URL` / `_KEY` | 未设（关） | 请求埋点导出到 Langfuse（失败吞掉，不影响转发） |
 
 > 完整列表（近 100 项，含每项的依据与联动关系）见 [CLAUDE.md](CLAUDE.md) 的「环境变量」节。`DUMATE_REQUIRE_KEY` 是已废除的死变量（鉴权恒开），真实开关就是 `DUMATE2API_KEY` 本身。
