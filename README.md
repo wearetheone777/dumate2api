@@ -208,7 +208,7 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 
 | 端点 | 通道 |
 |---|---|
-| `POST /v1/images/generations` · `/v1/audio/speech` · `/v1/videos/generations` | 搭子（生图 / TTS / 视频，异步任务自动轮询）。生图支持**参考图（图生图）**：`image_urls` 传 dataURL 或 BOS 预签名 URL 均可（2026-12-29 真机探针两条路都通） |
+| `POST /v1/images/generations` · `/v1/images/edits` · `/v1/audio/speech` · `/v1/videos/generations` | 搭子（生图 / TTS / 视频，异步任务自动轮询）。生图支持**参考图（图生图）**：`image_urls` 传 dataURL 或 BOS 预签名 URL 均可（2026-12-29 真机探针两条路都通）；**OpenAI 标准 `POST /v1/images/edits` 也可用**——`multipart/form-data` 传 `image`（可多张）+ `prompt`，网关把图片字节转 dataURL 后走同一生图链路（见下） |
 | `POST /v1/search/web` · `/v1/search/images` · `/v1/voice/polish` · `/v1/files/upload` | 千问（联网搜索 / 图搜 / 语音润色 / 附件上传） |
 | `POST /v1/search/agenttool` · `/v1/webfetch` · `/v1/embeddings` | WorkBuddy（工具面） |
 | `POST /v1/audio/transcriptions` | **双通道**：`model` 以 `dumate-asr` / `dumate:` 开头走搭子 ASR，其余（缺省、`whisper-1`）仍走 WorkBuddy——保持既有调用方零改动 |
@@ -218,6 +218,7 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 **参考图（图生图）怎么用**（两条路 2026-12-29 都真机验过）：
 - **媒体页**：生图卡「选择参考图」→「上传参考图」，拿到 BOS 预签名 URL（缩略图可确认）→ 填提示词「生成」，该 URL 自动作为 `image_urls` 传入。上传不计费，生成才计费。
 - **API**：`POST /v1/images/generations` 带 `image_urls: ["data:image/png;base64,..."]`（**直接贴 dataURL，最省事**）或 `["https://<BOS 预签名 URL>"]`；两种都原样透传，**不需要先上传**。
+- **标准 OpenAI SDK**：`POST /v1/images/edits`（`multipart/form-data`，字段 `image`（可多张，`image[]` 也认）、`prompt`、`model`、`n`、`size`、`response_format`）——图片字节直接进请求体，网关按**魔数**校验 PNG/JPEG/WEBP 后转 dataURL 喂给生图链路，回 `{created, data:[{url}|{b64_json}]}`。只支持搭子生图模型（`dumate-image*` / 无前缀 / `dall-e-2` 等标准 OpenAI 名都归搭子）；`qwen/`、`traework/` 等其它通道前缀如实 400，不静默回落。`mask` 不支持（上游无遮罩能力，给了会 400）。
 
 ## 管理端
 

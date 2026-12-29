@@ -20,6 +20,8 @@ const dumateCaps = require('./dumate-caps');
 const dumateReasoning = require('./dumate-reasoning');
 const promptGuard = require('./prompt-guard');
 const media = require('./media');
+// P46（2026-12-29）：OpenAI 标准 /v1/images/edits（multipart 参考图生图）
+const mediaEdits = require('./media-edits');
 const { cachedTokensOf } = require('./usage-norm');
 const { resolveMaxTokens, resolveQwenMaxTokens, resolveTraeworkMaxTokens, resolveQoderMaxTokens, normalizeTokenFields } = require('./budget');
 const webFallback = require('./fallback-web');
@@ -3817,7 +3819,10 @@ const server = http.createServer(async (req, res) => {
       // 里撞上 CN-only 通道报 503（与 9084 的 403 region_not_available 不一致）。
       const hasRegionRule = key && !!key.region;
       const isAudioTranscribePath = /^\/(v1\/)?audio\/transcriptions/.test(url);
-      if ((hasModelRule || hasChannelRule || hasRegionRule) && req.method === 'POST' && !isAudioTranscribePath) {
+      // P46：/v1/images/edits 是 multipart（图片是二进制），不能走 JSON 预读——
+      // utf8 解码会打碎图片字节，且 JSON.parse 必失败。与 ASR 同口径单独处理。
+      const isImageEditsPath = /^\/(v1\/)?images\/edits$/.test(url);
+      if ((hasModelRule || hasChannelRule || hasRegionRule) && req.method === 'POST' && !isAudioTranscribePath && !isImageEditsPath) {
         // Google 的模型名在 URL 路径里，且**可能带通道前缀**（qwen/pro），
         // 所以不能排除 '/'——早期写成 [^:/?]+ 会把 qwen/pro 截断成匹配失败。
         const gm = url.match(/^\/v1beta\/models\/([^:?]+):/);
@@ -3871,6 +3876,27 @@ const server = http.createServer(async (req, res) => {
             reqChannel = r.channel || '';
           }
         } catch (e) { reqChannel = ''; }
+      } else if (req.method === 'POST' && isImageEditsPath) {
+        // OpenAI /v1/images/edits：multipart 只支持搭子生图，默认归 dumate。
+        // 只有 key 配了通道/模型/区域规则时才预读并轻解析 multipart 的 model
+        // 字段——否则给默认路径凭空加一次完整读取（请求体是二进制，必须 Buffer 读）。
+        reqChannel = 'dumate';
+        if (hasChannelRule || hasModelRule || hasRegionRule) {
+          const rawBuf = await readBodyBuffer(req, MAX_BODY_BYTES);
+          if (rawBuf) {
+            req._rawBodyBuf = rawBuf;
+            try {
+              const mp = mediaEdits.parseMultipartImages(rawBuf, req.headers['content-type']);
+              req._multipartImages = mp;
+              const m = String((mp.fields && mp.fields.model) || '').trim();
+              if (m) {
+                model = m;
+                const rr = require('./upstream-router').resolve(String(m).replace(/^dumate\//i, ''));
+                reqChannel = rr.channel || 'dumate';
+              }
+            } catch (e) { /* 解析失败保持 dumate 默认，由 handler 回 400 */ }
+          }
+        }
       } else if (req.method === 'POST' && isAudioTranscribePath) {
         // ASR 双通道（P1-4）：默认 WorkBuddy（保持旧行为）。model 字段在
         // multipart 里（鉴权段不解析 form-data）——只有当 key 配了通道绑定
@@ -3903,7 +3929,7 @@ const server = http.createServer(async (req, res) => {
         // 宽匹配会把它吞进千问。audio/speech 与 audio/transcriptions 已在
         // 上两个分支按模型/实现归通道，不再出现在这张路径表里。
         if (/^\/(v1\/)?(search\/(web|images)|voice\/polish|files\/upload)/.test(url)) reqChannel = 'qwenwork';
-        else if (/^\/(v1\/)?(images\/generations|videos\/generations)/.test(url)) reqChannel = 'dumate';
+        else if (/^\/(v1\/)?(images\/(generations|edits)|videos\/generations)/.test(url)) reqChannel = 'dumate';
       }
 
       // P2-1：`GET /v1/usage` 豁免每日配额。它正是「我是不是被限流了、还剩多少」
@@ -3973,6 +3999,17 @@ const server = http.createServer(async (req, res) => {
     // 凭证走网页池，与对话共用同一套账号冷却与熔断。
     if ((url === '/v1/images/generations' || url === '/images/generations') && req.method === 'POST') {
       return await handleImageGenerations(req, res);
+    }
+    // OpenAI 标准参考图生图（multipart）。鉴权/配额/通道前缀已在上面的统一
+    // 鉴权段处理；这里只做 multipart → dataURL → media.generateImage。
+    if ((url === '/v1/images/edits' || url === '/images/edits') && req.method === 'POST') {
+      return await mediaEdits.handleImagesEdits(req, res, {
+        sendJSON,
+        sendBodyTooLarge: (resArg, reqArg) => sendBodyTooLarge(resArg, reqArg, '/v1/images/edits'),
+        logRequest,
+        readBodyBuffer,
+        maxBodyBytes: MAX_BODY_BYTES,
+      });
     }
     if ((url === '/v1/videos/generations' || url === '/videos/generations') && req.method === 'POST') {
       return handleVideo(req, res);
