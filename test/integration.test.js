@@ -314,6 +314,9 @@ test('qwenwork.send 端到端（假上游）：失败账号进冷却、故障转
     calls,
     ensureAccount: async (store, account) => ({ id: account.id, uid: `uid-${account.id}`, accessToken: `tok-${account.id}`, machineId: `mid-${account.id}` }),
     resolveModelKey: (m) => String(m || 'pro'),
+    // P60：runOnce 的共享模型解析点与图像预检（桩缺了会 TypeError）
+    resolveModelSpec: (m) => ({ model: String(m || 'pro'), effort: '' }),
+    validateImages: () => ({ count: 0, totalBytes: 0 }),
     buildBody: (k) => JSON.stringify({ model: k }),
     post: async (url, body, headers) => {
       const uid = headers && headers['x-fake-uid'];

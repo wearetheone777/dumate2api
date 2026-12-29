@@ -136,8 +136,10 @@
 | `DUMATE_QWENWORK_COSY_VERSION` | `1.1.71` | 千问的 cosy 版本（进 payload 与请求头，2026-10-31 对齐官方 1.4.0）。上游做版本门时可覆盖回退 |
 | `DUMATE_QWENWORK_IDE_VERSION` / `_RELEASE_VERSION` / `_BUILD` | `1.4.0` / `1.4.0-26102705` / `26102705` | 千问客户端身份（进 `X-QwenWork-*` 头）。release 与 build **必须成对改**（build 由 release 派生） |
 | `DUMATE_QWENWORK_OS_HEADERS` | 未设（发送） | 设 `0` 关闭 `X-QwenWork-*` 六个身份头（排障对照用） |
-| `DUMATE_QWENWORK_MAAS` | 未设（关闭） | 设 `1` 启用千问 MaaS 直连备选链路。默认走应用链路；凭证不可用时如实回落。Windows/WSL 凭证来自 `%USERPROFILE%\.qwenworkcn\engine-maas-key.dat` + `%APPDATA%\QwenWorkCN\Local State`（DPAPI + AES-256-GCM），只读取不修改 |
-| `DUMATE_QWENWORK_MAAS_BASE` | `https://api9.qwenwork.cn/v1` | MaaS 基址覆盖（缓存文件里的 `baseUrl` 优先） |
+| `DUMATE_QWENWORK_MAAS` | 未设（关闭） | 设 `1` 启用千问 MaaS 直连备选链路。默认走应用链路；凭证不可用时如实回落。凭证顺序：**账号 OAuth token → `POST /api/desktop-sessions` 换 2 小时票（跨平台，2026-12-30 P60 P1-⑥）** → 旧 DPAPI 文件（Windows/WSL：`%USERPROFILE%\.qwenworkcn\engine-maas-key.dat` + `%APPDATA%\QwenWorkCN\Local State`）→ 应用链路。关闭时绝不碰凭证 |
+| `DUMATE_QWENWORK_MAAS_MINT_ORIGIN` | `https://gateway.qwenwork.cn` | MaaS 换票 origin（`POST {origin}/api/desktop-sessions`）。国际版部署可设 `https://gateway.qwenwork.ai`（路径/字段核实自 magpie-qwenwork 0.4.0） |
+| `DUMATE_QWENWORK_MAAS_BASE` | `https://api9.qwenwork.cn/v1` | MaaS 基址覆盖（换票返回的 `base_url` 或缓存文件里的 `baseUrl` 优先） |
+| `DUMATE_QWENWORK_DYNAMIC_CATALOG` | 未设（**默认开**） | 动态模型目录 `GET /api/desktop/chat-modes`（TTL 10 分钟 / 超时 5 秒 / 失败回落静态表）。设 `0`/`off` 关闭；**现读 env**，改开关不必重启。CN 网关 2026-12-30 真机验证通过（16 条目，零积分） |
 | `DUMATE_QWENWORK_MAAS_CRED` / `_CRED_WIN` | `%USERPROFILE%\.qwenworkcn\engine-maas-key.dat` | PowerShell 侧缓存文件路径覆盖（两个变量都认；`_CRED_WIN` 优先）。WSL 下要写 Windows 可见路径 |
 | `DUMATE_QWENWORK_LANGFUSE` / `DUMATE_LANGFUSE` | 未设（关闭） | 设 `1` 开启请求埋点导出到 Langfuse。需同时设 URL 与 KEY；失败吞掉，不影响网关 |
 | `DUMATE_LANGFUSE_QWENWORK_ONLY` | `1` | 默认只导 qwenwork 通道；设 `0` 导出全部通道 |

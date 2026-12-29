@@ -27,7 +27,7 @@ Claude Code ──── Anthropic ────────┼──→ DuMate2A
 
 ## 特性
 
-- **三协议 + Responses** —— OpenAI / Anthropic / Google 全覆盖，含 Codex CLI 0.155+ 只认的 `responses` 线格式；流式输出、原生工具调用、缓存命中用量全链路保真。图像输入**按通道不同**（一句「全链路保真」概括不住）：搭子 / TRAE 主链路 / WorkBuddy 走标准 `image_url` 透传，Qoder 转成它自己的 `imageUrls` dataURL 数组，千问办公只落到文本占位（上游 text 槽不收图）
+- **三协议 + Responses** —— OpenAI / Anthropic / Google 全覆盖，含 Codex CLI 0.155+ 只认的 `responses` 线格式；流式输出、原生工具调用、缓存命中用量全链路保真。图像输入**按通道不同**（一句「全链路保真」概括不住）：搭子 / TRAE 主链路 / WorkBuddy 走标准 `image_url` 透传；**千问办公同样透传图片**（网关自动把各家图像块归一成 `image_url`，并同时填 `chat_context.imageUrls`——上游两个条件缺一不可，见 `src/qwenwork/vision.js`）；Qoder 转成它自己的 `imageUrls` dataURL 数组
 - **五通道前缀分流** —— 靠模型名前缀显式路由，未知前缀直接 400，不静默回落；另有 `qianfan/` 千帆原生透传（唯一支持 JSON mode 的端点）、`qwen-acp/` 千问 ACP 会话、`traebao/` TRAE 宝链路、`dm-auto-model/` 搭子自动三档
 - **零客户端依赖** —— 五条通道凭证均自持；千问与 Qoder 的签名是纯本地算法，WorkBuddy 的浏览器只是授权面，都不需要官方客户端常驻
 - **网关零第三方依赖** —— 只用 Node 内置模块（`playwright-core` 仅管理端浏览器登录器使用）

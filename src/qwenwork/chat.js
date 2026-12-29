@@ -17,17 +17,26 @@ const constants = require('./constants');
 const bridge = require('./bridge');
 const { payloadError, envelopeStatus } = require('../upstream-errors');
 const { contentText } = require('../images');
+const vision = require('./vision');
+const chatModes = require('./chat-modes');
+const { REPAIR_NUDGE } = require('../repair');
 
 const TIMEOUT_MS = 600000;
 
 // is_vl 的权威来源是上游模型目录（实测 2026-11-27：14 个档位全返 is_vl:true）。
-// 旧的白名单只认 3 个档位，是 1.0.4 客户端时代的保守组合——上游已全开放，
-// 但 COSY text 槽仍不传图，所以这个标志只影响发给上游的元数据，不代表本链路能传图。
+// 旧的白名单只认 3 个档位，是 1.0.4 客户端时代的保守组合——上游已全开放。
+// 2026-12-30（P60 P0-1）起本链路经 `chat_context.imageUrls` + messages content
+// 数组真的会透传图片（见 vision.js 头注释），这个标志不再只是元数据。
 // 目录没拉到时回落白名单（不把所有模型都标成 false）。
 const LEGACY_VL_KEYS = new Set(['pro', 'flash', 'qwen3.8-max-preview']);
 let vlCatalog = null;
 
 function isVlOf(modelKey) {
+  // 动态桌面目录（P1-⑤）：**只采信 true**。2026-12-30 真机发现两份目录会打架
+  // （`glm-5.3` 在 chat-modes 里 is_vl=false、在 model/list 里 true），能力位
+  // 宁可高报也不要在元数据上把能传图的模型说成不能；false 只用于展示层。
+  const dyn = chatModes.isVlOf(modelKey);
+  if (dyn === true) return true;
   if (vlCatalog && typeof vlCatalog[modelKey] === 'boolean') return vlCatalog[modelKey];
   try {
     // 只取已经缓存的目录，不触发网络（buildBody 是同步的，不能在这里发请求）
@@ -75,9 +84,82 @@ async function ensureAccount(authStore, account) {
   return authStore.get(account.id) || { ...account, ...r.patch };
 }
 
+/**
+ * 拆 `模型@档位` 后缀（2026-12-30，P60 P0-3）。
+ *
+ * 按**最后一个 @** 拆：后缀大小写不敏感命中 low|medium|high|xhigh 才生效，
+ * 否则整串当原模型名（含 @ 的模型名不能因为我们不认识一个后缀就报错）。
+ * 基础名不能为空（`@high` 原样返回）。
+ *
+ * @returns {{model:string, effort:string}} effort 为空串表示没有后缀
+ */
+function splitEffortSuffix(name) {
+  const raw = String(name || '');
+  const at = raw.lastIndexOf('@');
+  if (at <= 0 || at === raw.length - 1) return { model: raw, effort: '' };
+  const suffix = raw.slice(at + 1).trim().toLowerCase();
+  if (!constants.EFFORT_LEVELS.includes(suffix)) return { model: raw, effort: '' };
+  return { model: raw.slice(0, at), effort: suffix };
+}
+
+/** 模型名 → 上游档位键（剥 `model@effort` 后缀 + 别名表；其余原样透传） */
 function resolveModelKey(name) {
-  const raw = String(name || '').trim() || constants.DEFAULT_MODEL;
+  const { model } = splitEffortSuffix(name);
+  const raw = String(model || '').trim() || constants.DEFAULT_MODEL;
   return constants.MODEL_ALIASES[raw] || raw;
+}
+
+/** 解析模型名与档位后缀（共享解析点：四个协议入口都经 provider 走到这里） */
+function resolveModelSpec(name) {
+  const { effort } = splitEffortSuffix(name);
+  return { model: resolveModelKey(name), effort };
+}
+
+/** 只取后缀档位（没有返回 ''） */
+function effortOf(name) {
+  return splitEffortSuffix(name).effort;
+}
+
+/**
+ * 按模型取输出上限。动态目录给了 max_output_tokens 就用它（字段名未在
+ * CN 网关上实测过，认 max_output_tokens / max_outputTokens / max_tokens），
+ * 否则静态表，最后回落上游通用上限。同步读缓存，不发网络。
+ */
+function maxTokensCapOf(modelKey) {
+  const dyn = chatModes.maxOutputOf(modelKey);
+  if (Number.isFinite(dyn) && dyn > 0) return dyn;
+  const mapped = constants.MODEL_MAX_TOKENS[String(modelKey || '')];
+  if (Number.isFinite(mapped) && mapped > 0) return mapped;
+  return constants.MAX_TOKENS_CEILING;
+}
+
+/**
+ * 决定本轮的 max_tokens（P0-2）。
+ *
+ * - 客户端没给：默认 65536；
+ * - 给了（max_tokens 或 OpenAI 新名 max_completion_tokens，后者仅在缺前者时用）：
+ *   不超过模型上限照用，超过夹到上限；
+ * - 默认值本身高于模型上限时也夹（未来加了低上限模型时不会静默 400）。
+ *
+ * 被夹时写 `out.maxTokens = { requested, applied, cap, clamped }` 供上层记日志。
+ */
+function resolveMaxTokens(modelKey, payload, out) {
+  const src = payload || {};
+  const rawRequested = src.max_tokens != null ? src.max_tokens : src.max_completion_tokens;
+  const n = Number(rawRequested);
+  let value = Number.isFinite(n) && n > 0 ? n : constants.MAX_TOKENS_DEFAULT;
+  const cap = maxTokensCapOf(modelKey);
+  let clamped = false;
+  if (Number.isFinite(cap) && cap > 0 && value > cap) { value = cap; clamped = true; }
+  if (out && typeof out === 'object') {
+    out.maxTokens = { requested: rawRequested == null ? null : Number(rawRequested), applied: value, cap, clamped };
+  }
+  if (clamped) {
+    try {
+      console.warn(`[qwenwork] max_tokens ${rawRequested} 超过模型 ${modelKey} 上限 ${cap}，已夹到 ${value}`);
+    } catch (e) { /* 日志失败不影响请求 */ }
+  }
+  return value;
 }
 
 /**
@@ -149,26 +231,39 @@ function buildBody(modelKey, payload, out = {}) {
   // session_id 不变），上游才会把重试轮当成同一段对话的下一句。
   const requestId = crypto.randomUUID();
   const sessionId = (payload && payload.session_id) || out.sessionId || crypto.randomUUID();
+  // 图像归一化（2026-12-30，P60 P0-1）：把任意协议的图像块统一成 OpenAI
+  // `image_url` part，并**只从最后一条 user 消息**收本轮图片进 chat_context.imageUrls。
+  // 两条必须同时成立上游才「看得见图」（VISION.md）：imageUrls 非空 +
+  // messages[].content 保持含 image_url 的数组——所以这里绝不把 content 拍平。
   const messages = (payload && payload.messages) || [];
+  // 修复轮会在末尾追加一条合成 user 消息（REPAIR_NUDGE）；它不该被当成
+  // 「最后一条 user」，否则本轮图片会被判成没有（skipUserContent）。
+  const normalized = vision.normalize(messages, { skipUserContent: REPAIR_NUDGE });
+  // 超限在构造请求体时就 400（send() 会更早拦一次，避免白撞账号）
+  vision.assertWithinLimits(normalized.imageUrls);
+  const turns = normalized.messages;
   let system = '';
   if (payload && typeof payload.system === 'string') system = payload.system;
-  const sysMsg = messages.find((m) => m && m.role === 'system');
+  const sysMsg = turns.find((m) => m && m.role === 'system');
   // content 可能是带 image_url 的 parts 数组（翻译层已保真）——String() 会变成
-  // "[object Object]"，必须走文本展开（图像换占位，COSY 的 text 槽只有纯文本）
-  if (!system && sysMsg) system = contentText(sysMsg.content, '[Image content - not supported by Qwen channel]');
+  // "[object Object]"，必须走文本展开。system 里的图仍换占位：上游的
+  // imageUrls 语义是「本轮用户给的图」，系统提示词配图不在它的口径里。
+  if (!system && sysMsg) system = contentText(sysMsg.content, '[Image content in system prompt is not forwarded by Qwen channel]');
   // **不要把 system 从 messages 里摘出去**：实测上游只认 messages 里的
   // system 角色，顶层的 `system` 字段它根本不读。摘出去会让系统提示词
   // 整体丢失——模型收不到任何指令，表现为「不按要求做事、随口答两句就停」。
   // 顶层字段仍然带上（兼容），但权威来源是 messages。
-  const turns = messages;
   const lastUser = [...turns].reverse().find((m) => m && m.role === 'user');
-  const text = lastUser ? contentText(lastUser.content, '[Image content - not supported by Qwen channel]') : '';
+  // chat_context.text 只放文本段：图片走 imageUrls，**绝不把 base64 塞进 text**
+  // （塞进去会把上下文撑爆，且上游也不会从 text 里读图）。
+  const text = lastUser ? vision.textOf(lastUser.content) : '';
 
   const parameters = {};
-  for (const k of ['temperature', 'top_p', 'max_tokens', 'presence_penalty', 'frequency_penalty']) {
+  for (const k of ['temperature', 'top_p', 'presence_penalty', 'frequency_penalty']) {
     if (payload && payload[k] != null) parameters[k] = payload[k];
   }
-  if (parameters.max_tokens == null) parameters.max_tokens = 32000;
+  // 输出预算（P0-2）：默认 65536，按模型上限夹；被夹时写 out.maxTokens + 告警。
+  parameters.max_tokens = resolveMaxTokens(modelKey, payload, out);
 
   // reasoning_effort 透传（2026-11-27 融合 P1-1）：low/medium/high/xhigh 原样
   // 进 parameters；'none'/'off' 视为关闭（不注入，走上游默认）；非法值忽略。
@@ -219,7 +314,9 @@ function buildBody(modelKey, payload, out = {}) {
         chatPrompt: '',
       },
       chatPrompt: '',
-      imageUrls: null,
+      // 本轮图片（只取最后一条 user 消息）。空数组时发 null——与官方客户端
+      // 同形；非空才标注「本轮有图」（P0-1 的两个必要条件之一）。
+      imageUrls: normalized.imageUrls.length ? normalized.imageUrls : null,
     },
     is_reply: true,
     is_retry: false,
@@ -235,7 +332,7 @@ function buildBody(modelKey, payload, out = {}) {
       model: '',
       format: 'openai',
       // is_vl 按上游目录（实测 14 个档位全 true）；目录未拉到时回落旧白名单。
-      // 注意这只是发给上游的能力声明，COSY text 槽本身仍不传图片。
+      // 2026-12-30 起图像真的会经 imageUrls + messages content 数组透传（P0-1）。
       is_vl: isVlOf(modelKey),
       is_reasoning: constants.REASONING_ON,
       api_key: '',
@@ -457,10 +554,22 @@ function aggregate(payloads, model, opts = {}) {
   };
 }
 
+/** 发请求前的图像上限预检（P0-1）：不选号、不发上游，超限直接 400 */
+function validateImages(payload) {
+  const normalized = vision.normalize((payload && payload.messages) || [], { skipUserContent: REPAIR_NUDGE });
+  return vision.assertWithinLimits(normalized.imageUrls);
+}
+
 module.exports = {
   buildBody,
   hasFunctionTools,
   resolveModelKey,
+  splitEffortSuffix,
+  resolveModelSpec,
+  effortOf,
+  resolveMaxTokens,
+  maxTokensCapOf,
+  validateImages,
   isVlOf,
   ensureAccount,
   unwrap,
