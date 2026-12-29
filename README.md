@@ -89,7 +89,7 @@ curl http://127.0.0.1:9080/v1/chat/completions \
 
 `/health` 是 **liveness** 语义：只要进程在就回 200 且 `status:"ok"`。管理端全站暂停期间也一样——暂停的可见性是新增的 `gatewayPaused: true`（以及 `/v1` 数据面的 503 `service_paused`），`status` 刻意不跟着变，避免监控把「暂停」当成「进程死了」去重启。监控要告警暂停请自己读这个字段。
 
-**默认凭证来源是网页池**：网关启动时不探测、也不拉起桌面后端。要跑搭子通道，先在管理端「账号管理」登录一个网页账号（或粘贴 cookie）；想用桌面登录态则设 `DUMATE_DUMATE_SOURCE=auto`。千问 / TRAE / Qoder 走 OAuth；WorkBuddy 在「账号管理」页用「浏览器登录」（浏览器只是授权面，token 由上游签发），多账号每个账号各走一遍。全部无需官方客户端。
+**默认凭证来源是网页池**：网关启动时不探测、也不拉起桌面后端。要跑搭子通道，先在管理端「账号管理」登录一个网页账号、粘贴 cookie，或**上传 DuMate 客户端的 `auth.json` + `.cookie-key`**（Docker / 服务器上本机没有客户端时用后者，见下文 Docker 部署）；想用桌面登录态则设 `DUMATE_DUMATE_SOURCE=auto`。千问 / TRAE / Qoder 走 OAuth；WorkBuddy 在「账号管理」页用「浏览器登录」（浏览器只是授权面，token 由上游签发），多账号每个账号各走一遍。全部无需官方客户端。
 
 **管理端界面需要先构建前端**（`web/dist` 不进仓库）：
 
@@ -127,7 +127,8 @@ docker compose logs | grep -A3 "初始管理员"   # 首次启动的管理员口
 
 - 数据（凭证、埋点、密钥）在 named volume `dumate2api-data`，升级镜像不丢；**凭证敏感，不要导出、不要打进镜像**
 - 容器内可用：五条通道全部功能 + 管理端。搭子走网页凭证；千问 / TRAE / Qoder 走 OAuth；WorkBuddy 走浏览器授权（服务端轮询）——点授权链接后用服务端轮询拿 token，容器内照常可用（`src/workbuddy/login.js` 的 `startLogin` / `pollLogin`）
-- 容器内不可用：Windows 桌面后端链路（`DUMATE_DUMATE_SOURCE=auto` 无意义）；搭子「浏览器登录」抓 cookie（需要本机浏览器，改用「粘贴 cookie」）
+- **搭子账号三种进法**：粘贴 cookie（最省事）、浏览器登录（需本机浏览器）或**上传 `auth.json` + `.cookie-key`**——后者专为 Docker / 服务器准备：在装了 DuMate 客户端的机器上取 `%APPDATA%\qianfan-desktop-app\auth.json` 与同目录隐藏文件 `.cookie-key`，到管理端「账号管理 → 添加账号 → 桌面端直读」下方选择这两个文件上传即可（同 bceAccountId 更新、不重复新建；响应与审计不回显 cookie）。同一页面还有**桌面 auth.json 变化自动续 cookie** 的开关（默认关，只更新已有账号）
+- 容器内不可用：Windows 桌面后端链路（`DUMATE_DUMATE_SOURCE=auto` 无意义）；搭子「浏览器登录」抓 cookie（需要本机浏览器，改用「粘贴 cookie」或上传 auth.json）
 
 ## 五条通道
 

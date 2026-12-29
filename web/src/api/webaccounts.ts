@@ -144,3 +144,51 @@ export interface PoolData {
   } | null
   accounts: PoolAccount[]
 }
+
+/** 上传 auth.json 导入（P48）：单个 profile 的结果，绝不带 cookie 值 */
+export interface AuthUploadProfileRow {
+  status: 'created' | 'updated' | 'unchanged' | 'failed'
+  profile_id: string
+  uid: string
+  name: string
+  cookie_count: number
+  skipped_domains: number
+  expired_skipped: number
+  account?: WebAccount
+  error?: string
+}
+
+export interface AuthUploadResult {
+  ok: boolean
+  total: number
+  created: number
+  updated: number
+  unchanged: number
+  failed: number
+  profiles: AuthUploadProfileRow[]
+  skipped_profiles: Array<{ profile_id: string; error: string }>
+  code?: string
+  error?: string
+}
+
+/** 桌面 auth.json 自动同步配置（P48，默认关） */
+export interface DesktopSyncState {
+  at: number
+  mtimeMs: number
+  dir: string
+  updated: number
+  unchanged: number
+  not_imported: number
+  failed: number
+}
+
+export interface DesktopSyncInfo {
+  ok: boolean
+  enabled: boolean
+  dir: string
+  effective_dir: string
+  default_dir?: string
+  intervalMs: number
+  last: DesktopSyncState | null
+  note?: string
+}

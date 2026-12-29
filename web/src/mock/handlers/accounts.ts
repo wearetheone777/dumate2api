@@ -319,6 +319,48 @@ export default [
     handler: () => ({ ok: true, imported: 1, skipped: 0, account: { ...ACCOUNTS[0], id: Date.now() % 100000 } }),
   },
   {
+    // 上传 auth.json 导入（P48）：形状按 api/webaccounts.ts 的 AuthUploadResult
+    method: 'POST',
+    path: '/accounts/import-auth',
+    handler: () => ({
+      ok: true, total: 1, created: 1, updated: 0, unchanged: 0, failed: 0,
+      profiles: [{
+        status: 'created', profile_id: 'mock-profile', uid: 'mock-uid-0001', name: ACCOUNTS[0].name,
+        cookie_count: 6, skipped_domains: 0, expired_skipped: 0,
+        account: { ...ACCOUNTS[0], id: Date.now() % 100000 },
+      }],
+      skipped_profiles: [],
+    }),
+  },
+  {
+    method: 'GET',
+    path: '/accounts/desktop-sync',
+    handler: () => ({
+      ok: true, enabled: false, dir: '', effective_dir: 'C:\\mock\\qianfan-desktop-app',
+      default_dir: 'C:\\mock\\qianfan-desktop-app', intervalMs: 300000, last: null, note: '假数据',
+    }),
+  },
+  {
+    method: 'POST',
+    path: '/accounts/desktop-sync',
+    handler: (req: MockRequest) => ({
+      ok: true,
+      enabled: !!(req.body || {}).enabled,
+      dir: (req.body || {}).dir || '',
+      effective_dir: (req.body || {}).dir || 'C:\\mock\\qianfan-desktop-app',
+      intervalMs: 300000,
+      last: null,
+    }),
+  },
+  {
+    method: 'POST',
+    path: '/accounts/desktop-sync/run',
+    handler: () => ({
+      ok: true, at: Date.now(), mtimeMs: NOW, dir: 'C:\\mock\\qianfan-desktop-app',
+      updated: 1, unchanged: 0, not_imported: 0, failed: 0, profiles: 1,
+    }),
+  },
+  {
     method: 'GET',
     path: /^\/web-accounts\/(\d+)\/rate-limit$/,
     handler: () => ({

@@ -534,6 +534,68 @@
           <div v-if="desktopImportResult" class="text-xs mt-2" :class="desktopImportResult.ok ? 'text-emerald-600' : 'text-red-600'">
             {{ desktopImportResult.text }}
           </div>
+
+          <a-divider class="my-4">Docker / 服务器部署：上传 auth.json</a-divider>
+          <a-alert type="info" show-icon class="mb-3">
+            <template #message>本机没有 DuMate 客户端时，上传客户端目录里的两个文件</template>
+            <template #description>
+              <div>
+                选 <code>auth.json</code> 与同目录的隐藏文件 <code>.cookie-key</code>
+                （Windows 里需先在资源管理器开启「显示隐藏的项目」）。
+              </div>
+              <div class="mt-1">
+                后端用 <code>.cookie-key</code> 解密，<b>按 bceAccountId 更新已有账号</b>，不会重复新建；
+                上传内容只在内存里处理、不落额外文件，响应与审计不回显 cookie。
+              </div>
+            </template>
+          </a-alert>
+          <div class="grid gap-3 md:grid-cols-2">
+            <div>
+              <div class="text-xs text-slate-400 mb-1">auth.json</div>
+              <a-upload :show-upload-list="false" accept=".json,application/json" :before-upload="onAuthFile">
+                <a-button size="small" :disabled="readonly">选择 auth.json</a-button>
+              </a-upload>
+              <div class="text-xs text-slate-400 mt-1">{{ authFileName || '未选择' }}</div>
+            </div>
+            <div>
+              <div class="text-xs text-slate-400 mb-1">.cookie-key（二进制，按 base64 上传）</div>
+              <a-upload :show-upload-list="false" accept="*" :before-upload="onCookieKeyFile">
+                <a-button size="small" :disabled="readonly">选择 .cookie-key</a-button>
+              </a-upload>
+              <div class="text-xs text-slate-400 mt-1">{{ cookieKeyFileName || '未选择' }}</div>
+            </div>
+          </div>
+          <a-button
+            type="primary"
+            class="mt-3"
+            :loading="authUploading"
+            :disabled="readonly || !authText || !cookieKeyB64"
+            @click="uploadAuth"
+          >
+            上传并导入
+          </a-button>
+          <div v-if="authUploadResult" class="text-xs mt-2" :class="authUploadResult.ok ? 'text-emerald-600' : 'text-red-600'">
+            {{ authUploadResult.text }}
+          </div>
+
+          <a-divider class="my-4">本机 auth.json 变化后自动续 cookie（默认关）</a-divider>
+          <div class="flex flex-wrap items-center gap-2">
+            <label class="flex items-center gap-2">
+              <span class="text-xs">启用自动同步</span>
+              <a-switch v-model:checked="syncEnabled" size="small" :disabled="readonly" />
+            </label>
+            <a-input
+              v-model:value="syncDir"
+              size="small"
+              aria-label="auth.json 目录"
+              placeholder="留空=默认 %APPDATA%\qianfan-desktop-app"
+              style="max-width: 320px"
+              :disabled="readonly"
+            />
+            <a-button size="small" :loading="syncSaving" :disabled="readonly" @click="saveSync">保存</a-button>
+            <a-button size="small" :loading="syncRunning" :disabled="readonly" @click="runSyncNow">立即同步</a-button>
+          </div>
+          <div class="text-xs text-slate-400 mt-1">{{ syncInfoText }}</div>
         </a-tab-pane>
       </a-tabs>
     </a-modal>
@@ -715,7 +777,10 @@ import QoderAccounts from '@/components/qoder/QoderAccounts.vue'
 import WorkBuddyAccounts from '@/components/workbuddy/WorkBuddyAccounts.vue'
 import SessionBrowser from '@/components/SessionBrowser.vue'
 import AccountTransferCard from '@/components/AccountTransferCard.vue'
-import type { WebAccount, AccountStatus, PoolData, PoolAccount, CheckinEndResult } from '@/api/webaccounts'
+import type {
+  WebAccount, AccountStatus, PoolData, PoolAccount, CheckinEndResult,
+  AuthUploadResult, DesktopSyncInfo, DesktopSyncState,
+} from '@/api/webaccounts'
 import { isAdmin } from '@/stores/auth'
 import { fmtNum, fmtTime } from '@/utils/format'
 import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS, pageCount, clampPage, pageSlice } from '@/utils/paging'
@@ -1144,8 +1209,15 @@ function openAdd() {
   form.cookie = ''
   verifyResult.value = null
   loginSession.value = null
+  authText.value = ''
+  authFileName.value = ''
+  cookieKeyB64.value = ''
+  cookieKeyFileName.value = ''
+  authUploadResult.value = null
   addOpen.value = true
   stopPoll()
+  // 自动同步配置是管理员面：viewer 读不到，也不该在弹窗里冒错
+  if (!readonly.value) void loadSync()
 }
 
 // 轮询登录状态。后端在检测到 cookie 时会直接落库，前端只需展示结果。
@@ -1357,6 +1429,163 @@ async function importDesktop() {
     message.error(msg)
   } finally {
     desktopImporting.value = false
+  }
+}
+
+// ── 上传 auth.json（Docker / 服务器，P48）──
+// 文件只在浏览器里读成文本 / base64，随 JSON 发给后端；后端不落额外文件，
+// 响应里也只有计数与账号对外形状（cookie 已被 toPublic 抹掉）。
+const authText = ref('')
+const authFileName = ref('')
+const cookieKeyB64 = ref('')
+const cookieKeyFileName = ref('')
+const authUploading = ref(false)
+const authUploadResult = ref<{ ok: boolean; text: string } | null>(null)
+
+function fileToText(f: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader()
+    r.onload = () => resolve(String(r.result || ''))
+    r.onerror = () => reject(r.error)
+    r.readAsText(f)
+  })
+}
+
+function fileToBase64(f: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader()
+    r.onload = () => {
+      const bytes = new Uint8Array(r.result as ArrayBuffer)
+      let bin = ''
+      // .cookie-key 只有 32 字节；分块只是防将来误选大文件时爆栈
+      for (let i = 0; i < bytes.length; i += 8192) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + 8192))
+      }
+      resolve(btoa(bin))
+    }
+    r.onerror = () => reject(r.error)
+    r.readAsArrayBuffer(f)
+  })
+}
+
+async function onAuthFile(f: File) {
+  try {
+    authText.value = await fileToText(f)
+    authFileName.value = f.name
+    authUploadResult.value = null
+  } catch (e: any) {
+    message.error(errText(e, '读取 auth.json 失败'))
+  }
+  return false
+}
+
+async function onCookieKeyFile(f: File) {
+  try {
+    cookieKeyB64.value = await fileToBase64(f)
+    cookieKeyFileName.value = f.name
+    authUploadResult.value = null
+  } catch (e: any) {
+    message.error(errText(e, '读取 .cookie-key 失败'))
+  }
+  return false
+}
+
+async function uploadAuth() {
+  if (readonly.value) return
+  if (authUploading.value) return
+  if (!authText.value || !cookieKeyB64.value) return
+  authUploading.value = true
+  authUploadResult.value = null
+  try {
+    const { data: r } = await client.post<AuthUploadResult>('/accounts/import-auth', {
+      auth: authText.value,
+      cookieKey: cookieKeyB64.value,
+      all: desktopImportAll.value,
+      ...(form.name ? { name: form.name } : {}),
+    })
+    const errs = (r.profiles || []).filter((x) => x.status === 'failed')
+    authUploadResult.value = {
+      ok: (r.failed || 0) === 0,
+      text: `共 ${r.total} 个 profile：新增 ${r.created}，更新 ${r.updated}，未变 ${r.unchanged}，失败 ${r.failed}`
+        + (errs.length ? `（${errs.map((x) => `${x.name || x.profile_id}: ${x.error}`).join('；')}）` : ''),
+    }
+    if (r.created || r.updated) message.success(`已导入：新增 ${r.created} / 更新 ${r.updated}`)
+    else if (r.failed) message.warning('没有账号被导入，见下方原因')
+    else message.info('账号 cookie 与上传内容一致，无需更新')
+    await load()
+  } catch (e: any) {
+    const msg = errText(e, '上传导入失败')
+    authUploadResult.value = { ok: false, text: msg }
+    message.error(msg)
+  } finally {
+    authUploading.value = false
+  }
+}
+
+// ── 桌面 auth.json 自动同步（P48，默认关）──
+const syncEnabled = ref(false)
+const syncDir = ref('')
+const syncLast = ref<DesktopSyncState | null>(null)
+const syncSaving = ref(false)
+const syncRunning = ref(false)
+// 读取失败时盖住默认文案（computed 不能赋值，单独留一格）
+const syncInfoTextOverride = ref('')
+const syncInfoText = computed(() => {
+  if (syncInfoTextOverride.value) return syncInfoTextOverride.value
+  if (!syncLast.value) return '还没有同步过（开启后每 5 分钟检查一次 auth.json 的修改时间）'
+  const l = syncLast.value
+  return `上次检查 ${fmtTime(l.at)}：更新 ${l.updated} / 未变 ${l.unchanged} / 未导入 ${l.not_imported} / 失败 ${l.failed}`
+})
+
+async function loadSync() {
+  try {
+    const { data } = await client.get<DesktopSyncInfo>('/accounts/desktop-sync')
+    syncEnabled.value = !!data.enabled
+    syncDir.value = data.dir || ''
+    syncLast.value = data.last || null
+    syncInfoTextOverride.value = ''
+  } catch (e: any) {
+    syncInfoTextOverride.value = errText(e, '自动同步配置读取失败')
+  }
+}
+
+async function saveSync() {
+  if (readonly.value) return
+  if (syncSaving.value) return
+  syncSaving.value = true
+  try {
+    const { data } = await client.post<DesktopSyncInfo>('/accounts/desktop-sync', {
+      enabled: syncEnabled.value,
+      dir: syncDir.value.trim(),
+    })
+    syncEnabled.value = !!data.enabled
+    syncDir.value = data.dir || ''
+    syncLast.value = data.last || null
+    syncInfoTextOverride.value = ''
+    message.success(data.enabled ? '自动同步已开启' : '自动同步已关闭')
+  } catch (e: any) {
+    // 保存失败把开关退回原状态：停在用户点的位置会被读成「已生效」
+    syncEnabled.value = !syncEnabled.value
+    message.error(errText(e, '保存失败'))
+  } finally {
+    syncSaving.value = false
+  }
+}
+
+async function runSyncNow() {
+  if (readonly.value) return
+  if (syncRunning.value) return
+  syncRunning.value = true
+  try {
+    const { data } = await client.post<any>('/accounts/desktop-sync/run', {})
+    syncLast.value = { at: data.at, mtimeMs: data.mtimeMs, dir: data.dir, updated: data.updated, unchanged: data.unchanged, not_imported: data.not_imported, failed: data.failed }
+    syncInfoTextOverride.value = ''
+    message.success(`同步完成：更新 ${data.updated} / 未变 ${data.unchanged} / 未导入 ${data.not_imported} / 失败 ${data.failed}`)
+    if (data.updated) await load()
+  } catch (e: any) {
+    message.error(errText(e, '立即同步失败（先确认开关旁目录下确有 auth.json 与 .cookie-key）'))
+  } finally {
+    syncRunning.value = false
   }
 }
 

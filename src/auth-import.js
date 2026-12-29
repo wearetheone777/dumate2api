@@ -22,6 +22,11 @@
 // 域过滤：拼百度登录链路全部 cookie（baidu.com / bce.baidu.com / passport
 // 等），排除明确的统计与无关域（hm 统计 / hao123 / yoojia / xlab）——
 // 上游自己挑需要的字段，与「手动粘贴完整 Cookie」同一口径。
+//
+// 上传形态（2026-12-29 P48）：`profilesFromAuth(auth, key)` 是不碰磁盘的纯函数，
+// 管理端 `POST /api/admin/accounts/import-auth` 把上传的 auth.json 文本与
+// base64 的 .cookie-key 直接交给它——本机直读与上传共用同一份解密/过滤/回退，
+// 不另写第二套（排布细节写两份必然漂移）。key 缺省时只接受明文 cookies 数组。
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -100,6 +105,132 @@ function profileOut(meta, cookies, isActive, lastLogin) {
 }
 
 /**
+ * 把上传/读到的 `.cookie-key` 归一成 32 字节 Buffer。
+ *
+ * 文件路径给的是原始字节（Buffer）；管理端上传走 JSON，密钥是二进制，只能
+ * base64。但人也可能直接把 32 个字符的密钥原文粘进来，所以两种都认：
+ * 先按 base64 解，解出 32 字节就用；否则按 UTF-8 原文取（长度仍不对时由
+ * 调用方如实拒绝，不截断/不补零去「凑」一个 key）。
+ * @param {Buffer|string|null|undefined} key
+ * @returns {Buffer|null}
+ */
+function normalizeKey(key) {
+  if (key === undefined || key === null || key === '') return null;
+  if (Buffer.isBuffer(key)) return key;
+  if (typeof key !== 'string') return null;
+  const text = key.trim();
+  if (!text) return null;
+  const b64 = Buffer.from(text, 'base64');
+  if (b64.length === 32) return b64;
+  return Buffer.from(text, 'utf8');
+}
+
+/**
+ * 从**已解析的 auth.json 对象**里解出全部可导入 profile（不碰磁盘）。
+ *
+ * 抽出来是为了让「本机读文件」与「管理端上传 auth.json 文本」共用同一份
+ * 解密/过滤/回退逻辑——上传入口若另写一份，排布细节迟早漂移（本仓反复
+ * 踩过「同一事实写两份」的坑）。`key` 可以是 Buffer、base64 或 32 字符原文。
+ *
+ * 明文形态（cookies 直接是数组）也认：解剖结构的 fork/导出工具可能不再加密；
+ * 加密形态则必须给 key，缺 key 回 `cookie_key_required`，**不猜**。
+ *
+ * @param {object} auth 解析后的 auth.json
+ * @param {Buffer|string|null} [keyInput]
+ * @returns {{ok:boolean, profiles?:object[], failed?:object[], error?:string, code?:string, active_profile_id?:string}}
+ */
+function profilesFromAuth(auth, keyInput) {
+  if (!auth || typeof auth !== 'object' || Array.isArray(auth)) {
+    return { ok: false, code: 'invalid_auth_json', error: 'auth.json 顶层必须是对象' };
+  }
+  const key = normalizeKey(keyInput);
+  // 长度不对的 key 不拿去解密：AES-256-GCM 会直接抛「Invalid key length」，
+  // 那是以实现细节泄露代替可读结论。只在真要解密时才报，明文 cookies 不受影响。
+  const keyBad = key && key.length !== 32
+    ? `.cookie-key 不是 32 字节（收到 ${key.length} 字节），解密排布可能已变——如实拒绝，不猜`
+    : null;
+
+  const list = Array.isArray(auth.accountProfiles) ? auth.accountProfiles : [];
+  const activeId = String(auth.activeProfileId || '');
+  const profiles = [];
+  const failed = [];
+
+  // 解一份凭据：数组=明文直接用；字符串=密文，必须有 32B key。
+  const decode = (encrypted) => {
+    if (Array.isArray(encrypted)) return { cookies: encrypted };
+    if (typeof encrypted !== 'string' || !encrypted) {
+      return { error: '没有 encryptedCookies（非活跃账号未缓存凭据）', code: 'no_credentials' };
+    }
+    if (!key) {
+      return {
+        error: '该 auth.json 的 cookie 是加密的，需要一并上传 .cookie-key（与 auth.json 同目录的那个隐藏文件）',
+        code: 'cookie_key_required',
+      };
+    }
+    if (keyBad) return { error: keyBad, code: 'invalid_cookie_key' };
+    try {
+      return { cookies: decryptCookieBlob(encrypted, key) };
+    } catch (e) {
+      return {
+        error: `解密失败（${e.message}）——客户端可能升级了加密排布或 .cookie-key 与这份 auth.json 不是一对，如实拒绝，不猜`,
+        code: 'decrypt_failed',
+      };
+    }
+  };
+
+  for (const p of list) {
+    if (!p || typeof p !== 'object') continue;
+    if (p.loginType && p.loginType !== 'bce') {
+      failed.push({ profileId: String(p.profileId || ''), code: 'not_bce', error: `loginType=${p.loginType} 不是个人版（bce）账号，跳过` });
+      continue;
+    }
+    const isActive = !!activeId && String(p.profileId || '') === activeId;
+    // 激活 profile 的 encryptedCookies 缺失时回退顶层 cookies（官方形态）
+    const encrypted = p.encryptedCookies || (isActive ? auth.cookies : '');
+    if (!encrypted) {
+      failed.push({ profileId: String(p.profileId || ''), code: 'no_credentials', error: '没有 encryptedCookies（非活跃账号未缓存凭据）' });
+      continue;
+    }
+    const dec = decode(encrypted);
+    if (dec.error) {
+      failed.push({ profileId: String(p.profileId || ''), code: dec.code, error: dec.error });
+      continue;
+    }
+    const built = profileOut(p, dec.cookies, isActive, p.lastLogin);
+    if (!built.cookie_count) {
+      failed.push({ profileId: String(p.profileId || ''), code: 'no_cookie', error: '过滤后没有可用 cookie' });
+      continue;
+    }
+    profiles.push(built);
+  }
+
+  // 旧版单账号 / 无 accountProfiles 可解：回退顶层 cookies（保持 2026-11-07 的行为）
+  if (!profiles.length && auth.cookies && (typeof auth.cookies === 'string' || Array.isArray(auth.cookies))) {
+    const dec = decode(auth.cookies);
+    if (dec.error) {
+      if (failed.length) return { ok: false, code: failed[0].code, error: failed[0].error, failed };
+      return { ok: false, code: dec.code, error: dec.error, failed };
+    }
+    const active = list.find((p) => p && p.profileId === auth.activeProfileId)
+      || list.slice().filter((p) => p && typeof p === 'object').sort((a, b) => (b.lastLogin || 0) - (a.lastLogin || 0))[0]
+      || {};
+    const built = profileOut(active, dec.cookies, true, active.lastLogin);
+    if (!built.cookie_count) return { ok: false, code: 'no_cookie', error: '过滤后没有可用 cookie', failed };
+    return { ok: true, profiles: [built], failed, active_profile_id: activeId };
+  }
+
+  if (!profiles.length) {
+    return {
+      ok: false,
+      code: (failed[0] && failed[0].code) || 'no_profile',
+      error: (failed[0] && failed[0].error) || '没有可导入的桌面端账号 profile',
+      failed,
+    };
+  }
+  return { ok: true, profiles, failed, active_profile_id: activeId };
+}
+
+/**
  * 读全部可导入的桌面 profile（逐 profile 解密，互不拖累）。
  * @param {{dir?:string}} [opts]
  * @returns {{ok:boolean, profiles?:object[], failed?:object[], error?:string}}
@@ -108,65 +239,7 @@ function importDesktopAuthProfiles(opts = {}) {
   const dir = String(opts.dir || DEFAULT_DIR());
   const store = readStore(dir);
   if (!store.ok) return store;
-  const { auth, key } = store;
-  const list = Array.isArray(auth.accountProfiles) ? auth.accountProfiles : [];
-  const activeId = String(auth.activeProfileId || '');
-  const profiles = [];
-  const failed = [];
-
-  for (const p of list) {
-    if (!p || typeof p !== 'object') continue;
-    if (p.loginType && p.loginType !== 'bce') {
-      failed.push({ profileId: String(p.profileId || ''), error: `loginType=${p.loginType} 不是个人版（bce）账号，跳过` });
-      continue;
-    }
-    const isActive = !!activeId && String(p.profileId || '') === activeId;
-    // 激活 profile 的 encryptedCookies 缺失时回退顶层 cookies（官方形态）
-    const encrypted = p.encryptedCookies || (isActive ? auth.cookies : '');
-    if (!encrypted) {
-      failed.push({ profileId: String(p.profileId || ''), error: '没有 encryptedCookies（非活跃账号未缓存凭据）' });
-      continue;
-    }
-    let cookies;
-    try {
-      cookies = decryptCookieBlob(encrypted, key);
-    } catch (e) {
-      failed.push({ profileId: String(p.profileId || ''), error: `解密失败（${e.message}）——客户端可能升级了加密排布，如实拒绝，不猜` });
-      continue;
-    }
-    const built = profileOut(p, cookies, isActive, p.lastLogin);
-    if (!built.cookie_count) {
-      failed.push({ profileId: String(p.profileId || ''), error: '过滤后没有可用 cookie' });
-      continue;
-    }
-    profiles.push(built);
-  }
-
-  // 旧版单账号 / 无 accountProfiles 可解：回退顶层 cookies（保持 2026-11-07 的行为）
-  if (!profiles.length && auth.cookies && typeof auth.cookies === 'string') {
-    let cookies;
-    try {
-      cookies = decryptCookieBlob(auth.cookies, key);
-    } catch (e) {
-      if (failed.length) return { ok: false, error: failed[0].error, failed };
-      return { ok: false, error: `解密失败（${e.message}）——客户端可能升级了加密排布，如实拒绝，不猜` };
-    }
-    const active = list.find((p) => p && p.profileId === auth.activeProfileId)
-      || list.slice().filter((p) => p && typeof p === 'object').sort((a, b) => (b.lastLogin || 0) - (a.lastLogin || 0))[0]
-      || {};
-    const built = profileOut(active, cookies, true, active.lastLogin);
-    if (!built.cookie_count) return { ok: false, error: '过滤后没有可用 cookie' };
-    return { ok: true, profiles: [built], failed, active_profile_id: activeId };
-  }
-
-  if (!profiles.length) {
-    return {
-      ok: false,
-      error: (failed[0] && failed[0].error) || '没有可导入的桌面端账号 profile',
-      failed,
-    };
-  }
-  return { ok: true, profiles, failed, active_profile_id: activeId };
+  return profilesFromAuth(store.auth, store.key);
 }
 
 /**
@@ -207,6 +280,8 @@ function importDesktopAuth(opts = {}) {
 module.exports = {
   importDesktopAuth,
   importDesktopAuthProfiles,
+  profilesFromAuth,
+  normalizeKey,
   decryptCookieBlob,
   cookiesToHeader,
   DEFAULT_DIR,

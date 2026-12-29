@@ -37,6 +37,7 @@ const { routes: keysRoutes } = require('./routes/keys');
 const { routes: ccswitchRoutes } = require('./routes/ccswitch');
 const { routes: accountRoutes } = require('./routes/account');
 const { routes: webAccountsRoutes } = require('./routes/accounts');
+const { routes: accountsImportRoutes } = require('./routes/accounts-import');
 const { routes: accountTransferRoutes } = require('./routes/account-transfer');
 const { routes: checkinRoutes } = require('./routes/checkin');
 const { routes: dumateRoutes } = require('./routes/dumate');
@@ -251,6 +252,9 @@ router.mount(PREFIX + '/agent-setup', require('./routes/agent-setup').routes);
 router.mount(PREFIX + '/channel-balance', require('./routes/channel-balance').routes);
 router.mount(PREFIX + '/account', accountRoutes);
 router.mount(PREFIX + '/web-accounts', webAccountsRoutes);
+// 上传 auth.json + .cookie-key 导入（P48）：Docker/服务器无法本机直读时用；
+// 同账号更新不重复新建，响应与审计不回显凭证。桌面同步开关也在这组（默认关）。
+router.mount(PREFIX + '/accounts', accountsImportRoutes);
 // 账号导入/导出（跨通道搬凭证）：与 /system/backup 分工不同——那个搬配置，
 // 这个搬账号。导出是敏感 GET，路由内自己判 admin（GET 默认对 viewer 放行）。
 router.mount(PREFIX + '/account-transfer', accountTransferRoutes);
@@ -346,6 +350,9 @@ function start() {
   // 账号回收站留存清扫（批次十六）：boot 一轮 + 每小时。删除/恢复/清空全部只发生在
   // 管理端进程，网关进程从不写回收站文件——单进程写就单进程清，不引入跨进程写竞争
   try { require('./trash').startSweep(); } catch (e) { log(`⚠ 回收站清扫异常（不阻断启动）: ${e.message}`); }
+  // 桌面 auth.json 自动同步（P48）：开关默认关；关闭时每轮只读一次小配置，
+  // 不 stat auth.json、不碰账号文件。只在管理端进程排（账号写盘方）。
+  try { require('../desktop-auth-sync').start(); } catch (e) { log(`⚠ 桌面 auth.json 自动同步排程异常（不阻断启动）: ${e.message}`); }
   // 运行时模块接线（池恢复 / livecfg / 计量探活），失败不阻断管理端启动
   try { boot.init({ log }); } catch (e) { log(`⚠ 启动接线异常（不阻断启动）: ${e.message}`); }
   // 优雅停止：保活排程与进行中的一轮、池状态、计量分桶落盘后再退

@@ -699,6 +699,7 @@ per-key 限流（低价值场景）。
 | `qoder-grants.jsonl` | Qoder 积分批次账本（**签到领取记录**，用于过期提醒；上游无逐批余额接口） |
 | `expiring-snapshot.json` | 四家通道（搭子/TRAE/千问/WorkBuddy）的临期积分快照：管理端 /credits 顺带写、网关选号读（FEFO）。WorkBuddy 的到期来自套餐 `CycleEndTime`（北京时间，2026-11-04 接入）。陈旧即退回普通轮询，进程间靠它通信，不通过 IPC（`src/expiring.js`）。批次二十一补了第三个读方：`/api/admin/expiring` 只读出仓 → 五个账号卡视图的临期角标（`view()` 与 `accountIds()` 同判据；**快照只记时刻不记金额**——qoder 不在快照里，它的角标从 /qoder/credits 行的 expiring* 字段出）；界面在快照陈旧（fresh=false）时隐藏角标 |
 | `dumate-caps.json` | 搭子按模型 max_tokens 上限的自学习记录（7 天 TTL，`src/dumate-caps.js`；静态实测表在代码里） |
+| `desktop-auth-sync.json` / `desktop-auth-sync-state.json` | 桌面 auth.json 自动同步的配置（`{enabled:false, dir, intervalMs}`，默认关）与状态（`{at, mtimeMs, dir, 计数}`，**不含凭证**）。本体 `src/desktop-auth-sync.js`，只在管理端进程跑；删掉即回到默认关（P48） |
 | `traework-accounts.json` | TRAE 自持凭证账号池（OAuth 换取，含轮换的 refreshToken） |
 | `workbuddy-accounts.json` | WorkBuddy 自持凭证账号池（客户端认证文件导入或手动粘贴 token，含 refresh token；区域字段 cn/global） |
 | `traework-credits.jsonl` | TRAE 逐请求积分归因（按账号的 consumed 游标，见 `traework/credits.js`） |
@@ -726,7 +727,7 @@ per-key 限流（低价值场景）。
 **端口统一后不再有快照同步**（2026-11）：所有进程都直接从 `src/` 加载，改完代码只需重启对应进程，不存在「主目录改了、快照没同步」这类漂移。下面两类只用于**理解加载边界**（哪些模块会被网关进程加载、哪些只在管理端进程里）：
 
 - **网关进程会加载的**（`server.js` 依赖闭包可达）：`dumate-web.js`、`accounts.js`、`web-pool.js`、`points-cursor.js`，以及 `boot.js` 接线带来的 `boot.js` / `cors.js`、`reqlog-hook.js` / `usage-agg.js` / `keepalive.js`、`admin/store.js` / `balance-hist.js`，和 keepalive 签到适配器懒加载可达的 `admin/auth.js` / `admin/router.js` / `admin/routes/accounts.js` / `records.js` / `points-agg.js` / `task-runner.js` / `task-scheduler.js` / `login-browser.js`。
-- **只在管理端进程加载的**：`web-gateway.js`（9084 独立网关）、`mcp-server.js`（stdio/CLI 入口）、`admin/iputil.js`、`admin/routes/` 下其余管理路由（traework / qwenwork / qoder / keys / models / usage / reqlogs / chatlab / autotask / keepalive 面板等）。
+- **只在管理端进程加载的**：`web-gateway.js`（9084 独立网关）、`mcp-server.js`（stdio/CLI 入口）、`desktop-auth-sync.js`（桌面 auth.json 自动同步）、`admin/iputil.js`、`admin/routes/` 下其余管理路由（traework / qwenwork / qoder / keys / models / usage / reqlogs / chatlab / autotask / keepalive 面板等）。
 
 判断某个模块属于哪边，**从 `src/server.js` 看 require 闭包**，别凭直觉——历史上就出过「以为 admin/ 都只在管理端，结果 keepalive 顶层依赖把它们拉进网关」的判断失误。
 
@@ -747,6 +748,7 @@ per-key 限流（低价值场景）。
 | `admin/routes/traework.js` | TRAE Work 通道的管理接口：`/status` 通道健康+账号列表（mode=multi，可增删）、`/models` 模型表（只读）、`/credits` 各账号额度与签到状态、`/checkin` 手动签到（幂等）、`/billing-check` 计费自检探针、**`/login/url` + `/login/callback` 两步 OAuth 登录**、`DELETE/PATCH /accounts/:id` |
 | `admin/routes/qwenwork.js` | 千问办公通道的管理接口：`/status` 通道健康、`/credits` 三个池、`/credits/daily` 按天聚合、`/credits/records` 逐笔明细、`/billing-check` 计费自检探针、`/models` 模型表、`/account` 当前登录态详情（只读视图）、**`/accounts` 账号（`mode='multi'`：自持凭证多账号池，可增删、可导入，换账号不需要打开客户端）** |
 | `admin/routes/accounts.js` | 搭子网页账号的管理接口（签到/抽奖/积分/记录）。**回填与显示名的逻辑都在这里**（`backfillNickname` / `backfillAll`），属于管理端 |
+| `admin/routes/accounts-import.js` | 上传 `auth.json` + `.cookie-key` 导入账号（`POST /accounts/import-auth`，复用 `auth-import.profilesFromAuth`，同 bceAccountId 更新）+ 桌面 auth.json 自动同步开关（`GET/POST /accounts/desktop-sync`、`POST .../run`）。响应/审计不回显 cookie（P48） |
 | `admin/routes/backup.js` | 备份分区表（批次十四，qoder-trae-workbuddy-switch 移植）：`GET /sections` + `/export` `/preview` `/import`。**SECTION_TABLE 是唯一分区清单**（5 账号分区按身份键合并、其余按顶层键合并），新增可备份类型 = 加一行；预览零写盘；导出默认脱敏（sensitive 分区必须显式含凭据+confirm）；**脱敏记录覆盖本地时保留本地凭据字段**。细节见 `docs/PLAN-WORKBUDDY-GITHUB-MERGE-2026-11-28.md` 批次十四行 |
 | `admin/routes/storage.js` | 存储管理（批次十七）：data/ 四类视图 + 先预览再确认的清理 + 60s 快照。**白名单根只收裸文件名**（分隔符/`..` 参数形状上就拒）；**未识别文件一律 other/protected**——分类表（KNOWN）只登记认识的文件名，新增可清理文件 = 在 KNOWN 加一行标 `deletable:true`，绝不给未知文件放行；可删的只有 logs/cache 两类，checkin-ledger/qoder-grants/usage-agg/pool-state/admin-audit 这类「删了有行为后果或不可再生」的刻意归 config 保护。preview 响应不下发 fullPath。新增 data/ 文件后**它默认是保护的**——想让存储页能清理它必须显式登记 |
 | `admin/trash.js` | 账号回收站（批次十六）：五通道共用一套（SPECS 表驱动），**软删除搬移到独立回收站文件**而不是 live 里加标记——消费方零改动。写顺序「新增侧先落」（中途失败是两边都有不是数据丢失）；恢复 fail-closed（未知 key 拒/live 已有同 id 拒/preferred 排他归一）；30 天 + 200 条先到先出；损坏时全部写路径拒绝。`routesFor(channel)` 工厂四路由（GET /trash、POST /trash/clear、POST /trash/:key/restore、DELETE /trash/:key），**必须展开在各通道 routes 数组最前**（字面 /trash 先于 /:id 参数路由被匹配）；purge/clear 服务端强制 confirm。清扫循环挂管理端进程（`startSweep`，boot + 每小时）——网关进程从不写回收站文件，**别把清扫挪进网关 keepalive**（会引入跨进程写竞争） |
