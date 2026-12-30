@@ -37,6 +37,7 @@
 const fs = require('fs');
 const path = require('path');
 const filelock = require('./filelock');
+const timeValue = require('./time-value');
 
 const FILE_NAME = 'usage-agg.json';
 const DATA_DIR = process.env.DUMATE_ADMIN_DATA || path.resolve(__dirname, '..', 'data');
@@ -133,20 +134,33 @@ function pad2(n) {
 
 // 本地时区时间片：h:YYYY-MM-DDTHH / d:YYYY-MM-DD。不用 toISOString——
 // 那是 UTC，东八区凌晨会被算成前一天，与管理端其它账本同坑。
+//
+// **坏时刻回 `null`（P67）**：`new Date('garbage').getFullYear()` 不抛错，
+// 而是拼出 `h:NaN-NaN-NaNTNaN` / `d:NaN-NaN-NaN` 这种假桶——它既不在任何
+// 真实时间片里，又会永远占着一个桶（evict 按字典序淘汰时还排在最前）。
+// 调用方（addEntry / rollup）遇到 null 跳过，与 scopeTime 的脏 scope 同处置。
 function hourScope(ts) {
-  const d = new Date(ts);
+  const ms = timeValue.finiteMs(ts);
+  if (ms === null) return null;
+  const d = new Date(ms);
   return `h:${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}`;
 }
 
 function dayScope(ts) {
-  const d = new Date(ts);
+  const ms = timeValue.finiteMs(ts);
+  if (ms === null) return null;
+  const d = new Date(ms);
   return `d:${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
 
 // 本地整点起点（窗口计算用）。Math.floor(ms/3600e3) 对齐的是 UTC 整点，
 // 东八区会错位 8 小时。
+// 坏 ms（P67）回落「当前时刻的本地整点」——与 `from` 缺省（即 !from 时用
+// 当前整点）是同一语义；回 NaN 的话 `from = NaN - …` 会让窗口比较恒 false，
+// 快照静默变成空窗口。
 function localHourFloor(ms) {
-  const d = new Date(ms);
+  const at = timeValue.finiteMs(ms);
+  const d = new Date(at === null ? Date.now() : at);
   return new Date(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours()).getTime();
 }
 
@@ -271,13 +285,19 @@ function create(opts = {}) {
 
   // 把超出保留期的小时桶折叠为日桶。幂等：先累加再删源桶，反复折叠不重复计数。
   function rollup(nowMs) {
-    const cutoff = (Number(nowMs) || now()) - hourlyKeepMs;
+    // 坏 nowMs 与缺省同处置：取当前时刻。原先 `Number(nowMs) || now()` 挡不住
+    // `1e20` 这类有限超界值——cutoff 变成天文数字，所有小时桶被当成超龄、提前
+    // 折叠成日桶（不报错，但小时粒度静默没了）。
+    const nowAt = timeValue.finiteMs(nowMs);
+    const cutoff = (nowAt === null ? now() : nowAt) - hourlyKeepMs;
     const moves = [];
     for (const [key, b] of buckets) {
       if (b.s[0] !== 'h') continue;
       const ts = scopeTime(b.s);
       if (ts == null || ts >= cutoff) continue;
-      moves.push([key, b, dayScope(ts)]);
+      const day = dayScope(ts);
+      if (day === null) continue; // 坏桶跳过（scopeTime 已挡，这里是第二道）
+      moves.push([key, b, day]);
     }
     for (const [key, b, day] of moves) {
       buckets.delete(key);
@@ -314,7 +334,13 @@ function create(opts = {}) {
    */
   function addEntry(entry) {
     if (!entry || typeof entry !== 'object') return false;
-    const ts = Number(entry.ts) || now();
+    // P67：坏 ts 一律归到「现在」——`0` / `NaN` / 缺省原本就是这条语义
+    // （`Number(entry.ts) || now()`），`1e20` 这类**有限但超出 Date 范围**的值
+    // 以前会漏过去、在 hourScope 里拼出 `h:NaN-NaN-NaNTNaN` 假桶。判据走
+    // finiteMs（它挡的正是这一类），数字串仍按 Number() 解读以保持旧口径。
+    const tsNum = Number(entry.ts);
+    const tsMs = timeValue.finiteMs(tsNum);
+    const ts = tsMs === null ? now() : tsMs;
     const input = Math.max(0, Number(entry.input_tokens) || 0);
     const output = Math.max(0, Number(entry.output_tokens) || 0);
     const total = entry.total_tokens != null
@@ -330,8 +356,12 @@ function create(opts = {}) {
     const noncached = Math.max(0, input - cached);
     const confirmedZero = !!entry.cached_reported && cached === 0 && status >= 200 && status < 400;
     const fullPrice = confirmedZero && input >= fullPriceMin;
+    // 时间片拼不出来（连 now() 都不是可用时刻）就不入桶：宁可少一条统计，
+    // 也不造一个永远算不进任何窗口的假桶。
+    const scope = hourScope(ts);
+    if (scope === null) return false;
     const b = {
-      s: hourScope(ts),
+      s: scope,
       r: dim(entry.channel) || 'untagged',
       u: dim(entry.account),
       m: dim(entry.model) || '(unknown)',
@@ -489,7 +519,10 @@ function create(opts = {}) {
    * channel：按通道精确过滤（含 'untagged'）。
    */
   function snapshot(opts2 = {}) {
-    const nowMs = now();
+    // 时钟坏值（注入的 now() 回 NaN / 1e20）与缺省同处置：取当前时刻。
+    // 不兜的话 `generated` 的 toISOString() 直接抛 RangeError，整个快照 500。
+    const nowRaw = timeValue.finiteMs(now());
+    const nowMs = nowRaw === null ? Date.now() : nowRaw;
     let from = Number(opts2.from) || 0;
     let to = Number(opts2.to) || 0;
     const hours = Math.min(Math.max(Number(opts2.hours) || 0, 0), 24 * 60);
@@ -611,6 +644,8 @@ function shared() {
 module.exports = {
   create,
   FILE_NAME,
+  // 时间片拼装是纯函数，导出供单测直接喂坏值（P67；生产路径不受影响）
+  hourScope, dayScope, localHourFloor,
   addEntry: (entry) => shared().addEntry(entry),
   snapshot: (opts) => shared().snapshot(opts),
   rollup: () => shared().rollup(Date.now()),

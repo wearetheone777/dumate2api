@@ -9,6 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const jsonl = require('../jsonl');
+const timeValue = require('../time-value');
 
 const FILE = 'qoder-credits.jsonl';
 
@@ -128,10 +129,13 @@ function attachCosts(pageRows) {
   });
 }
 
-/** 本地日期键 YYYY-MM-DD。按本地时区切天，与界面显示的日期一致 */
+/**
+ * 本地日期键 YYYY-MM-DD。按本地时区切天，与界面显示的日期一致。
+ * 坏 ts 回 `null`（P67）——原先会拼出 `NaN-NaN-NaN`；调用方用 `!== today`
+ * 比较，`null` 天然不命中，坏行不进今日合计（照 P65 对 traework/credits 的改法）。
+ */
 function dayKey(ts) {
-  const d = new Date(ts);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return timeValue.localDayKey(ts);
 }
 
 /** 今日消耗（按本地日期），供仪表盘指标卡 */

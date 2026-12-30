@@ -9,6 +9,7 @@
 const reqlog = require('../../reqlog');
 const usageAgg = require('../../usage-agg');
 const pointsCache = require('../../points-usage-cache');
+const timeValue = require('../../time-value');
 const { normalize, belongs, effChannel, LABELS } = require('../../channels');
 const { sendJSON } = require('../router');
 
@@ -27,9 +28,10 @@ async function pointsTodayUsage() {
   return { consumed: t.consumed, records: t.records };
 }
 
+// 本地日期键。坏 ts 回 `null`（P67）——原先会拼出 `NaN-NaN-NaN`；按天循环
+// 遇到 null 跳过，今日过滤用 `=== today` 对 null 天然不命中，坏行不进任何一天。
 function dayKey(ts) {
-  const d = new Date(ts);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return timeValue.localDayKey(ts);
 }
 
 function clampInt(raw, def, min, max) {
@@ -224,6 +226,7 @@ const routes = [
       const byDay = {};
       for (const r of rows) {
         const k = dayKey(r.ts);
+        if (!k) continue; // 坏 ts 不归任何一天（见 dayKey）
         if (!byDay[k]) byDay[k] = { day: k, requests: 0, total_tokens: 0, failed: 0 };
         byDay[k].requests++;
         byDay[k].total_tokens += r.total_tokens || 0;
@@ -355,4 +358,5 @@ const routes = [
   },
 ];
 
-module.exports = { routes, pointsUsage, pointsTodayUsage };
+// dayKey 一并导出供单测直测（P67；无行为变化）
+module.exports = { routes, pointsUsage, pointsTodayUsage, dayKey };

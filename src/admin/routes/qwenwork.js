@@ -23,6 +23,7 @@ const login = require('../../qwenwork/login');
 const credits = require('../../qwenwork/credits');
 // 临期积分快照（FEFO 数据源）：写方在 /accounts，读方在 qwenwork/index.js
 const expiringSnap = require('../../expiring');
+const timeValue = require('../../time-value');
 const { safeDecode } = require('../qs');
 
 // 缓存：余额要打站点接口，仪表盘刷新不该每次都穿透。
@@ -270,6 +271,14 @@ async function aggregateWallets() {
 }
 
 /**
+ * 本地日期键。坏 ts 回 `null`（P67）——原先 `new Date(坏值)` 会拼出
+ * `NaN-NaN-NaN`；按天聚合遇到 null 跳过，今日比较用 `!== today` 天然不命中。
+ */
+function dayKey(ts) {
+  return timeValue.localDayKey(ts);
+}
+
+/**
  * 按天聚合归因历史。
  *
  * **不再拆 free / paid 两列**（2026-11-02）：上游已停止发放每日免费额度，
@@ -284,8 +293,10 @@ function dailyUsage(days) {
   const byDay = new Map();
   for (const r of rows) {
     if (!r || r.ts < since) continue;
-    const d = new Date(r.ts);
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    // 坏 ts 不归任何一天（P67）：`new Date(坏值)` 不抛，但会拼出
+    // `NaN-NaN-NaN` 日期键。归到某一天就是编数据（见文件头「宁可少算也不编」）。
+    const key = dayKey(r.ts);
+    if (!key) continue;
     const cur = byDay.get(key) || { day: key, total: 0, requests: 0, concurrent: 0 };
     cur.total += r.total || 0;
     cur.requests += 1;
@@ -312,13 +323,12 @@ function dailyUsage(days) {
 function todayUsage() {
   const c = require('../../qwenwork/credits');
   const rows = c.readHistory();
-  const d = new Date();
-  const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const today = dayKey(Date.now());
   let total = 0; let n = 0;
   for (const r of rows) {
     if (!r) continue;
-    const rd = new Date(r.ts);
-    const key = `${rd.getFullYear()}-${String(rd.getMonth() + 1).padStart(2, '0')}-${String(rd.getDate()).padStart(2, '0')}`;
+    // 坏 ts 的键是 null，`null !== today` 天然不命中 → 不进今日合计（P67）
+    const key = dayKey(r.ts);
     if (key !== today) continue;
     total += r.total || 0;
     n += 1;
@@ -1186,4 +1196,5 @@ function resetCache() {
   inflight.clear();
 }
 
-module.exports = { routes, resetCache };
+// dayKey / dailyUsage / todayUsage 一并导出供单测直测（P67；无行为变化）
+module.exports = { routes, resetCache, dayKey, dailyUsage, todayUsage };
