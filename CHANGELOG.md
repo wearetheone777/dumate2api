@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- **P62 ①：千问 MaaS 链路接池选号（2026-12-30，默认关）**：新增 `DUMATE_QWENWORK_MAAS_POOL=1`。开启后 MaaS 不再只用 `authStore.preferred()`，而是与 `index.send` 共用同一套选号——`filterCandidatesByKey`（Key 的 `account_allowlist`）、`pickCandidate`（冷却/熔断/禁用/暂停/在途/模型负缓存/会话粘性/FEFO）、`noteSuccess`/`noteError`/`release` 全部生效，最多试 3 个账号；关闭时行为与 P61 逐字一致（单测锁「不读 `findUsable`、不应用白名单」）。换票缓存本就按账号，池选号复用它；流式已吐帧时 `e.sent` 收手不换号；「全部账号失败」的错误封套抽成 `index.summarizeAccountErrors` 两入口共用。顺带修两处真问题：`post`/`postJson` 原来只认 https（http 本地桩/自定义基址换票直接 TLS 失败 → 静默回落应用链路），以及非流式聚合拿不到整段原文（上游对 `stream:false` 回 SSE 时表现为 `qwenwork maas 200`）。
+- **P62 ②：千问办公 9080 四协议全链路冒烟（2026-12-30）**：新增 `test/p62-qwenwork-maas-gateway.test.js`——临时 9080 + 本地桩（换票 + MaaS chat）跑通 OpenAI `/v1/chat/completions`、Anthropic `/v1/messages`、Responses `/v1/responses`、Google `:generateContent/:streamGenerateContent` 的流式与非流式，覆盖 tools → `tool_calls`/`tool_use`/`function_call`/`functionCall`、`reasoning_content` → thinking/reasoning/thought、usage 与 `[DONE]` 收尾；零积分。另真机 1 次 `qwen3.8-flash` 经 9080 + MaaS（`MAAS=1`+`MAAS_POOL=1`）200（1057ms、usage 66+18、reasoning 14）。
+- **P62 ③：千问应用链路逐轮账单接线（2026-12-30，默认关）**：真机核实应用链路自造的 `session_id` + `request_id` **能被** `qwenwork.cn` 的 `.../turns/{tid}/details` 命中（一次 `qwen3.8-flash` 请求后查到 `transaction_amount=-0.0011`；随机 id 对照 404），推翻 P61 的「未核实」。新增 `DUMATE_QWENWORK_TURN_BILLING_APP=1`（主开关仍须开）：`index.runOnce` 每轮把 `buildBody` 的 `request_id` 当 `turn_id`、`pinnedSession` 当 `session_id`，结算时用逐轮明细**替代**余额差值（同一 `req_id` 不写两条账）；未结算如实不记、不估算。默认关：属于归因口径变更且每请求多最多 3 次只读 GET。详见 `docs/LANDING-2026-12-30-P62.md`。
+
 ## [2.5.8] - 2026-12-30
 
 > 自 2.5.7 起 8 个提交（47 文件、+6108/−227）：P58 / P59 / P60 / P61 四批。

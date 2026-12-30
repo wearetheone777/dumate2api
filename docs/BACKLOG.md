@@ -23,7 +23,6 @@
 | 平台能力边界 | TRAE `remote.js` / `solo.js` 两条子链路图像仍是占位降级（千问办公图像已于 2026-12-30 P60 P0-1 改为 `imageUrls` + content 数组透传，Qoder 早已走 `imageUrls`） | `README.md` 图像输入说明 |
 | 9084 `sendJSON` 在 `headersSent` 后静默 return | P21 查证：当前**不可达**（所有上游失败出口都在发头之前判定，已发头后的收尾走 `safeEnd`），但若将来在发头后新增出口，表现会是「连接挂住」而不是抛错（9080 的同名函数在这种情况下会抛 `ERR_HTTP_HEADERS_SENT`，P16-3 已为此加了 `safeSendErrorJSON`）。本批不改，只登记 | `src/web-gateway.js` 的 `sendJSON` |
 | **搭子每日奖励的两条真机路径待复测（P47，2026-12-29）** | 分享广场 claim 当天返回 `rewardCount=0`（无可领），未观测到「+10 入账」；新手引导 `progress/action` 未真机执行（偏好选择不代做，账号 stage 也未到 `start_task`）。**需在有可领分享奖励的日子**跑 `node test/probe-dumate-rewards.js --yes`，并另找一个 `stage=start_task` 的账号验证「action → status=completed → totalPoints 差额」。本轮真机预算记账有失误（管道截断可能导致 6→9 次），见 `docs/LANDING-2026-12-29-P47.md` §4 | `src/dumate-rewards.js`；`test/probe-dumate-rewards.js` |
-| **千问 MaaS 链路的 Key 账号白名单未生效（P61 发现，既有缺口）** | `qwenwork` 的 `key.account_allowlist` 在应用链路由 `channelPool.filterCandidatesByKey` 过滤，而 MaaS 链路（`maas.send`）只用 `authStore.preferred()`，**不过白名单、也不走池的冷却/熔断**。P60 引入 MaaS 时就如此，P61 只补了每日积分保护与 `onAccount` 上报；要收口需要把 MaaS 也接到池选号（会改变「MaaS 只用一个号」的现有语义，留待决策） | `src/qwenwork/maas.js` 的 `send` / `accountForMint`；`src/qwenwork/index.js` 的 `filterCandidatesByKey` |
 | **P47 真机探针的预算纪律** | 探针输出**不要用 `| head` 截断**：EPIPE 发生前脚本可能已把后续写请求发出，事后无法证明请求数。以后一律 `> 文件` 再查看 | `test/probe-dumate-rewards.js` |
 | **搭子 embeddings 的详细形状未留档（P50-G8，2026-12-29）** | 4 次硬预算已用尽，首跑 `--out` 只认 `--out=` 导致明细 JSON 没落盘：只确认 `POST /embeddings` 200 与顶层键（`object/model/id/data/usage`），**向量维度、批量 `input: string[]`、逐次 token/积分未测**。探针脚本已修（两种 `--out`/`--max-requests` 写法都认），要补证据需再获 1–2 次真机授权 | `probe-dumate-embed.js`；`docs/LANDING-2026-12-30-P50.md` §6 |
 
@@ -61,6 +60,10 @@
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 
 ## 已收口（本文件登记，不再重复做）
+- **P62 · 千问 MaaS 池选号 + 应用链路逐轮账单（2026-12-30，①②③）**：
+  ① MaaS 链路新增**默认关**开关 `DUMATE_QWENWORK_MAAS_POOL=1`，开启后与 `index.send` 共用同一套选号（`filterCandidatesByKey` 白名单 + `pickCandidate` 冷却/熔断/粘性/FEFO + 故障转移），关闭时行为与 P61 逐字一致；换票按账号缓存、流式已吐帧不换号、失败封套与主链路共用 `index.summarizeAccountErrors`。顺带修 `post`/`postJson` 只为 https 的问题（本地桩/自定义基址可用 http）与非流式 SSE 原文被消费导致聚合失败的问题。
+  ② 9080 四协议全链路冒烟已入库：`test/p62-qwenwork-maas-gateway.test.js`（桩上游，OpenAI/Anthropic/Responses/Google × 流式/非流式，tools/reasoning/usage）；另真机 1 次 OpenAI 形状经 9080+MaaS 200（`qwen3.8-flash`）。
+  ③ **应用链路 `session_id` 可查账单已真机核实**（P61 的「未核实」推翻）：一次应用链路请求后 `.../turns/{request_id}/details` 回 `-0.0011 credits`（随机 id 对照 404）。接线为**默认关**的 `DUMATE_QWENWORK_TURN_BILLING_APP=1`，打开后替代余额差值（不叠写，避免同一 req_id 重复计数），未结算不记。详见 `docs/LANDING-2026-12-30-P62.md`。
 - **P61 · 千问 MaaS 原生能力（2026-12-30，⑦）**：`maas.js` 出站补齐 `reasoning_effort`（含 `模型@档位`）、`parallel_tool_calls`/`stop`/`seed`/采样惩罚、`developer→system`、流式 `include_usage`；图像走 `vision.normalize`+上限校验；聚合修「无 index 的整包 tool_calls 被并成一个」与 id 丢失；补桌面 `x-mm-*`/`x-session-id` 头与换票 `session_id`。**真机验过 OpenAI 形状的 tools/图片/流式 usage**；**Gemini / Anthropic 形状只有离线回路测试**，网关 9080 全链路未跑（需起网关，属用户决定）。详见 `docs/LANDING-2026-12-30-P61.md`。
 - **P61 · 千问额度三桶 + 每日积分保护（2026-12-30，⑧-a，保护默认关）**：`wallet-buckets.js` 按 `valid_to` 距离推导 daily/30d/longterm 与到期；`protect.js` 在 `DUMATE_QWENWORK_DAILY_PROTECT=1` + 显式阈值下把 daily 见底的账号暂停到次日 0 点（CST）。与社区（cpa-qwenwork）两处刻意偏离：阈值必须显式、必须有可保护对象（真机 `daily=0/longterm=0` 时照抄会封整条通道）。**保护触发路径只有离线测试**——当前账号没有真实每日额度可烧。详见 `docs/LANDING-2026-12-30-P61.md` §3。
 - **P61 · 千问逐轮账单归因（2026-12-30，⑧-b）**：MaaS 链路按 `x-mm-client-request-id` 查 `qwenwork.cn` 的 `.../turns/{tid}/details`，把 `transaction_amount`（0.0001 精度）写进 `qwenwork-credits.jsonl`（`source:'turn'`），请求日志加 `qw_source`/`qw_turn_amount`。**真机三次请求全部结算**（0.0056 / 0.002 / 0.0029 credits）。**应用链路未接**（`session_id` 不是桌面会话，归属未核实）。详见 `docs/LANDING-2026-12-30-P61.md` §4。

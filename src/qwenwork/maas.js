@@ -12,6 +12,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
@@ -50,6 +51,23 @@ let lastMintError = '';
 
 function enabled() {
   return process.env.DUMATE_QWENWORK_MAAS === '1';
+}
+
+/**
+ * 池选号开关（2026-12-30，P62 ①，**默认关**）。
+ *
+ * 开启后 MaaS 不再只用 `authStore.preferred()`，而是与 `index.send` 共用同一套
+ * `filterCandidatesByKey` + `pickCandidate` + 池的冷却/熔断/故障转移——补上 P61
+ * 登记的「Key 的 `account_allowlist` 在 MaaS 上不生效」缺口。关闭时行为与 P61
+ * 逐字一致（只用一个 preferred 账号，连 `findUsable` 都不读）。
+ */
+function poolSelectionEnabled() {
+  return /^(1|on|true|yes)$/i.test(String(process.env.DUMATE_QWENWORK_MAAS_POOL || '').trim());
+}
+
+/** 传输层按 URL 协议选（默认仍是 https；http 只用于本地桩/测试注入）。 */
+function transportFor(u) {
+  return u.protocol === 'http:' ? http : https;
 }
 
 /** Windows / WSL: 用 PowerShell 读 DPAPI OSCrypt key + 缓存文件，base64 回传。
@@ -160,8 +178,9 @@ function desktopHeaders(token) {
 function postJson(url, body, headers, timeoutMs) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
-    const req = https.request({
+    const req = transportFor(u).request({
       hostname: u.hostname,
+      ...(u.port ? { port: u.port } : {}),
       path: u.pathname + u.search,
       method: 'POST',
       headers: { ...headers, 'Content-Length': Buffer.byteLength(body) },
@@ -427,11 +446,18 @@ function buildOutboundPayload(payload, opts = {}) {
 function post(url, body, hdrs, onChunk) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
-    const req = https.request({
-      hostname: u.hostname, path: u.pathname + u.search, method: 'POST',
+    const req = transportFor(u).request({
+      hostname: u.hostname, ...(u.port ? { port: u.port } : {}),
+      path: u.pathname + u.search, method: 'POST',
       headers: { ...hdrs, 'Content-Length': Buffer.byteLength(body) }, timeout: TIMEOUT_MS,
     }, (res) => {
       let buf = '';
+      // 非流式（onChunk=null）要拿到**整段原文**去聚合：流式逐行解析会把
+      // `buf` 消费掉，若上游对 stream=false 仍回 SSE（实测有这种形态），
+      // 结束时 buf 只剩尾巴、聚合直接失败（表现为「qwenwork maas 200」）。
+      // 流式路径不保留全文——长流会把内存吃掉。
+      const keepRaw = !onChunk;
+      let rawAll = '';
       const dec = new (require('string_decoder').StringDecoder)('utf8');
       const flush = (line) => {
         const t = line.trim();
@@ -441,14 +467,18 @@ function post(url, body, hdrs, onChunk) {
         if (onChunk) onChunk(raw);
       };
       res.on('data', (c) => {
-        buf += dec.write(c);
+        const s = dec.write(c);
+        buf += s;
+        if (keepRaw) rawAll += s;
         let i;
         while ((i = buf.indexOf('\n')) >= 0) { flush(buf.slice(0, i)); buf = buf.slice(i + 1); }
       });
       res.on('end', () => {
-        buf += dec.end();
+        const tail = dec.end();
+        buf += tail;
+        if (keepRaw) rawAll += tail;
         if (buf) flush(buf);
-        resolve({ status: res.statusCode, headers: res.headers, raw: buf });
+        resolve({ status: res.statusCode, headers: res.headers, raw: keepRaw ? rawAll : buf });
       });
       res.on('error', reject);
     });
@@ -536,38 +566,26 @@ function parseError(raw, status) {
   }
 }
 
-/** 发对话请求。payload 已是 OpenAI chat 形状；返回聚合 chat.completion 或流式回调。 */
-async function send(payload, onChunk, opts = {}) {
-  const deps = opts.deps || {};
-  // 图像归一 + 上限校验放最前：超限 400，**不碰凭证、不发上游**（P60 的
-  // `vision.assertWithinLimits` 口径；P61 起 MaaS 链路也走这条校验）。
-  const messages = prepareMessages(payload);
-  // `模型@档位` 后缀：应用链路由 index.runOnce 剥，MaaS 链路要自己剥——
-  // 否则档位在 MaaS 上永远是默认值（P0-3 的「四个协议一致生效」在这里断链）。
-  const spec = require('./chat').resolveModelSpec(payload && payload.model);
-  const model = normalizeModel(spec.model);
-  const account = opts.account || accountForMint(deps);
-  // 每日积分保护（默认关）：MaaS 只用账号池的 preferred，保护时同样要拦。
-  // **被拦时回落应用链路**而不是直接 429——应用链路会在**全部**账号都被拦时
-  // 才回 429，且它能换到别的号；MaaS 只是加速链路，不该比主链路更早放弃。
-  if (!opts.probe && account) {
-    const protect = require('./protect');
-    if (protect.active()) {
-      const g = await protect.guard([account], deps.protect || {});
-      if (g.blocked.size) return require('./index').send(payload, onChunk, opts);
-    }
-  }
+// 「这个账号拿不到票」的哨兵：单账号路径据此回落应用链路，池路径据此换号。
+const NO_CRED = Symbol('maas-no-cred');
+// 池选号每次请求最多试几个账号（与 index.send 的 MAX_ATTEMPTS 同值同源：
+// 每次重试都要重新换票 + 发上游，无上限会把事件循环与额度一起拖垮）。
+const POOL_MAX_ATTEMPTS = 3;
+
+/**
+ * 用**指定账号**跑一次完整请求（换票 → 请求 → 401 重换 → 出口形状）。
+ *
+ * 抽出来是为了让「单账号」（默认）与「池选号」（`DUMATE_QWENWORK_MAAS_POOL=1`）
+ * 两条路径共用同一段请求执行，只有选号方式不同——避免两份实现漂移。
+ * 拿不到票时返回 `NO_CRED`（而不是直接回落），由调用方决定是回落应用链路还是换号。
+ */
+async function sendWithAccount(account, ctx) {
+  const { payload, onChunk, opts, deps, messages, model, spec } = ctx;
   // 凭证来源：换票优先（跨平台），失败回落旧 DPAPI 文件（Windows）。
   let cred = await resolveCredential({ account, deps });
-  if (!cred) {
-    // 两条路都拿不到票：**回落应用链路**（与改动前 available()=false 时同效）。
-    // 区别只在判定时机——以前是路由层判「MaaS 不可用」直接不选它，现在
-    // 手上没票时才在 send 里兜，避免「启用 MaaS 后没票就整条通道 503」。
-    // index.send 不会回调 maas.send（status() 才用 meta），没有递归风险。
-    return require('./index').send(payload, onChunk, opts);
-  }
-  // 请求日志的账号列：MaaS 只用 preferred 一个号，但**必须上报**——否则
-  // 埋点里这条请求不知道花的谁的钱（P61 顺带补上，此前恒为空）。
+  if (!cred) return NO_CRED;
+  // 请求日志的账号列：**必须上报**——否则埋点里这条请求不知道花的谁的钱
+  // （P61 顺带补上；池选号时这里报的是**本次实际选中**的账号）。
   if (account && opts && typeof opts.onAccount === 'function') {
     const name = account.nickname || account.uid || `账号 ${account.id}`;
     try { opts.onAccount(name, account.id); } catch (e) { /* 上报失败不影响请求 */ }
@@ -586,11 +604,14 @@ async function send(payload, onChunk, opts = {}) {
   const requestId = crypto.randomUUID();
   const frames = [];
   const chatPost = deps.postStream || post;
+  // 下游是否已收到过帧：流式里上游中途断开时不能再换号重来（客户端会看到
+  // 两段内容）。与 index.runOnce 的 `e.sent` 同语义，池选号靠它决定收不收手。
+  let delivered = false;
   const doPost = (cr) => chatPost(
     `${trimSlash(cr.baseUrl)}/chat/completions`,
     JSON.stringify(outbound),
     headers(cr, requestId),
-    stream ? (inner) => { frames.push(inner); if (onChunk) onChunk(inner); } : null,
+    stream ? (inner) => { frames.push(inner); delivered = true; if (onChunk) onChunk(inner); } : null,
   );
   // 逐轮账单归因（P61 ⑧-b）：异步、不阻塞响应、失败静默。只在换票来源
   // （有桌面会话 id）且不是免费档时做——免费档上游根本不出账单行。
@@ -614,7 +635,13 @@ async function send(payload, onChunk, opts = {}) {
       }).catch(() => { /* 旁路观测：失败绝不冒到主请求 */ });
     } catch (e) { /* 旁路观测同上 */ }
   };
-  let res = await doPost(cred);
+  let res;
+  try {
+    res = await doPost(cred);
+  } catch (e) {
+    if (delivered) e.sent = true;
+    throw e;
+  }
   // 401/403（票过期/被拒）：**重换一次并重试一次**（P1-⑥）。
   // 只在还没往下游写过帧时重试——已经吐过内容再发一遍会让客户端看到两段。
   if ((res.status === 401 || res.status === 403) && frames.length === 0) {
@@ -622,7 +649,12 @@ async function send(payload, onChunk, opts = {}) {
     const retry = await resolveCredential({ account, deps, force: true });
     if (retry && retry.accessKey !== cred.accessKey) {
       cred = retry;
-      res = await doPost(cred);
+      try {
+        res = await doPost(cred);
+      } catch (e) {
+        if (delivered) e.sent = true;
+        throw e;
+      }
     }
   }
   if (res.status === 401 || res.status === 403) {
@@ -660,6 +692,166 @@ async function send(payload, onChunk, opts = {}) {
   }
 }
 
+/** 默认路径（P61 行为，逐字保留）：只用 preferred / 显式指定的一个账号。 */
+async function sendSingle(ctx) {
+  const { payload, onChunk, opts, deps } = ctx;
+  const account = opts.account || accountForMint(deps);
+  // 每日积分保护（默认关）：MaaS 只用账号池的 preferred，保护时同样要拦。
+  // **被拦时回落应用链路**而不是直接 429——应用链路会在**全部**账号都被拦时
+  // 才回 429，且它能换到别的号；MaaS 只是加速链路，不该比主链路更早放弃。
+  if (!opts.probe && account) {
+    const protect = require('./protect');
+    if (protect.active()) {
+      const g = await protect.guard([account], deps.protect || {});
+      if (g.blocked.size) return require('./index').send(payload, onChunk, opts);
+    }
+  }
+  const r = await sendWithAccount(account, ctx);
+  if (r === NO_CRED) {
+    // 两条路都拿不到票：**回落应用链路**（与改动前 available()=false 时同效）。
+    // 区别只在判定时机——以前是路由层判「MaaS 不可用」直接不选它，现在
+    // 手上没票时才在 send 里兜，避免「启用 MaaS 后没票就整条通道 503」。
+    // index.send 不会回调 maas.send（status() 才用 meta），没有递归风险。
+    return require('./index').send(payload, onChunk, opts);
+  }
+  return r;
+}
+
+/**
+ * 池选号路径（`DUMATE_QWENWORK_MAAS_POOL=1`，默认关）。
+ *
+ * 选号**完全复用** `index.send` 的那一套（`filterCandidatesByKey` /
+ * `pickCandidate` / `noteSuccess` / `noteError` / `release` / `sessionKeyFor` /
+ * FEFO），不另写一份：白名单、冷却、熔断、粘性、在途帽因此自动与主链路一致。
+ * 差别只在「用哪个号换票、发请求」——这里对每个候选调 `sendWithAccount`。
+ */
+async function sendPooled(ctx) {
+  const { payload, onChunk, opts, deps, model } = ctx;
+  const channelPool = require('../channel-pool');
+  const cooldown = require('./cooldown');
+  const index = require('./index');
+  const { isThrottle } = require('../upstream-errors');
+  const { normalizeError } = require('../errtext');
+  const CHANNEL = 'qwenwork';
+  const authStore = deps.authStore || require('./auth');
+
+  const tried = new Set();
+  const errors = [];
+  let noAccountAv = null;
+  let usable = channelPool.filterCandidatesByKey(CHANNEL, authStore.findUsable(), opts.key);
+  if (!usable.length) {
+    // 与 index.send 同口径：白名单挡空 → 403 权限约束；否则「没有账号」503。
+    if (channelPool.hasAccountAllowlist(opts.key)) throw channelPool.accountAllowlistError(CHANNEL, opts.key);
+    throw new Error('千问办公没有可用账号，请先添加一个');
+  }
+  // 每日积分保护：与 index.send 一样在选号前剔出被保护账号（`opts.probe` 跳过）。
+  if (!opts.probe) {
+    const protect = require('./protect');
+    if (protect.active()) {
+      const g = await protect.guard(usable, deps.protect || {});
+      if (g.blocked.size) {
+        usable = usable.filter((a) => !g.blocked.has(String(a.id)));
+        if (!usable.length) {
+          const e = protect.blockedError(g.blocked);
+          e.noAccountDetails = [...g.blocked.entries()].map(([id, v]) => ({
+            accountId: id, reason: v.reason, resetAtMs: v.resetAtMs,
+          }));
+          throw e;
+        }
+      }
+    }
+  }
+
+  const sessionKey = channelPool.sessionKeyFor(payload, opts);
+  const fefo = index.fefoUidSet();
+  const pick = () => channelPool.pickCandidate(CHANNEL, usable, {
+    exclude: tried, sessionKey, model, expiring: fefo, key: opts.key,
+  });
+  let sel = pick();
+  if (!sel) {
+    throw cooldown.attributeNoAccount(
+      channelPool.availability(CHANNEL, usable, { model, key: opts.key }),
+      usable.length,
+    );
+  }
+
+  let noCredOnly = true;
+  for (let i = 0; i < POOL_MAX_ATTEMPTS; i++) {
+    const account = sel.account;
+    const uid = sel.uid; // 本次尝试占用的池记录；finally 只放它
+    tried.add(account.id);
+    try {
+      const r = await sendWithAccount(account, ctx);
+      if (r === NO_CRED) {
+        const e = new Error('MaaS 换票不可用（该账号拿不到票）');
+        e.statusCode = 0;
+        e.maasNoCred = true;
+        throw e;
+      }
+      // 成功喂池：清熔断/软退避/防误杀计数（与 index.send 同口径）
+      channelPool.noteSuccess(CHANNEL, account.id);
+      if (account.lastError) {
+        try { authStore.patch(account.id, { lastError: '' }); }
+        catch (e) { /* 清标记失败不影响请求结果 */ }
+      }
+      return r;
+    } catch (e) {
+      const code = Number(e.statusCode) || 0;
+      if (!e.maasNoCred) noCredOnly = false;
+      // 探针（opts.probe）跳过写型惩罚——billing-check 是观测动作。
+      // **只对真正的上游 HTTP 错误喂池**：换票失败 / 网络层错误（code 0）
+      // 是 MaaS 这条链路自己的事，把它记到账号上会把**同池的应用链路**
+      // 一起冷却（MaaS 只是加速链路，不该比主链路更早放弃）。
+      if (!opts.probe && code > 0) {
+        channelPool.noteError(CHANNEL, account.id, { status: code, message: e.message, model });
+        try { authStore.patch(account.id, { lastError: normalizeError(e.message) }); }
+        catch (e2) { /* 记不下不影响主流程 */ }
+      }
+      errors.push({
+        account: account.nickname || account.uid || account.id,
+        status: code || '-',
+        error: e.message,
+        throttled: isThrottle(e.message),
+        quotaOrModel: index.isQuotaOrModel(code, e.message),
+        noCred: !!e.maasNoCred,
+      });
+      // 流式已经吐过帧：再换号会让客户端输出两遍，立即收手。
+      if (e.sent) throw e;
+      if (!index.retryable(code, e.message)) throw e;
+      sel = pick();
+      if (!sel) {
+        noAccountAv = channelPool.availability(CHANNEL, usable, { model, key: opts.key });
+        break;
+      }
+    } finally {
+      channelPool.release(uid);
+    }
+  }
+
+  // 全部账号都只是「拿不到票」：与单账号路径同口径，回落应用链路
+  // （应用链路自己会换票/refresh，不该让 MaaS 的票据问题把整条通道打死）。
+  if (noCredOnly && errors.length) {
+    return require('./index').send(payload, onChunk, opts);
+  }
+  throw index.summarizeAccountErrors(errors, usable, { model, key: opts.key }, noAccountAv);
+}
+
+/** 发对话请求。payload 已是 OpenAI chat 形状；返回聚合 chat.completion 或流式回调。 */
+async function send(payload, onChunk, opts = {}) {
+  const deps = opts.deps || {};
+  // 图像归一 + 上限校验放最前：超限 400，**不碰凭证、不发上游**（P60 的
+  // `vision.assertWithinLimits` 口径；P61 起 MaaS 链路也走这条校验）。
+  const messages = prepareMessages(payload);
+  // `模型@档位` 后缀：应用链路由 index.runOnce 剥，MaaS 链路要自己剥——
+  // 否则档位在 MaaS 上永远是默认值（P0-3 的「四个协议一致生效」在这里断链）。
+  const spec = require('./chat').resolveModelSpec(payload && payload.model);
+  const model = normalizeModel(spec.model);
+  const ctx = { payload, onChunk, opts, deps, messages, model, spec };
+  // 池选号默认关；显式给了账号（单测/探针）时也不进池——保持单账号语义。
+  if (poolSelectionEnabled() && !opts.account && !deps.account) return sendPooled(ctx);
+  return sendSingle(ctx);
+}
+
 /** 仅测试：清换票缓存 */
 function _resetMint() {
   mintCache.clear();
@@ -670,7 +862,7 @@ function _resetMint() {
 }
 
 module.exports = {
-  enabled, available, meta, normalizeModel, send, invalidate, FREE_MODEL,
+  enabled, poolSelectionEnabled, available, meta, normalizeModel, send, invalidate, FREE_MODEL,
   // P1-⑥：换票入口（单测直接打这几只，生产只经 send/available/meta）
   resolveCredential, resolveMint, mintOnce, _resetMint,
   // P61 ⑦：出站组装与聚合（纯函数，单测直接打；生产只经 send）
