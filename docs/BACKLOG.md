@@ -41,7 +41,7 @@
 
 ## 本地与远端同步状态
 
-- **当前（2026-12-30，v2.5.9 已发布）**：`main` 已含 v2.5.9（tag `v2.5.9`、Release 出包），`develop` 与 `main` 一致；P63 在工作树分支 `feat/p63-20261230` 上完成并**已并回本地 `develop`、推送 `origin/develop`**（未 push 该分支、未开 PR、未发版）。
+- **当前（2026-12-31，v2.5.9 已发布）**：`main` 已含 v2.5.9（tag `v2.5.9`、Release 出包），`develop` 含 P63/P64；P64 在工作树分支 `wearetheone777/p64-qwen-status-normalize`（Orca 工作树 `amphipod`）上完成并**已并回本地 `develop`、推送 `origin/develop`**（未 push 该分支、未开 PR、未发版）。P63 在此之前已完成同样流程（`feat/p63-20261230`）。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ### 历史：v2.5.1 发布前的领先记录（保留原文，数字是当时的）
