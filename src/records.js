@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const jsonl = require('./jsonl');
+const timeValue = require('./time-value');
 
 const DATA_DIR = process.env.DUMATE_ADMIN_DATA || path.resolve(__dirname, '..', 'data');
 const FILE = 'activity.jsonl';
@@ -59,14 +60,18 @@ function dailySummary(days = 30) {
   const byAccount = {};
 
   for (const r of rows) {
+    // 与 read() 同口径：归到「对外展示的那天」，避免补记的发放
+    // 在跨零点的情况下被算进查询那天。
+    // 坏值/超界时间戳（如 1e20）原先让 toISOString() 抛 RangeError → 整个
+    // 日历端点 500。这条记录**跳过**（与 P35 的 points-agg 同处置）：
+    // 日历回答的是「哪天发生了什么」，归错天（比如回落今天）比缺一条更误导。
+    const day = timeValue.utcDayKey(effectiveTs(r));
+    if (!day) continue;
     const key = r.account_id;
     if (!byAccount[key]) {
       byAccount[key] = { account_id: key, account: r.account || '', days: {}, counts: {} };
     }
     const a = byAccount[key];
-    // 与 read() 同口径：归到「对外展示的那天」，避免补记的发放
-    // 在跨零点的情况下被算进查询那天
-    const day = new Date(effectiveTs(r)).toISOString().slice(0, 10);
     if (!a.days[day]) a.days[day] = {};
     // 同一天同类动作可能多次（如多次抽奖），按类型累加次数
     a.days[day][r.type] = (a.days[day][r.type] || 0) + 1;

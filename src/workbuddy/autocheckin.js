@@ -28,6 +28,7 @@ const authStore = require('./auth');
 const billing = require('./billing');
 const c = require('./constants');
 const ledger = require('../checkin-ledger');
+const timeValue = require('../time-value');
 const { readJSON, writeJSON } = require('../admin/store');
 
 const CONFIG_FILE = 'workbuddy-autocheckin.json';
@@ -110,7 +111,12 @@ function shouldCatchup(now, cfg, lastRunAt) {
   point.setHours(cfg.hour, cfg.minute, 0, 0);
   if (point.getTime() > now) return false;
   if (lastRunAt) {
-    const last = new Date(lastRunAt);
+    // 坏 last_run_at 无法证伪「今天跑过」→ 按未知处置、不补跑（P65，与
+    // keepalive / qoder 同判据；理由见 src/time-value.js 与
+    // docs/LANDING-2026-12-31-P65.md）。「没跑过」是 null/0，走另一条分支。
+    const lastMs = timeValue.finiteMs(lastRunAt);
+    if (lastMs === null) return false;
+    const last = new Date(lastMs);
     if (last.getFullYear() === point.getFullYear()
       && last.getMonth() === point.getMonth()
       && last.getDate() === point.getDate()) return false;

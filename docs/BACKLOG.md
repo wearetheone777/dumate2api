@@ -58,6 +58,17 @@
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 
 ## 已收口（本文件登记，不再重复做）
+- **P65 · 时间戳/日期守卫残留收口（2026-12-31，六处，零真机请求）**：
+  收 P32 §4 / P35 §4 登记未修的**高风险同类点**：① `records.dailySummary` 超界/坏时间戳跳过（原抛
+  `RangeError` 让签到日历端点 500）；② `shouldCatchup`（keepalive / qoder / workbuddy）坏
+  `last_run_at` 按未知处置**不补跑**（原多补一轮且每次重启再补；三通道同判据）；
+  ③ `aggregateExpiring`、④ `expiryDistribution`、⑤ traework `dayKey` 坏值不产 `NaN-NaN-NaN` 日期键
+  （归不进任何一天 → 跳过）；⑥ 千问收编坏 `expiresAt` 显式跳过写回（行为不变、日志说真原因）。
+  判据抽成 `src/time-value.js`（`finiteMs` 判 `new Date(n).getTime()` 有限，覆盖 `1e20` 这种
+  「有限但超 Date 范围」的值）。`test/unit/p65-date-guards.test.js` 12 项先红后绿（修前 6 红）。
+  P35 §4 里「不抛错、只产出 NaN 字段」的那批仍**刻意未改**（`usage-agg` / `stats` / `usage` /
+  `logarchive` / 千问日聚合 / `makeup` / `workbuddy/usage` / `monthly-billing` / `alerts` /
+  `anthropic-models`）。详见 `docs/LANDING-2026-12-31-P65.md`。
 - **P64 · 千问应用链路 HTTP 状态码归一 + 搭子 embeddings 真机补证（2026-12-31）**：
   ① 应用链路 `index.runOnce` 补 `upstreamStatusError(res)`——非 2xx 且信封认不出（空体 / HTML / `{"success":false}`）时按上游错误抛，走既有协议封套；`{"code":401}` 的判错行为不变。流式分支同根：`chat.postStream` 对非 2xx 不吐帧、不补 `[DONE]`，只回 `{status,headers,raw}`。`test/unit/qwen-upstream-status.test.js` 9 项先红后绿（修前 6/9 失败）。
   ② embeddings 形状补齐（**2 次请求**）：维度 2560；批量 `input: string[]` 可用（3→3，index 0..2 对齐，各 2560 维）；usage 单条 6 / 三条 26 tokens；余额两位小数未见变化（不推断免费）。`probe-dumate-embed.js` 新增 `--probes=` / `--embed-input=batch`（默认不变）。详见 `docs/LANDING-2026-12-31-P64.md`。
@@ -121,6 +132,9 @@
   按各端点既有语义回落（跳过该条 / 回当前时刻），正常路径逐字不变。补
   `test/unit/p35-timestamp-guards.test.js` 7 项（先红后绿：修前 4 项红）。其余同类点只在落地记录里
   **登记未修**。详见 docs/LANDING-2026-12-28-P35.md。
+  → **2026-12-31 P65 已把 §4 里风险最高的六处收口**（`records.dailySummary`、三通道
+  `shouldCatchup`、`aggregateExpiring`、`expiryDistribution`、traework `dayKey`、千问收编
+  `expiresAt`），见上方 P65 条与 `docs/LANDING-2026-12-31-P65.md`。
 - **P33 批：`x-ratelimit-*` 上游限流余量可观测（2026-12-28，分支 feat/p33-20261227）**：
   搭子**流式**响应头的四个值原样落进 `requests.jsonl`（`up_ratelimit_*`），管理端请求日志
   详情展示；**只记录不改行为**（不降速/不排队/不动 429 与冷却），头不存在不写字段、非流式不产生、
