@@ -622,6 +622,73 @@ function clearModelBlock(channel, id, model) {
 }
 
 /**
+ * 「账号 × 模型」这一格**成功自愈**（P66 ③，2026-12-31）。
+ *
+ * 为什么需要单独一个入口：`pool.noteSuccess` 刻意不碰 `model_cooldowns`
+ * （「其他模型的成功不得抹掉本模型的冷却」），于是 403 模型不可用留下的
+ * 负缓存只能等 TTL 到期（6h 起、翻倍、封顶 24h）——中间即使上游权限已经
+ * 放开（换了套餐/灰度开了），这个号在这个模型上也永远轮不到。
+ * 社区实现（finaldemo/qwenworktoapi 的 `lib/affinity.mjs`）的规则正是
+ * 「任何一次成功会清除该格的禁用记录」。
+ *
+ * **只清 (本账号, 本模型) 一格**：别的模型、别的账号的格子分毫不动。
+ * @returns {boolean} 是否真的清掉了一条生效中的记录（无记录 = false，幂等）
+ */
+function noteModelSuccess(channel, id, model) {
+  if (!model) return false;
+  try { return pool.clearModelBlock(uidOf(channel, id), model) === true; }
+  catch (e) { return false; }
+}
+
+/**
+ * 「账号 × 模型」可用矩阵（P66 ③）：把池里每个候选账号**当前生效**的
+ * 模型级负缓存摊平成行，供管理端/状态接口如实读出。
+ *
+ * 为什么读池而不是另建一张表：模型级冷却/负缓存早就存在于
+ * `pool.js` 的 `model_cooldowns`（`cooldown.js` 头注释的纪律：同一事实
+ * 不写两份），这里只做**只读视图**——不新增状态、不另起一套与池冲突的表。
+ *
+ * 行的 `kind`：
+ *   - `permission`：上游明确说「这个模型对这个账号不可用」（403 + 模型文案）
+ *     ——换号或换模型才有救；
+ *   - `throttle`：该模型在该账号上排队/限流（429 的 scope=model 分支）——
+ *     稍后再来同一个模型就好；
+ *   - `blocked`：其余模型级占用（业务码 1005 类「订阅专享」等）。
+ *
+ * 过期格子会被 `pool.status` 自己过滤掉，所以这里**没有**过期行。
+ * @returns {Array<{accountId, name, model, kind, reason, until, remainingMs, hits}>}
+ */
+function modelMatrix(channel, candidates, opts = {}) {
+  const now = Number(opts.now) || Date.now();
+  const out = [];
+  let upstreamErrors = null;
+  for (const a of Array.isArray(candidates) ? candidates : []) {
+    if (!a || a.id === undefined) continue;
+    let st = null;
+    try { st = pool.status(uidOf(channel, a.id)); } catch (e) { continue; }
+    for (const mc of (st && st.model_cooldowns) || []) {
+      let kind = 'blocked';
+      if (mc.kind === 'soft') kind = 'throttle';
+      else {
+        if (!upstreamErrors) upstreamErrors = require('./upstream-errors');
+        if (upstreamErrors.isModelUnavailable(403, mc.reason)) kind = 'permission';
+      }
+      out.push({
+        accountId: a.id,
+        name: String(a.nickname || a.uid || ''),
+        model: String(mc.model || ''),
+        kind,
+        reason: String(mc.reason || ''),
+        until: Number(mc.until) || 0,
+        remainingMs: Math.max(0, (Number(mc.until) || 0) - now),
+        hits: Number(mc.hits) || 0,
+      });
+    }
+  }
+  return out;
+}
+
+/**
  * 写入账号余额快照（2026-11-08 融合批）。
  *
  * 出处：GitHub 生态调研的「保留积分下限」档（`pool.creditFloor`）。
@@ -714,7 +781,9 @@ function fallbackLowestFloor(channel, candidates, opts = {}) {
 }
 
 module.exports = {
-  uidOf, sessionKeyOf, sessionKeyFor, systemTextOf, pickCandidate, availability, release, noteSuccess, noteError,
+  uidOf, sessionKeyOf, sessionKeyFor, sessionKeyPartsOf, systemTextOf,
+  pickCandidate, availability, release, noteSuccess, noteError,
+  noteModelSuccess, modelMatrix,
   hasAccountAllowlist, filterCandidatesByKey, accountAllowlistError, pickRetryCandidate,
   clearModelBlock,
   noteCredits, creditsOf,

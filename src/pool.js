@@ -347,6 +347,9 @@ function createPool(opts = {}) {
       until: Math.max(now + d, (prev && prev.until) || 0),
       reason: clampMsg(reason),
       hits: ((prev && prev.hits) || 0) + 1,
+      // P66：与「权限类负缓存」区分开——两者共用这张表（一个账号一个模型一格），
+      // 但含义不同（排队 vs 无权），管理端的矩阵视图要能说清是哪一种
+      kind: 'soft',
     };
   }
 
@@ -362,7 +365,7 @@ function createPool(opts = {}) {
     const prev = e.model_cooldowns[model];
     const hits = ((prev && prev.hits) || 0) + 1;
     const ttl = Math.min(o.modelBlockBaseMs * Math.pow(2, Math.min(hits - 1, 4)), o.modelBlockMaxMs);
-    e.model_cooldowns[model] = { until: now + ttl, reason: clampMsg(reason), hits };
+    e.model_cooldowns[model] = { until: now + ttl, reason: clampMsg(reason), hits, kind: 'block' };
   }
 
   function applyBreakerFailure(e, now) {
@@ -426,6 +429,8 @@ function createPool(opts = {}) {
     // 成功是最强恢复证据:清熔断运行态、软退避计数、防误杀计数。
     // 不碰 cooldown.until（即时冷却各自到期）与 model_cooldowns
     // （每模型独立计时,其他模型的成功不得抹掉本模型的冷却）。
+    // **同一格**的自愈由调用方显式调 `clearModelBlock(uid, model)` 完成
+    // （P66：channel-pool.noteModelSuccess）——本函数不知道是哪个模型成功了。
     e.breaker.fails = 0;
     e.breaker.retry_count = 0;
     e.breaker.until = 0;
@@ -463,12 +468,15 @@ function createPool(opts = {}) {
     markDirty();
   }
 
+  /** 清掉 (账号,模型) 一格。@returns {boolean} 是否真的删掉了记录（幂等） */
   function clearModelBlock(id, model) {
     const e = ensure(id);
     if (model && e.model_cooldowns[model]) {
       delete e.model_cooldowns[model];
       markDirty();
+      return true;
     }
+    return false;
   }
 
   // ---------------------------------------------------------------------------
@@ -676,7 +684,14 @@ function createPool(opts = {}) {
     }
     for (const [m, mc] of Object.entries(rec.model_cooldowns || {})) {
       if (mc && mc.until > now) {
-        e.model_cooldowns[m] = { until: mc.until, reason: clampMsg(mc.reason), hits: Math.max(0, mc.hits | 0) };
+        e.model_cooldowns[m] = {
+          until: mc.until,
+          reason: clampMsg(mc.reason),
+          hits: Math.max(0, mc.hits | 0),
+          // 旧文件没有 kind：留空串（矩阵视图据此回落到「按文案判」，
+          // 不把「不知道」写成某一种确定的原因）
+          kind: mc.kind === 'soft' ? 'soft' : (mc.kind === 'block' ? 'block' : ''),
+        };
       }
     }
     // 熔断恢复:未过期才恢复;fails 归零（部分观测不跨进程保留）,retryCount 仅在
@@ -972,7 +987,12 @@ function createPool(opts = {}) {
       soft_ok_streak: e.soft_ok_streak,
       model_cooldowns: Object.entries(e.model_cooldowns)
         .filter(([, mc]) => mc.until > now)
-        .map(([model, mc]) => ({ model, until: mc.until, reason: mc.reason, hits: mc.hits })),
+        .map(([model, mc]) => ({
+          model, until: mc.until, reason: mc.reason, hits: mc.hits,
+          // 'soft' = 该模型在该账号上排队；'block' = 模型级负缓存（不可用）；
+          // '' = 旧状态文件恢复出来的记录（含义未知，不猜）
+          kind: mc.kind || '',
+        })),
       breaker_fails: e.breaker.fails,
       breaker_retry_count: e.breaker.retry_count,
       breaker_until: e.breaker.until,

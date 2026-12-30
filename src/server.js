@@ -329,6 +329,19 @@ async function handleDirectChannel(req, res, payload, route, ctx) {
     }
   };
 
+  // 模型降级事实（P66 ③，2026-12-31）：只有千问 provider 在「请求模型对所有
+  // 账号都不可用」且开了降级链（默认关）时回调。与上面的 onDegraded 同一纪律
+  // ——**事实必须可见**，绝不静默换模型；头已发出时退化成 SSE 注释帧。
+  const onModelDegraded = (text) => {
+    if (!text) return;
+    req._modelDegraded = String(text);
+    const header = route.channel === 'qwenwork' ? 'X-QwenWork-Degraded' : 'X-Model-Degraded';
+    if (!res.headersSent) res.setHeader(header, req._modelDegraded);
+    else if (!res.writableEnded && !res.destroyed) {
+      try { res.write(`: ${header}: ${req._modelDegraded}\n\n`); } catch (e) { /* 连接已断 */ }
+    }
+  };
+
   // 跨区容灾事实（2026-11-16 P0-3）：只有 TRAE provider 在本区无可用账号、
   // 且运行态开关打开时才会回调。与降级同一条纪律——**绝不静默换区域**，
   // 头已发出时改用 SSE 注释帧（合法 no-op，四种协议入口都忽略）。
@@ -381,7 +394,7 @@ async function handleDirectChannel(req, res, payload, route, ctx) {
     // TRAE 宝身份标记（2026-11-03）：resolve() 把 `traebao/` 前缀剥掉后才到
     // provider 手里，send() 靠 payload.model 认不出身份——显式经 opts 传。
     if (route.personalAssistant) req._personalAssistant = true;
-    const providerOpts = { reqId, onAccount, onModel, onFingerprint, onLink, onDegraded, onFailover, onReasoning, onSessionKey, attempts: attemptLog, startedAt, region: ctx.region || '', personalAssistant: !!route.personalAssistant, key: req._apiKey || null };
+    const providerOpts = { reqId, onAccount, onModel, onFingerprint, onLink, onDegraded, onModelDegraded, onFailover, onReasoning, onSessionKey, attempts: attemptLog, startedAt, region: ctx.region || '', personalAssistant: !!route.personalAssistant, key: req._apiKey || null };
     if (!wantStream) {
       // traework 的 send 第二参是 onChunk；不传即为非流式聚合
       const result = await provider.send(payload, undefined, providerOpts);

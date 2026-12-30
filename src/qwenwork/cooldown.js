@@ -69,6 +69,13 @@ function attributeNoAccount(av, accountCount) {
     err.cooldown = { coolingCount: cooling.length, nextInMs };
   }
   if (details.length) err.noAccountDetails = details;
+  // 「全部候选都只因**这个模型**不可用/在排队被挡」——P66 ③ 的降级链判据。
+  // 必须逐条都是模型级原因：混合原因（有人停用、有人账号级冷却）换模型也救不了
+  // 整条链，那时降级只会白烧一次请求。
+  // 只打标、不改 statusCode/文案：没有开降级链的部署看到的行为逐字不变。
+  if (reasons.length && reasons.every((r) => REASON_MODEL_COOLING.test(r))) {
+    err.modelUnavailable = true;
+  }
   return err;
 }
 

@@ -25,6 +25,43 @@
       </template>
     </a-alert>
 
+    <!-- P66 ③：账号 × 模型可用矩阵。只读视图（数据源是池里的模型级负缓存），
+         说明「某个号对某个模型暂不可用」的事实——不新增一套状态或页面。
+         空态写清楚「没有生效中的阻挡」，避免被读成「没查」。 -->
+    <a-card :bordered="false" class="mt-4">
+      <div class="flex items-center justify-between mb-2">
+        <div>
+          <span class="section-title">模型可用矩阵</span>
+          <span class="hint-text ml-2">
+            账号 × 模型 · 生效中的阻挡 {{ matrix.length }} 条
+          </span>
+        </div>
+        <a-button size="small" class="ghost-btn" :loading="matrixLoading" @click="loadMatrix">刷新</a-button>
+      </div>
+      <a-table
+        size="small"
+        :pagination="false"
+        :data-source="matrix"
+        :columns="matrixColumns"
+        :row-key="matrixKey"
+        :locale="{ emptyText: '没有生效中的模型级阻挡（某个号对某个模型不可用时才会出现在这里）' }"
+      >
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'kind'">
+            <a-tag :color="record.kind === 'permission' ? 'orange' : record.kind === 'throttle' ? 'blue' : 'default'">
+              {{ record.kind === 'permission' ? '模型不可用' : record.kind === 'throttle' ? '排队/限流' : '其它' }}
+            </a-tag>
+          </template>
+          <template v-else-if="column.key === 'until'">
+            <span class="num">{{ record.until ? dateText(record.until) : '—' }}</span>
+          </template>
+          <template v-else-if="column.key === 'reason'">
+            <span class="text-xs break-all" :title="record.reason">{{ record.reason || '—' }}</span>
+          </template>
+        </template>
+      </a-table>
+    </a-card>
+
     <!-- 这条通道的结构说明。以前的文案是「单账号只读、换账号要开客户端」，
          现在凭证是我们自己的，那条说明已经说反了——必须改。 -->
     <a-alert type="info" show-icon>
@@ -215,6 +252,25 @@
         <a-button type="primary" block :loading="urlLoading" @click="genLoginUrl">
           生成登录链接
         </a-button>
+
+        <!-- P66 ①：PAT（个人访问令牌）登录。免浏览器——适合无人值守部署或
+             浏览器登录环境被风控的场景。端点/字段核实自社区源码，本仓未真机，
+             所以文案里写明「失败请看后端错误详情」，不承诺一定可用。 -->
+        <a-divider class="!my-4">或者：用个人访问令牌（PAT）登录</a-divider>
+        <div class="text-xs text-slate-400 mb-2">
+          在千问办公网页端生成 Personal Access Token 后粘贴到这里，不需要打开浏览器。
+        </div>
+        <a-textarea
+          v-model:value="pat"
+          aria-label="Personal Access Token"
+          :rows="2"
+          placeholder="粘贴 PAT…"
+          class="font-mono text-xs"
+        />
+        <a-alert v-if="patError" type="error" show-icon class="mt-2" :message="patError" />
+        <a-button class="mt-2" block :loading="patLoading" :disabled="!pat.trim()" @click="submitPat">
+          用 PAT 登录
+        </a-button>
       </template>
 
       <template v-else-if="loginStep === 1">
@@ -281,7 +337,7 @@ import AccountTransferCard from '@/components/AccountTransferCard.vue'
 import { channelStore, isQwenwork } from '@/stores/channel'
 import { isAdmin } from '@/stores/auth'
 import { qwenworkApi } from '@/api/qwenwork'
-import type { QwAccount, QwLoginPoll } from '@/api/qwenwork'
+import type { QwAccount, QwLoginPoll, QwModelMatrixRow } from '@/api/qwenwork'
 import { lastErrorFresh, errorWhen } from '@/utils/lastError'
 import ExpiringTag from '@/components/ExpiringTag.vue'
 import { useExpiring } from '@/utils/expiringBadge'
@@ -316,6 +372,36 @@ const loginError = ref('')
 const urlLoading = ref(false)
 const urlHrefFailed = ref(false)
 const waitedMs = ref(0)
+
+// PAT 登录（P66 ①）：与 device flow 并存，不需要浏览器
+const pat = ref('')
+const patLoading = ref(false)
+const patError = ref('')
+
+// 账号 × 模型可用矩阵（P66 ③）：只读视图，来自 /qwenwork/status
+const matrix = ref<QwModelMatrixRow[]>([])
+const matrixLoading = ref(false)
+const matrixColumns = [
+  { title: '账号', dataIndex: 'name', key: 'name' },
+  { title: '模型', dataIndex: 'model', key: 'model' },
+  { title: '类型', key: 'kind', width: 110 },
+  { title: '原因', key: 'reason' },
+  { title: '解除时间', key: 'until', width: 170 },
+]
+const matrixKey = (r: QwModelMatrixRow) => `${r.accountId}:${r.model}`
+
+async function loadMatrix() {
+  matrixLoading.value = true
+  try {
+    const { data } = await qwenworkApi.status()
+    matrix.value = data.modelMatrix || []
+  } catch (e: any) {
+    // 矩阵是旁路信息：读不到就空，不打断账号页
+    matrix.value = []
+  } finally {
+    matrixLoading.value = false
+  }
+}
 
 let timer: number | null = null
 // 卸载后仍在 await 的那一次轮询不能再弹 toast / 写状态；stopTimer 只清未来 tick
@@ -354,6 +440,7 @@ async function load() {
   const seq = ++loadSeq
   loading.value = true
   loadExpiring() // 独立数据源（临期快照），不阻塞账号列表；响应后角标与排序自动更新
+  loadMatrix() // 矩阵也是独立数据源（池状态），失败不影响账号列表
   try {
     const { data } = await qwenworkApi.accounts()
     if (seq !== loadSeq) return
@@ -462,6 +549,9 @@ function openLogin() {
   loginError.value = ''
   waitedMs.value = 0
   urlHrefFailed.value = false
+  // PAT 输入随手清掉：它是密码级凭据，不该在下一次打开时还留在输入框里
+  pat.value = ''
+  patError.value = ''
   loginOpen.value = true
 }
 
@@ -486,6 +576,35 @@ async function genLoginUrl() {
     urlHrefFailed.value = true
   } finally {
     urlLoading.value = false
+  }
+}
+
+/**
+ * PAT 登录（P66 ①）。后端返回与 device flow 轮询同一形状：
+ * `{ status:'ok', account }` / `{ status:'error', error }`——所以错误直接显示
+ * 后端文案（含 HTTP 状态与上游原因），不在前端另编一套。
+ */
+async function submitPat() {
+  if (readonly.value) return
+  const value = pat.value.trim()
+  if (!value || patLoading.value) return
+  patLoading.value = true
+  patError.value = ''
+  try {
+    const { data } = await qwenworkApi.loginWithPat(value)
+    if (!data || data.status !== 'ok') {
+      patError.value = (data && data.error) || 'PAT 登录失败（后端未说明原因）'
+      return
+    }
+    // PAT 等同密码：成功后立刻清空输入框
+    pat.value = ''
+    loginOpen.value = false
+    message.success(`已添加账号：${(data.account as any)?.name || '（未命名）'}`)
+    await load()
+  } catch (e: any) {
+    patError.value = errText(e, 'PAT 登录失败')
+  } finally {
+    patLoading.value = false
   }
 }
 

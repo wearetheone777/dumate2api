@@ -16,6 +16,14 @@ const GATEWAY = 'https://gateway.qwenwork.cn';
 const CHAT_PATH = '/algo/api/v2/service/pro/sse/agent_chat_generation';
 const CHAT_QUERY = 'FetchKeys=llm_model_result&AgentId=agent_common&Encode=1';
 const REFRESH_PATH = '/api/v1/deviceToken/refresh';
+// PAT（个人访问令牌）换票（P66 ①，2026-12-31）。**路径/请求体/响应字段核实自
+// VVVVVVVILK/QwenWork2API 的 `internal/protocol/auth.go` → `ExchangePersonalAccessToken`**：
+//   POST {gateway}/api/v1/jobToken/exchange   {"personal_token": "<PAT>"}
+//   → { token|access_token, refresh_token, user_id, expires_in[, expires_at,
+//       refresh_token_expires_at] }（可能包在 data 信封里）
+// **本仓尚未真机调用过**（需要 owner 提供一枚真实 PAT）：端点与字段来自社区
+// 源码，不是我们的实测。核实状态与失败排查见 docs/CHANNEL-QWENWORK.md。
+const PAT_EXCHANGE_PATH = '/api/v1/jobToken/exchange';
 const MODELS_PATH = '/api/v2/model/list';
 // ---- 工具类端点（2026-10-31 解包 1.4.0 客户端确认）----
 //
@@ -247,6 +255,7 @@ module.exports = {
   IDENTITIES_PATH,
   DEVICE_SELECT_PATH,
   DEVICE_POLL_PATH,
+  PAT_EXCHANGE_PATH,
   OAUTH_CLIENT_ID,
   OAUTH_REDIRECT_URI,
   DEVICE_FLOW_TIMEOUT_MS,
