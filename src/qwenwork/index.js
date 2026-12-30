@@ -18,7 +18,9 @@ const constants = require('./constants');
 const wasmPath = require('./wasm-path');
 const credits = require('./credits');
 const { normalizeError } = require('../errtext');
-const { isThrottle } = require('../upstream-errors');
+// 「这个模型对这个账号不可用」（403 + 模型文案）判据单一来源：P66 ③ 的降级链、
+// 池的模型级负缓存、管理端矩阵视图都读它，写三份正则必然漂移
+const { isThrottle, isModelUnavailable } = require('../upstream-errors');
 // 「播报即收尾」（共享判定与缓冲门，见 src/repair.js）
 const repair = require('../repair');
 const crypto = require('crypto');
@@ -34,6 +36,10 @@ const modelOverrides = require('./model-overrides');
 const chatModes = require('./chat-modes');
 // FEFO（临期积分优先）：数据源 expiring.js（写方是管理端 /accounts）
 const expiringSnap = require('../expiring');
+// 确定性会话 UUID（P66 ②，默认关）：见 session-uuid.js 头注释
+const sessionUuid = require('./session-uuid');
+// 模型降级链（P66 ③，默认关）：纯逻辑在 degrade.js，编排在下面的 send
+const degrade = require('./degrade');
 
 // 临期账号的池 uid 集合（accountIds 给 Set<string>，池键位是 'qwenwork:<id>'）。
 // null = FEFO 关闭 / 快照陈旧 / 窗口内无临期——走普通轮询，不报错。
@@ -75,6 +81,12 @@ function status() {
     // 动态桌面目录（P1-⑤）：enabled/fresh/count/lastError，不含凭证
     catalog: (() => {
       try { return chatModes.status(); } catch (e) { return null; }
+    })(),
+    // 账号 × 模型可用矩阵（P66 ③）：池里**当前生效**的模型级负缓存/排队。
+    // 只读视图（不新增状态、不另建表），管理端 /status 直接透出；
+    // 空数组 = 没有「某号在某模型上被挡」的事实，不是「没查」。
+    modelMatrix: (() => {
+      try { return channelPool.modelMatrix(CHANNEL, usable); } catch (e) { return []; }
     })(),
     // ACP 链路上游实定档位（最近一次建会话的 extra_data.mode；无会话 null）
     acpMode: (() => {
@@ -213,8 +225,13 @@ async function runOnce(account, payload, onChunk, opts) {
   const caps = repair.envCaps('QWENWORK');
   const repairable = chat.hasFunctionTools(payload) > 0 && caps.REPAIR_MAX > 0;
   // 会话 id 钉住：修复轮是同一段对话的下一句（request_id 仍是每轮新生成——
-  // 它是单次请求的标识，复用可能被上游当幂等重试合并）
-  const pinnedSession = (payload && payload.session_id) || crypto.randomUUID();
+  // 它是单次请求的标识，复用可能被上游当幂等重试合并）。
+  // P66 ②：客户端没给 session_id 时，开关（DUMATE_QWENWORK_STABLE_SESSION）打开下
+  // 由「本对话不变的部分 + 本账号」推导 v4 UUID，多轮共享上游 Prompt Cache；
+  // 关闭时 sessionIdFor 返回空串，回落原来的随机 UUID（行为不变）。
+  // 推导只有一处（session-uuid.js），chat.buildBody 的缺省分支只是给绕过本函数的
+  // 直调方兜底，不参与这里的口径。
+  const pinnedSession = sessionUuid.sessionIdFor(payload, auth.id, opts) || crypto.randomUUID();
 
   // 逐轮账单（P62 ③，默认关）：应用链路的 session_id 经真机核实**能**被账单
   // 接口命中（不是只有 MaaS 的桌面会话）。打开后在 `beginRound` 里替代余额差值。
@@ -431,14 +448,16 @@ async function runOnce(account, payload, onChunk, opts) {
 const MAX_ATTEMPTS = 3;
 
 /**
- * 发对话请求。主账号失败且错误「换号有救」时，按可用列表顺序转移。
+ * 用**一个确定的模型**发对话请求（降级链的每一环都走这里）。主账号失败且
+ * 错误「换号有救」时，按可用列表顺序转移。
  *
  * 每个账号只试一次，不重复试同一个：同一账号连着失败两次几乎必然还是失败，
  * 而重试要重新签名（execFileSync），代价不小。
  *
  * bodyJson 在 runOnce 里按账号构造（签名需要该账号的 uid/token/machineId）。
+ * 模型来自 `payload.model`——降级链在它的调用方 `send` 里换模型重进本函数。
  */
-async function send(payload, onChunk, opts = {}) {
+async function sendWithModel(payload, onChunk, opts = {}) {
   const tried = new Set();
   const errors = [];
   // 重试耗尽时（没有更多可重试的账号）记下的归因结果，挂到最后的错误上
@@ -525,6 +544,10 @@ async function send(payload, onChunk, opts = {}) {
       const result = await runOnce(account, payload, onChunk, opts);
       // 成功喂池：清熔断/软退避/防误杀计数（最强恢复证据）
       channelPool.noteSuccess(CHANNEL, account.id);
+      // 「账号 × 模型」这一格的自愈（P66 ③）：noteSuccess 刻意不碰模型级负缓存
+      // （别的模型的成功不该抹掉本模型的冷却），所以同一格必须显式清。
+      // 没有记录时是 no-op（不产生额外写盘）。
+      channelPool.noteModelSuccess(CHANNEL, account.id, model);
       // 请求成功就把上次的失败标记清掉。**不能只在换票成功时清**——那样
       // 一次瞬时失败（上游抖动的 403）会永远挂在账号上，用户看到的是早已
       // 自愈的旧错误（2026-10-02 实测：账号页显示的 403 其实几小时前就恢复了）。
@@ -551,6 +574,9 @@ async function send(payload, onChunk, opts = {}) {
         error: e.message,
         throttled: isThrottle(e.message),
         quotaOrModel: isQuotaOrModel(code, e.message),
+        // P66 ③：**只有** 403 + 模型文案才算「模型对该账号不可用」，
+        // 用于降级链的判据（402 额度类不算——换模型不该绕过额度语义）
+        modelUnavailable: isModelUnavailable(code, e.message),
       });
       // 流式已经吐过帧，客户端收到了半截输出，再换号会输出两遍
       if (e.sent) throw e;
@@ -571,6 +597,61 @@ async function send(payload, onChunk, opts = {}) {
   }
 
   throw summarizeAccountErrors(errors, usable, { model, key: opts.key }, noAccountAv);
+}
+
+/**
+ * 对外入口：在 `sendWithModel` 外面套一层**模型降级链**（P66 ③，默认关）。
+ *
+ * 只有「请求模型对**所有**候选账号都不可用」且「一帧都没写进下游」时才换模型
+ * （判据在 `degrade.eligible`，事实由 `sendWithModel` 的逐账号失败汇总打标）。
+ * 开关关闭 / 链没配 / 链只有自己时，本函数**直通**，行为与改动前逐字一致。
+ *
+ * 探针（`opts.probe`，计费自检）永不降级：它回答的是「这个模型的单价」，
+ * 换模型等于给出另一个模型的账单。
+ */
+async function send(payload, onChunk, opts = {}) {
+  const table = opts.probe ? null : degrade.table();
+  if (!table) return sendWithModel(payload, onChunk, opts);
+  // 网关分发层已经把 `qwen/` 前缀剥掉再交给 provider；进程内直调（chatlab /
+  // MCP / CLI）不一定，这里统一剥一次，链配置才能按**上游键**书写。
+  const requested = String((payload && payload.model) || '').trim().replace(/^qwen(?:-acp)?\//i, '');
+  const spec = chat.resolveModelSpec(requested);
+  const chain = degrade.chainFor(spec.model, {
+    table,
+    // 别名解析与真正发给上游的口径同源（加一条链不必知道别名表写在哪）
+    resolve: (m) => chat.resolveModelKey(m),
+    // 管理端禁用的模型不进链：把流量导向一个明知被禁用的档位等于绕过运营开关
+    isDisabled: (m) => modelOverrides.isDisabled(m),
+  });
+  if (chain.length < 2) return sendWithModel(payload, onChunk, opts);
+
+  let lastErr = null;
+  for (let i = 0; i < chain.length; i++) {
+    const model = chain[i];
+    // 第 0 环用调用方原样给的 payload（可能带 `模型@档位`）；后续环换成上游键，
+    // 并保留原请求的思考档位后缀（档位是调用方的选择，不该因降级丢失）
+    const next = i === 0 ? payload : {
+      ...payload,
+      model: spec.effort ? `${model}@${spec.effort}` : model,
+    };
+    try {
+      return await sendWithModel(next, onChunk, opts);
+    } catch (e) {
+      lastErr = e;
+      if (i >= chain.length - 1 || !degrade.eligible(e)) throw e;
+      const to = chain[i + 1];
+      // 事实必须可见（与 TRAE 的降级同一纪律）：日志一行 + provider 回调，
+      // 由网关写响应头/SSE 注释帧。绝不静默换模型。
+      const text = `${spec.model} -> ${to}`;
+      try {
+        console.warn(`[qwenwork] 模型降级：${text}（${String(e.message || '').slice(0, 160)}）`);
+      } catch (err) { /* 日志失败不影响请求 */ }
+      if (typeof opts.onModelDegraded === 'function') {
+        try { opts.onModelDegraded(text); } catch (err) { /* 上报失败不影响请求 */ }
+      }
+    }
+  }
+  throw lastErr;
 }
 
 /**
@@ -626,6 +707,12 @@ function summarizeAccountErrors(errors, usable, opts = {}, noAccountAv = null) {
     // 状态码 0 = 网络层失败（连接被拒/中断/超时）。映射成 502 让客户端知道是
     // 上游不可用，而不是把 0 原样回出去（0 会被某些客户端当成「无错误」）。
     err.statusCode = Number((list[list.length - 1] || {}).status) || 502;
+  }
+  // P66 ③：**全部**账号都只因「这个模型不可用」失败 → 打标供降级链判据
+  // （`degrade.eligible`）。额度类（402）的 modelUnavailable 恒 false，
+  // 所以「额度用尽」不会触发换模型。只打标，不改状态码/文案。
+  if (list.length && list.every((x) => x.modelUnavailable)) {
+    err.modelUnavailable = true;
   }
   // 重试耗尽且无更多可重试账号时，把归因与冷却概况补上（P0-2）。
   // 限流分支可能已设了 retryAfterMs，这里不覆盖它。

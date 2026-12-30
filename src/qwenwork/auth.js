@@ -89,6 +89,9 @@ function list() {
     // 'official-desktop'（exchange 的兜底写入）。排障时能看出「这个号是靠
     // 客户端登录态救活的」，正常 device flow 的账号没有这个字段
     adoptedFrom: a.adoptedFrom || null,
+    // 登录方式（P66 ①）：'pat' = 个人访问令牌换票；空 = device flow / 导入
+    // （旧记录没有这个字段，不猜成任何一方）
+    loginMethod: a.loginMethod || '',
     // refresh token 临期预警（<24h）：过期即必须重新 device flow，
     // 提前一天亮牌比过期后账号变不可用再排查强（与 admin /accounts 同口径）
     refreshExpiringSoon: !!(a.refreshExpiresAt && a.refreshExpiresAt > Date.now()
@@ -582,4 +585,7 @@ module.exports = {
   upsert, remove, patch, needsRefresh, isRefreshRejected, exchange, exchangeOnce,
   adoptOfficialAndRefresh, jwtExp, fetchUserInfo,
   fetchPhone, maskPhone, genMachineId,
+  // 出网原语（**不是对外 API**）：PAT 换票（login.exchangePat）复用同一份实现，
+  // 不再抄第三份 https + StringDecoder。
+  requestJson,
 };

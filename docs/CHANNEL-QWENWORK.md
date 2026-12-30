@@ -587,3 +587,128 @@ P63 真机用故意失效凭证复现（两次请求均 `ok:true`、空正文、
 - **信封体判错行为不变**：`{"code":401}` 这类仍是 `envelopeStatus` 先命中，
   状态码与原因逐字不变（`test/unit/qwen-upstream-status.test.js` 锁住）。
 - 2xx 正常路径（账单接线、修复重试、MaaS 池选号、`[DONE]` 收尾）零改动。
+
+## PAT 登录：免浏览器的第二条登录路径（P66 ①，2026-12-31）
+
+device flow 要求本机能开浏览器完成授权；PAT（个人访问令牌）只要一段字符串，
+适合无人值守部署、CI、以及「浏览器登录环境被风控」的场景。
+
+**端点与字段（核实来源：社区源码，本仓未真机）**
+`VVVVVVVILK/QwenWork2API` 的 `internal/protocol/auth.go` →
+`ExchangePersonalAccessToken`：
+
+```
+POST {gateway}/api/v1/jobToken/exchange
+Content-Type: application/json
+{"personal_token": "<PAT>"}
+→ 200 { token | access_token, refresh_token, user_id, expires_in[, expires_at,
+        refresh_token_expires_at] }        （可能包一层 data 信封）
+```
+
+实现（`src/qwenwork/login.js` 的 `exchangePat`）：
+
+- 请求头复用本仓**已被真机验证过**的登录头组合（`cosy-sign.clientHeaders()`
+  的 `X-QwenWork-*` 六件套 + `User-Agent` + `Login-Version` + `X-Request-Id`）。
+  参考实现用的是同一套身份头；真机若回 400/403，第一嫌疑就是这套头对不上。
+- 响应：`token` / `access_token` / `device_token` 三选一；到期时间按
+  **JWT `exp` → `expires_at` → `expires_in`（秒）** 的顺序取。
+- **`refresh_token` 是必需的**：`authStore.findUsable` 要求 access+refresh 双全，
+  缺了它落盘就是一个永远选不中的废号——所以缺字段直接报错、**不落盘**。
+- 落盘复用 `login.finish`（拉 `account-context` 补昵称/套餐、问 `identities`
+  补手机号、`authStore.upsert`），与 device flow 是**同一份**登录后处理；
+  账号记录多一个 `loginMethod: 'pat'` 字段（排障/界面能回答「怎么进来的」）。
+- **PAT 等同密码**：只在请求体里出现，不进 URL、不进日志；所有错误文案都过
+  `redact()` 把 PAT 替换成 `***`（错误会被 `logbuffer` 收走）。
+
+管理端：`POST /api/admin/qwenwork/accounts/pat`（body `{personal_token}`），
+成功写审计 `qwenwork_login_pat`；账号页「添加账号」弹窗第一步里有一个
+「用 PAT 登录」入口。
+
+**未核实清单（需 owner 提供一枚真实 PAT 才能收口）**：端点是否仍在此路径、
+是否需要另一套 `X-QwenWork-*` 值、响应字段名、PAT 自身的有效期与权限范围。
+离线覆盖：`test/unit/qwen-pat-login.test.js` 10 项（请求形状、字段别名/信封、
+缺 refresh、401/网络/坏 JSON、PAT 不泄漏、2xx 判定）。
+
+## 确定性会话 UUID：多轮共享上游 Prompt Cache（P66 ②，2026-12-31，默认关）
+
+**问题**：客户端不给 `session_id` 时，`index.runOnce` 每轮
+`crypto.randomUUID()`。无状态客户端（Codex / Claude Code 每轮重发全历史）
+在协议眼里永远是「新会话」——Prompt Cache 一次也吃不到，每轮全量重算 prefill。
+
+**做法**（`src/qwenwork/session-uuid.js`，核实来源：QwenWork2API 的
+`NormalizeDesktopSessionUUID`、cpa-qwenwork 的 `normalizeAccountSessionUUID`）：
+
+- 种子 = **轮次间不变的部分**：复用选号粘性键的同一份推导
+  （`channel-pool.sessionKeyPartsOf` 的 `prevKey || key`，即 system 全文 +
+  首条 user 截 2048）。**不取 assistant/最新消息**——否则第 2 轮 id 必变，
+  最该复用缓存的那一轮反而复用了 0。
+- `sha256("dumate2api-qwenwork:" + 账号 id + ":" + 种子)` 取前 16 字节，
+  按 RFC-4122 置版本位/变体位 → 标准 v4 形状 UUID。
+- **账号折进种子**：切号后不复用另一个账号的会话（上游会话与缓存都按账号）。
+- 优先级：`payload.session_id`（客户端显式）→ 开关打开时的确定性 id →
+  空串（调用方回落随机 `crypto.randomUUID()`）。
+- `request_id` **仍每轮新生成**（单次请求标识，复用可能被上游当幂等重试合并）。
+
+开关 `DUMATE_QWENWORK_STABLE_SESSION`，**默认关**；现读 env。关闭时
+`sessionIdFor` 返回空串，`index.runOnce` 一行代码走原路，行为逐字不变。
+
+**未核实**：应用链路的 `session_id` 是否真的驱动上游 Prompt Cache（社区实现
+是在 **MaaS 桌面会话**（`/api/desktop-sessions`）上验证的，与本仓的应用链路
+SSE 端点不是一回事）。已知应用链路的 `session_id` 会被账单接口命中（P63），
+所以「稳定 id ⇒ 账单可归属」是确定的；「稳定 id ⇒ 缓存命中率提升」只有
+社区证据，**未有本仓真机量化**（要量化得跑成对的同前缀请求对比
+`prompt_tokens` 缓存字段，属计费请求，留给 owner 决定）。
+
+## 账号 × 模型矩阵、403 熔断与模型降级链（P66 ③，2026-12-31）
+
+### 已经有的（本轮未改判据，只补视图与自愈）
+
+| 能力 | 位置 | 状态 |
+|---|---|---|
+| 403「模型不可用」→ **（账号,模型）级负缓存**（6h 起、命中翻倍、24h 封顶） | `upstream-errors.classify`（403 + `MODEL_TEXT` → `kind:'model'`）→ `pool.applyModelBlock` | 已有，已验（本轮把内联正则抽成 `isModelUnavailable(status,message)`，三处判据同一份） |
+| 选号按模型过滤 | `channel-pool.pickCandidate` 的 `opts.model` → `pool.pick` | 已有 |
+| 未命中时的归因 | `channel-pool.availability` 的 `model_cooling:<model>` → `qwenwork/cooldown.attributeNoAccount`（429 可重试） | 已有 |
+| 裸 403 的熔断（连续 3 次才开）、401 防误杀、限流 10605 → 模型级排队 | `pool.applyBreakerFailure` / `applySessionDead` / `classify` 的 isThrottle 分支 | 已有，本轮补测试锁定 |
+
+### 本轮补的三件缺口
+
+1. **成功自愈该格**（`channelPool.noteModelSuccess`）：`pool.noteSuccess`
+   刻意不碰 `model_cooldowns`（别的模型的成功不该抹掉本模型的冷却），于是
+   403 负缓存只能等 TTL——中间即使权限已放开，这个号在这个模型上也永远轮不到。
+   社区实现（finaldemo `lib/affinity.mjs`）的规则是「任何一次成功清除该格」，
+   本轮在 `index.sendWithModel` 的成功分支显式调 `noteModelSuccess(通道, 账号, 模型)`，
+   **只清本账号本模型一格**，无记录时是 no-op（不产生写盘）。
+2. **矩阵可读**（`channelPool.modelMatrix` + `/api/admin/qwenwork/status`
+   的 `modelMatrix` + 账号页「模型可用矩阵」只读卡片）：读的是池里**当前生效**
+   的 `model_cooldowns`（不新建表、不新增状态）。每行带
+   `kind`：`permission`（403 模型文案，「换号/换模型才有救」）/
+   `throttle`（429 的 scope=model，「稍后重试同一模型」）/ `blocked`（其余
+   模型级占用）。为此 `model_cooldowns` 每格新增 `kind: 'block'|'soft'` 并落盘
+   （旧文件没有该字段 → 空串，矩阵按文案回判，不把「不知道」写成某种原因）。
+3. **模型降级链**（`src/qwenwork/degrade.js` + `index.send` 外包一层）：
+   开关 `DUMATE_QWENWORK_MODEL_DEGRADE`（**默认关**）+ 链
+   `DUMATE_QWENWORK_MODEL_DEGRADE_CHAIN`（`"pro:flash,flash:lite"` 或 JSON 对象）。
+   **触发条件三条缺一不可**：① 开关开且链非空；② 该请求的**全部**候选账号都
+   栽在「这个模型不可用」（`index.summarizeAccountErrors` 逐条打
+   `modelUnavailable`；`cooldown.attributeNoAccount` 在「全部只因模型级冷却
+   被挡」时也打标，于是矩阵已经全挡的场景不必再撞上游）；③ **一帧都没写进
+   下游**（`degrade.eligible` 的 `!sent`——否则客户端会看到两个模型的两段话）。
+   - 402 额度类**不算**模型不可用：换模型不该绕过额度语义。
+   - 链最多 5 环、深度优先展开、去重防环、跳过管理端已禁用的模型；
+     别名经 `chat.resolveModelKey` 归一（配置可按上游键写）。
+   - **最坏请求数** = 链长 × min(候选账号数, `MAX_ATTEMPTS`=3)。只有显式打开
+     开关时才会发生，且触发前提是「确定性拒绝」（权限类），不是网络抖动。
+   - 降级事实：`console.warn` 一行 + `opts.onModelDegraded` 回调 →
+     `server.js` 写 `X-QwenWork-Degraded`（头已发出时退化为 SSE 注释帧）。
+     `mapped_model` 埋点自然是最终模型。
+   - **探针（`opts.probe`，计费自检）永不降级**：它回答的是「这个模型多少钱」。
+   - **MaaS 链路不参与判据**：`maas.js` 的失败明细不带 `modelUnavailable`，
+     所以 MaaS 上游的 403 不会触发降级（两条上游的模型语义不同，不混判）。
+   - 关闭时 `send` 直通 `sendWithModel`，行为与改动前逐字一致。
+
+离线覆盖：`test/unit/qwen-model-matrix.test.js` 8 项（格只罚账号不动；
+成功自愈且不误伤其它模型；矩阵分类/剩余时长/空态/坏候选；裸 403 连续才熔断；
+归因打标；`kind` 落盘往返 + 坏文件不抛）与
+`test/unit/qwen-model-degrade.test.js` 18 项（配置归一/链展开/防环/上限/
+别名/禁用跳过/资格判据/env；端到端非流式与流式「403 → 换成 flash」、
+失败轮一帧不下发、链全失败只各试一次、关闭时只打一次上游）。

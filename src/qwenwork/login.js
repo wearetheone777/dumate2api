@@ -203,4 +203,144 @@ function cancelFlow(nonce) {
   return pending.delete(String(nonce || ''));
 }
 
-module.exports = { startFlow, pollFlow, finish, cancelFlow, generatePKCE, pending };
+// ---------------------------------------------------------------------------
+// PAT（个人访问令牌）换票（P66 ①，2026-12-31）
+//
+// 价值：device flow 要求能在本机浏览器里完成授权；PAT 只要一段字符串——
+// 适合无人值守部署、CI、以及「浏览器登录环境被风控」的场景。
+//
+// **端点与字段来源（已核实源码，未真机）**：VVVVVVVILK/QwenWork2API 的
+// `internal/protocol/auth.go` → `ExchangePersonalAccessToken`：
+//   POST {gateway}/api/v1/jobToken/exchange
+//   Content-Type: application/json   body {"personal_token": "<PAT>"}
+//   → 200 { token|access_token, refresh_token, user_id, expires_in, ... }
+// 该实现用的是官方桌面客户端的整套 `X-QwenWork-*` 身份头；这里复用本仓
+// **已被真机验证过**的登录头组合（UA + Login-Version + 客户端身份六件套），
+// 若真机 403/400，第一嫌疑是这套头与它对不上（见 docs 的排查清单）。
+// ---------------------------------------------------------------------------
+
+/** PAT 登录用的请求头。PAT 本身**只在 body 里**，绝不进 URL/日志。 */
+function patHeaders() {
+  let client = {};
+  try { client = require('./cosy-sign').clientHeaders(); } catch (e) { client = {}; }
+  return {
+    ...client,
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    'User-Agent': c.USER_AGENT,
+    'X-Request-Id': crypto.randomUUID(),
+    'Login-Version': c.LOGIN_VERSION,
+  };
+}
+
+/** 错误文案脱敏：PAT 等同密码，任何路径下都不许出现在错误里（错误会进日志） */
+function redact(text, secret) {
+  const s = String(text == null ? '' : text);
+  const pat = String(secret || '');
+  return pat ? s.split(pat).join('***') : s;
+}
+
+/** 从响应体里取人类可读的原因（上游可能是 {code,message} 或 {error:{...}}） */
+function reasonOf(data) {
+  if (!data || typeof data !== 'object') return '';
+  const pick = (v) => (v && typeof v === 'object' ? String(v.message || v.code || '') : String(v || ''));
+  return String(pick(data.message) || pick(data.error) || pick(data.msg) || '').trim().slice(0, 160);
+}
+
+/**
+ * 用 PAT 换一份可续期凭证并落盘（复用 device flow 的 `finish`：拉用户信息、
+ * 补手机号、写账号池——登录后处理只此一份）。
+ *
+ * @param {string} personalToken 用户粘贴的 PAT
+ * @param {object} [deps] 仅测试注入：{ request, finish, genMachineId, jwtExp, now }
+ * @returns {Promise<{status:'ok', account:object} | {status:'error', error:string}>}
+ */
+async function exchangePat(personalToken, deps = {}) {
+  const pat = String(personalToken == null ? '' : personalToken).trim();
+  if (!pat) return { status: 'error', error: 'Personal Access Token（PAT）不能为空' };
+
+  const requestJson = deps.request || authStore.requestJson;
+  let agent = null;
+  try { agent = require('../proxy-agent').getAgentFor(null); } catch (e) { /* 代理配置坏：按直连 */ }
+
+  let r;
+  try {
+    r = await requestJson(
+      c.PAT_EXCHANGE_PATH, 'POST', { personal_token: pat }, patHeaders(), 20000,
+      agent ? { agent } : undefined,
+    );
+  } catch (e) {
+    return { status: 'error', error: redact(`PAT 换取失败（网络异常）: ${e.message}`, pat) };
+  }
+  const status = Number(r && r.status) || 0;
+  const data = r && r.data;
+  if (!(status >= 200 && status < 300)) {
+    if (status === 0) {
+      return { status: 'error', error: redact(`PAT 换取失败（网络异常）: ${String((r && r.raw) || '')}`, pat) };
+    }
+    const why = reasonOf(data)
+      || String((r && r.raw) || '').trim().slice(0, 160);
+    return {
+      status: 'error',
+      error: redact(`PAT 换取失败 HTTP ${status}${why ? `：${why}` : ''}`, pat),
+    };
+  }
+  if (!data || typeof data !== 'object') {
+    return {
+      status: 'error',
+      error: redact(`PAT 响应不是合法 JSON：${String((r && r.raw) || '').trim().slice(0, 120)}`, pat),
+    };
+  }
+  // 信封：有的实现把字段包一层 `data`
+  const body = (data.data && typeof data.data === 'object') ? data.data : data;
+  const token = String(body.token || body.access_token || body.device_token || '').trim();
+  if (!token) {
+    const why = reasonOf(body) || reasonOf(data);
+    return {
+      status: 'error',
+      error: redact(`PAT 响应缺少有效的访问令牌${why ? `（${why}）` : ''}`, pat),
+    };
+  }
+  // refresh_token 是**必需**的：`authStore.findUsable` 要求 access+refresh 双全，
+  // 缺了它落盘就是一个永远选不中的废号（比现在说清楚更糟）。
+  const refreshToken = String(body.refresh_token || body.refreshToken || '').trim();
+  if (!refreshToken) {
+    return {
+      status: 'error',
+      error: '换到了访问令牌，但响应里没有 refresh_token——该账号无法续期，未落盘',
+    };
+  }
+
+  const now = typeof deps.now === 'function' ? deps.now() : Date.now();
+  const jwtExp = deps.jwtExp || authStore.jwtExp;
+  const expiresInMs = Number.isFinite(Number(body.expires_in)) && Number(body.expires_in) > 0
+    ? Number(body.expires_in) * 1000 : null;
+  const expAt = body.expires_at || body.expiresAt;
+  const expMs = (typeof jwtExp === 'function' ? jwtExp(token) : null)
+    || (expAt ? Date.parse(expAt) : null)
+    || (expiresInMs ? now + expiresInMs : null);
+  const refreshExpAt = body.refresh_token_expires_at || body.refreshTokenExpiresAt;
+  const refreshExpMs = refreshExpAt ? Date.parse(refreshExpAt) : null;
+
+  const genMachineId = deps.genMachineId
+    || (typeof authStore.genMachineId === 'function' ? authStore.genMachineId : () => crypto.randomUUID());
+  const finishFn = deps.finish || finish;
+  const out = await finishFn({
+    accessToken: token,
+    refreshToken,
+    machineId: genMachineId(),
+    // 登录方式：排障时能回答「这个号是 PAT 来的还是浏览器授权来的」
+    loginMethod: 'pat',
+    ...(Number.isFinite(expMs) ? { expiresAt: expMs } : {}),
+    ...(Number.isFinite(refreshExpMs) ? { refreshExpiresAt: refreshExpMs } : {}),
+  });
+  if (out && out.status === 'error') {
+    return { ...out, error: redact(out.error, pat) };
+  }
+  return out;
+}
+
+module.exports = {
+  startFlow, pollFlow, finish, cancelFlow, generatePKCE, pending,
+  exchangePat, patHeaders,
+};

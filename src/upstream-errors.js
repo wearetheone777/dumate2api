@@ -143,6 +143,21 @@ const HARD_TEXT = /(余额|积分)[^\n]{0,8}(不足|耗尽|用完)|insufficient[
 const MODEL_TEXT = /model[^\n]{0,40}(not available|not found|not exist|unsupported|access_denied)|模型[^\n]{0,12}(不可用|不存在|不支持|无权访问|无权限)/i;
 
 /**
+ * 「这个模型对这个账号不可用」（换号或换模型才有救，账号本身健康）。
+ *
+ * P66 抽成函数：此前 classify 里内联 `MODEL_TEXT.test(message)`，而
+ * `index.isQuotaOrModel` 与模型矩阵各自写了一份更宽的正则——三份判据必然
+ * 漂移。**口径以本函数为准**：只认 403 + 模型文案（402 是额度、401/429 各有
+ * 自己的处置）。更宽的「不可用类」判定仍留在 `index.isQuotaOrModel`（它要
+ * 覆盖 402 与中文变体，用于「所有账号都失败时回 429」），两者不要混用。
+ */
+function isModelUnavailable(status, message) {
+  const st = Number(status) || 0;
+  if (st !== 403) return false;
+  return MODEL_TEXT.test(String(message == null ? '' : message));
+}
+
+/**
  * 内容审核拒绝（确定性拒绝，重试/换号都无用）。
  *
  * 词表取自 qoder2api-hub 源码 `_CONTENT_POLICY_MARKERS`（带现场日志：
@@ -498,7 +513,7 @@ function classifyCore(err) {
   // 403 分两种，顺序不能换：先说「这个模型不可用」（换模型就好），
   // 再说「这份凭证被拒」（要重登）。**两者都不该进熔断**——熔断意味着
   // 等一会儿会自愈，而这两类都不会（2026-11-16 修，见 isAuthReject 注释）。
-  if (status === 403 && MODEL_TEXT.test(message)) return { ...base, kind: 'model' };
+  if (isModelUnavailable(status, message)) return { ...base, kind: 'model' };
   // 403 + 正向凭证证据 → session_dead；裸 403 仍落下面的 breaker（语义未知不猜）
   if (isAuthReject(status, full)) return { ...base, kind: 'session_dead' };
   if (status === 0 || status >= 500 || status === 403) return { ...base, kind: 'breaker' };
@@ -527,6 +542,7 @@ module.exports = {
   payloadError, envelopeStatus, classify, isThrottle, throttleRetryMs, THROTTLE_TEXT,
   isDeterministic,
   isAuthReject, AUTH_REJECT_TEXT,
+  isModelUnavailable,
   isContentPolicy, CONTENT_POLICY_TEXT,
   QUEUE_TEXT,
   throttleMaxMs, queueThrottleCooldownMs,

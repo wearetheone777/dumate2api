@@ -8,6 +8,8 @@
 
 | 事项 | 现状与阻塞 | 入口 |
 |---|---|---|
+| **千问 PAT 登录真机验证（P66 ①，2026-12-31）** | 免浏览器的 PAT 登录已实现（`POST /api/v1/jobToken/exchange`，前端有入口、离线 10 项绿），但**端点/请求头/响应字段只核实到社区源码**（VVVVVVVILK/QwenWork2API），本仓**未真机调用过**。阻塞点：需要 owner 提供一枚真实 PAT（千问办公网页端生成）。拿到后跑一次管理端「用 PAT 登录」即可收口：成功则补真机记录，失败则先查请求头组合（现用 device flow 那套已验证的 `X-QwenWork-*`） | `src/qwenwork/login.js` 的 `exchangePat`；`docs/CHANNEL-QWENWORK.md`「PAT 登录」节 |
+| **确定性会话 UUID 的缓存收益量化（P66 ②）** | 稳定 `session_id` 已实现（默认关），但「稳定 id ⇒ 上游 Prompt Cache 命中率提升」只有社区证据（且社区验的是 MaaS 桌面会话，与本仓应用链路 SSE 端点不同源）。量化需成对的同前缀请求对比 usage 的缓存字段，**是计费请求**，留给 owner 决定是否跑 | `src/qwenwork/session-uuid.js`；`DUMATE_QWENWORK_STABLE_SESSION` |
 | **能力扩展池**（逐条单独立项，不在当前批次） | 视频分镜 / 首尾帧（`video_elements/async`）、MCP connector 写入侧：第一批 `checkin` + `claim_rewards`、第二批 `checkin-all` / `pool` / `schedule` 已落地（见「已收口」），**仅剩 `config`（`update_config`）为候选、按拍板不实现**；另有 IM 桥、记忆库、云端 Agent SSE、企业版（无企业账号无法验证）、新号福利/兑换码（ToS 风险，需单独决策） | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-7 |
 | **真实 `data/` 的账号加密迁移（P56，2026-12-30）** | 落盘加密已实现（五个账号文件走 `src/creds-crypto.js`，密钥 `data/.creds.key`），但**本轮不迁移真实 `data/`**：`GET /api/admin/creds/status` 看 `pendingMigration`，owner 确认后 `POST /api/admin/creds/migrate` 一次性加密（幂等、已加密跳过、坏文件如实报错不写）。**密钥文件必须与账号文件一起备份**——只拷账号文件没有密钥会解不开（会明确报错，不被当空库覆盖）。回收站 `*-accounts-trash.json` 仍明文，未在本批范围 | `src/creds-crypto.js`；`src/admin/routes/creds.js` |
 | **搭子双端签到的「多 300」真机复测（P45，2026-12-29）** | 双端签到已实现（网页端 + PC 端各出结果、按端记账，见 `docs/LANDING-2026-12-29-P45.md`），但真机验收当天两个账号两端都 `has_issued=true`：服务端 00:00 自动发一笔 500 分 `login_bonus`，对已领端补发 PC POST 余额差额为 0。**需在某端 `has_issued=false` 的日子**跑 `node test/probe-dumate-dual-checkin.js --yes` 记录两端 `totalPoints` 差额，确认社区所说「网页端 200 + PC 端 300」是否成立；若服务端恒自动发 500 且两端 claim 均 no-op，则双端收益是可观测性而非多加 300，**owner 2026-12-29 拍板：保留双端动作，每天两端各打一次**；等 `has_issued=false` 的日子复跑探针再定去留 | `src/dumate-web.js` 的 `pcLoginBonusInfo`/`pcClaimLoginBonus`；`test/probe-dumate-dual-checkin.js` |
@@ -58,6 +60,11 @@
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 
 ## 已收口（本文件登记，不再重复做）
+- **P66 · 千问办公三项差距补齐（2026-12-31，零真机请求）**：
+  ① **PAT 登录**（差距表 #14）：`login.exchangePat` + `POST /accounts/pat` + 账号页入口；缺 `refresh_token` 不落盘、错误文案脱敏 PAT。
+  ② **确定性会话 UUID**（#12，`DUMATE_QWENWORK_STABLE_SESSION` 默认关）：由 system+首条 user 的既有粘性种子 + 账号 id 推导 v4 UUID，多轮共享 Prompt Cache；关闭时逐字不变。
+  ③ **账号×模型矩阵 + 降级链**（#11）：成功自愈该格（`noteModelSuccess`）、矩阵可读（`modelMatrix` + `/status` 字段 + 只读卡片、`kind` 落盘）、模型降级链（`degrade.js`，默认关，仅「全账号模型不可用 + 一帧未下发」时换模型，事实进头/日志）。403 熔断本身已有、未改判据。
+  测试新增 46 项（PAT 10 / 会话 10 / 矩阵 8 / 降级 18），全量 `npm test` 3067 绿、`npm run verify` 69 脚本绿、`web` 构建过。**PAT 真机与会话缓存收益量化未做**，已在上方「等用户拍板 / 需真机授权」登记。详见 `docs/LANDING-2026-12-31-P66.md`。
 - **P65 · 时间戳/日期守卫残留收口（2026-12-31，六处，零真机请求）**：
   收 P32 §4 / P35 §4 登记未修的**高风险同类点**：① `records.dailySummary` 超界/坏时间戳跳过（原抛
   `RangeError` 让签到日历端点 500）；② `shouldCatchup`（keepalive / qoder / workbuddy）坏

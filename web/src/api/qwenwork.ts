@@ -289,6 +289,25 @@ export interface QwLoginSession {
   error?: string
 }
 
+/**
+ * 账号 × 模型不可用矩阵的一行（P66 ③）。
+ *
+ * 池里「某账号在某模型上的模型级阻挡」——`permission` 是上游明确说这个模型对
+ * 该账号不可用（换号/换模型才有救），`throttle` 是该模型在该账号上排队
+ * （稍后重试同一模型即可），`blocked` 是其余模型级占用。只含**生效中**的格子。
+ */
+export interface QwModelMatrixRow {
+  accountId: number | string
+  name: string
+  model: string
+  kind: 'permission' | 'throttle' | 'blocked'
+  reason: string
+  /** 解除时刻（毫秒时间戳） */
+  until: number
+  remainingMs: number
+  hits: number
+}
+
 /** 轮询取票的返回 */
 export interface QwLoginPoll {
   status: 'pending' | 'ok' | 'error'
@@ -361,6 +380,8 @@ export const qwenworkApi = {
     refreshExpiringSoon: boolean;
     /** ACP 链路上游实定档位（最近一次建会话的 extra_data.mode；无会话 null） */
     acpMode: string | null;
+    /** 账号 × 模型可用矩阵（P66 ③）：当前生效的模型级阻挡，空数组 = 没有 */
+    modelMatrix: QwModelMatrixRow[];
   }>('/qwenwork/status'),
   // 登录态详情（只读）
   login: () => client.get<QwLogin>('/qwenwork/account'),
@@ -388,6 +409,9 @@ export const qwenworkApi = {
   // A4：导入已有登录态（access/refresh/uid 三字段，refresh/uid 可选）
   importAccount: (data: { access: string; refresh?: string; uid?: string }) =>
     client.post<{ ok: boolean; account?: QwAccount }>('/qwenwork/accounts/import', data),
+  // P66 ①：PAT（个人访问令牌）登录，免浏览器。端点/字段核实自社区源码（未真机）
+  loginWithPat: (personalToken: string) =>
+    client.post<QwLoginPoll>('/qwenwork/accounts/pat', { personal_token: personalToken }, { timeout: 60000 }),
   // A5：单号换指纹（不换号、不换 token）
   rotateFingerprint: (id: string | number) =>
     client.post<{ ok: boolean; account?: QwAccount }>(`/qwenwork/accounts/${id}/rotate-fingerprint`),

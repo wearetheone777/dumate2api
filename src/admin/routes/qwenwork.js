@@ -839,6 +839,32 @@ const routes = [
       return sendJSON(res, 200, { ok: true, account: authStore.list().find((x) => x.id === rec.id) });
     },
   },
+  // ---- P66 ①（2026-12-31）：PAT（个人访问令牌）登录，免浏览器 ----
+  // 端点/字段核实自 VVVVVVVILK/QwenWork2API（未真机）。与 device flow 并存：
+  // 两条路最终都落到同一个 `login.finish`（拉用户信息 → 写账号池）。
+  {
+    method: 'POST',
+    path: '/accounts/pat',
+    handler: async ({ res, body }) => {
+      const pat = body && String(body.personal_token || body.pat || body.token || '').trim();
+      if (!pat) return sendJSON(res, 400, { error: '缺少 personal_token（PAT）' });
+      let r;
+      try {
+        r = await login.exchangePat(pat);
+      } catch (e) {
+        // exchangePat 自己会把网络/上游错误收成 {status:'error'}；走到这里是
+        // 未预期异常（落盘失败等）。**不回显 PAT**。
+        r = { status: 'error', error: `PAT 登录失败：${e.message}` };
+      }
+      // 审计：能回答「这个账号是怎么进来的」，不记 PAT 本身
+      if (r && r.status === 'ok') {
+        try {
+          require('../auth').audit('admin', 'qwenwork_login_pat', (r.account && r.account.id) || '', 'PAT 换票落盘');
+        } catch (e) { /* 审计失败不影响结果 */ }
+      }
+      return sendJSON(res, 200, r);
+    },
+  },
   // ---- A5（2026-11-27）：单号换指纹 ----
   // 一号一 machineId（登录时生成），风控排查时换指纹重试，不换号、不换 token。
   {
@@ -918,6 +944,10 @@ const routes = [
         error: st.error || '',
         accounts: st.accounts || 0,
         maas: st.maas || null,
+        // 账号 × 模型可用矩阵（P66 ③）：池里当前生效的模型级负缓存/排队。
+        // 空数组 = 没有「某号在某模型上被挡」的事实（不是「没查」）。
+        // 只加字段、不新造页面：账号页的「模型矩阵」卡片读它。
+        modelMatrix: st.modelMatrix || [],
         langfuse: (() => {
           try { return require('../../langfuse-export').meta(); } catch (e) { return { enabled: false, configured: false }; }
         })(),

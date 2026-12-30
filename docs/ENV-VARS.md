@@ -145,6 +145,9 @@
 | `DUMATE_QWENWORK_DAILY_PROTECT_THRESHOLD` | 未设（=0，不生效） | 每日积分保护的阈值（credits）。`0`/未设/非法值 = 保护不生效（社区实现默认 1.0，本仓刻意要求显式设置，避免「只开了开关」的部署被一个看不见的阈值判定） |
 | `DUMATE_QWENWORK_TURN_BILLING` | 未设（**默认开**） | MaaS 链路的**逐轮账单归因**：请求结束后异步 `GET https://qwenwork.cn/user/billings/sessions/{sid}/turns/{tid}/details`（2s/5s/10s 三次，取不到静默放弃），把 `transaction_amount`（带符号、0.0001 精度）写进 `data/qwenwork-credits.jsonl`（`source:'turn'`）。设 `0`/`off` 关闭。只对有换票会话（`session_id`）且非免费档的请求生效 |
 | `DUMATE_QWENWORK_TURN_BILLING_APP` | 未设（**关闭**） | 应用链路（`index.runOnce`）也改用逐轮账单归因。**真机已核实**应用链路自造的 `session_id`/`request_id` 能被同一账单接口命中（2026-12-30，-0.0011 credits）。打开后**替代**余额差值口径（同一 `req_id` 不写两条账）；未结算不记、不估算。主开关 `DUMATE_QWENWORK_TURN_BILLING` 仍须开着 |
+| `DUMATE_QWENWORK_STABLE_SESSION` | 未设（**关闭**） | P66 ②：客户端没给 `session_id` 时，由「system 全文 + 首条 user」的粘性种子 + 账号 id 推导**确定性 v4 UUID**（多轮共享上游 Prompt Cache）。关闭时回落到原来的 `crypto.randomUUID()`（每请求一个新会话，行为逐字不变）。显式 `payload.session_id` 永远优先。**现读 env**，改开关不必重启。缓存收益未真机量化（见 `docs/CHANNEL-QWENWORK.md`） |
+| `DUMATE_QWENWORK_MODEL_DEGRADE` | 未设（**关闭**） | P66 ③：开启**模型降级链**。仅当请求模型对**所有**候选账号都不可用（403「模型不可用」类；402 额度不算）且一帧都没下发给客户端时，按链自动换下一个模型。事实写入日志与 `X-QwenWork-Degraded` 响应头。关闭时行为逐字不变。**现读 env** |
+| `DUMATE_QWENWORK_MODEL_DEGRADE_CHAIN` | 未设（空 = 不生效） | 降级链配置，两种写法：`"pro:flash,flash:lite"`（边表，可传递展开）或 JSON `{"pro":["flash"]}`。模型名按上游键书写（别名会经 `chat.resolveModelKey` 归一）；单条链最多 5 环、自动去重防环、跳过管理端已禁用的模型。坏值/空链一律按「不生效」处理，不抛 |
 | `DUMATE_QWENWORK_MAAS_CRED` / `_CRED_WIN` | `%USERPROFILE%\.qwenworkcn\engine-maas-key.dat` | PowerShell 侧缓存文件路径覆盖（两个变量都认；`_CRED_WIN` 优先）。WSL 下要写 Windows 可见路径 |
 | `DUMATE_QWENWORK_LANGFUSE` / `DUMATE_LANGFUSE` | 未设（关闭） | 设 `1` 开启请求埋点导出到 Langfuse。需同时设 URL 与 KEY；失败吞掉，不影响网关 |
 | `DUMATE_LANGFUSE_QWENWORK_ONLY` | `1` | 默认只导 qwenwork 通道；设 `0` 导出全部通道 |
