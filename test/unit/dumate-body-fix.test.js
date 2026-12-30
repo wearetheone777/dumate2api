@@ -127,6 +127,20 @@ test('tool_calls.arguments 对象/空串 → 字符串；纯工具 assistant 轮
   assert.equal(body.messages[2].content, '你好', '有正文的 assistant 轮不动');
 });
 
+test('developer 角色归一为 system（搭子上游 400 unknown role developer）', () => {
+  const body = {
+    messages: [
+      { role: 'developer', content: 'be brief' },
+      { role: 'user', content: 'hi' },
+    ],
+  };
+  const r = fix.apply(body);
+  assert.equal(body.messages[0].role, 'system');
+  assert.equal(body.messages[1].role, 'user');
+  assert.equal(r.changed, true);
+  assert.equal(fix.apply(body).changed, false, '再次 apply 幂等');
+});
+
 test('消息侧 name 超 128 截断且带稳定哈希后缀；工具声明名不动', () => {
   const long1 = 'x'.repeat(200);
   const long2 = 'x'.repeat(199) + 'y';
