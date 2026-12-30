@@ -147,7 +147,7 @@ test('traework buildBody: 非 user 消息的图像 part 剥除', () => {
 
 // ---- 千问/Qoder 的 contentText 展开（COSY text 槽防 [object Object]）----
 
-test('qwenwork buildBody: 带图数组 content 展开为纯文本占位，不再 [object Object]', () => {
+test('qwenwork buildBody: 带图数组 content 走 imageUrls 透传，text 不含 base64（P60 P0-1）', () => {
   const qwen = require('../../src/qwenwork/chat');
   // 千问的签名是 buildBody(modelKey, payload)——参数顺序与 TRAE 相反
   const body = JSON.parse(qwen.buildBody('pro', {
@@ -160,8 +160,12 @@ test('qwenwork buildBody: 带图数组 content 展开为纯文本占位，不再
   const text = body.chat_context && body.chat_context.text;
   assert.strictEqual(typeof text, 'string');
   assert.ok(text.includes('图里是什么'));
-  assert.ok(text.includes('not supported by Qwen'));
+  // 2026-12-30 起不再降级成占位文本：图片进 imageUrls，且 messages[] 保持数组
+  assert.deepStrictEqual(body.chat_context.imageUrls, [`data:image/png;base64,${RED_PNG_B64}`]);
+  assert.ok(Array.isArray(body.messages[0].content), 'content 必须保持数组');
+  assert.strictEqual(body.messages[0].content[1].type, 'image_url');
   assert.ok(!text.includes('[object Object]'));
+  assert.ok(!text.includes('base64'), 'base64 不能塞进 chat_context.text');
 });
 
 test('qoder buildBody: 带图数组 content 展开为纯文本占位，不再 [object Object]', () => {

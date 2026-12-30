@@ -102,6 +102,10 @@
 | `DUMATE_DEVICE_ID_FILE` | 未设（**不读任何文件**） | 桌面 `device_id.json` 路径（P51 / G6）；`auto`/`desktop`/`default`/`1`/`true`/`on` = 平台默认位置（`0`/`false`/`off`/`no` = 关，不当相对路径） `%APPDATA%\qianfan-desktop-app\qianfan_desk_xdg\data\sts\device_id.json`（WSL 下探测 `/mnt/c/Users/*` 唯一命中；`DUMATE_USER_DATA_DIR` 优先于 `APPDATA`，与 `dumate-catalog` 同口径）。内容认 `{"device_id":"..."}` / JSON 字符串 / 纯文本；**读失败/坏 JSON/无有效字段一律静默回退虚拟设备**。默认不读是刻意的——自动读会让装了客户端的机器在用户不知情时变成「多账号同一设备身份」（见 `docs/LANDING-2026-12-30-P51.md` §2） |
 | `DUMATE_DESKTOP_VERSION` | `1.0.100` | 搭子 ASR `sessionToken` 请求的 `dumate-version` 头（桌面 console 形态；上游是否校验未实测） |
 | `DUMATE_DUMATE_BODY_DEDUPE` | 未设（关闭） | 设 `1` 开启搭子出站请求体无损去重（`src/body-slim.js`）：只折叠相邻逐字节相同的普通消息/连续重复 system；`tool`/`function`/带 `tool_calls` 的 assistant 永远豁免。默认关（重复消息有时是用户有意为之） |
+| `DUMATE_DUMATE_EXTRA_PARAMS` | 未设（关闭） | 设 `1/on/true/yes` 开启**搭子出站请求体的 `extra_parameters` 抬头**（G9，2026-12-30，`src/dumate-extra-params.js`）：在 body **顶层**加 `extra_parameters: { request_source, user_domain_id }`，值分别来自下面两个变量；**缺省不写该键**，两个都没配 = 什么都不加。只增这一个顶层键、与 body 里已有的同名对象合并（配置值优先）。仅 `needsModelMap`（搭子 chat）路径生效，直连四通道与 `qianfan/` 原生透传不受影响。**依据是开源实现（magpie-dumate-enterprise-neumate / magpie-dumate-plus），上游是否接受/需要该字段本仓未验证**（本轮零真实请求）；默认关＝行为逐字不变 |
+| `DUMATE_DUMATE_REQUEST_SOURCE` | 未设 | `extra_parameters.request_source` 的值（G9）；只在 `DUMATE_DUMATE_EXTRA_PARAMS` 开启时读，空白/非字符串忽略 |
+| `DUMATE_DUMATE_USER_DOMAIN_ID` | 未设 | `extra_parameters.user_domain_id` 的值（G9）；同上 |
+| `DUMATE_DUMATE_AUTO_NO_THINKING` | 未设（关闭） | 设 `1/on/true/yes` 开启**自动路由模型默认关思考**（G11，2026-12-30，`src/dumate-auto-nothink.js`）：对**映射后**为 `model-text` / `dm-auto-model/*` 且 body 里没有 `reasoning_effort` / `thinking` / `enable_thinking` 的搭子请求，补 `thinking:{type:'disabled'}` + `enable_thinking:false`（与 `dumate-reasoning` 的 `none` 档逐字同口径，不写 reasoning_effort）。客户端显式给了档位、指定模型（如 `glm-5`）、非搭子通道一律不动。**默认关**：省积分/降延迟是开源观察，但会改变用户预期的思考行为、可能影响质量；L1/L2 后端（kimi-k3 / qwen3.8-max）是否认这组开关未验证 |
 | `DUMATE_DUMATE_INFLIGHT_MAX` | `0`（= 池默认 4） | **搭子单号在途并发帽**（P1-1，消费点 `src/web-pool.js`）。上游暗改倍率时唯一可操作面是把消耗摊平、别让号被打爆（issue #32）；设 `1` = 单号串行。`0` 与未设同义（0 个在途名额是死锁）。面板「通道风控 → 搭子」优先于本变量 |
 | `DUMATE_DUMATE_MIN_INTERVAL_MS` | `0`（关） | 搭子单号**最小发射间隔**（ms）。判据是「上次被选中发射」的时刻（`pool.js` 的 `last_pick_at`，不是请求结束），所以约束的是节奏不是时长。**只约束新会话首轮**：带 exclude 的故障转移/换号轮完全不看它（否则两个号会变成「没有可用账号」）；且全部候选都在间隔内时**放宽一次照常给号**——搭子号少，硬拦会把「慢点发」变成用户看得见的 503。面板优先于本变量 |
 | （**没有** `DUMATE_DUMATE_REPAIR_RETRY`） | — | 不是遗漏：`retryMax` 喂的是 `src/repair.js` 的**播报修复重试**，而搭子链路（`web-pool.js` / `fallback-web.js`）里根本没有 repair 环节——已 grep 确认只有千问/TRAE/Qoder/WorkBuddy 四个 provider 在用。所以面板与 env 都不给这个旋钮（`throttle.KNOBS_BY_CHANNEL.dumate` 只有两条），设了也不读、写面板会被 strict 清洗拒绝。**将来若给搭子接上播报修复，再同时加旋钮 + 消费点 + 界面列**，别先留个空位 |
@@ -132,8 +136,13 @@
 | `DUMATE_QWENWORK_COSY_VERSION` | `1.1.71` | 千问的 cosy 版本（进 payload 与请求头，2026-10-31 对齐官方 1.4.0）。上游做版本门时可覆盖回退 |
 | `DUMATE_QWENWORK_IDE_VERSION` / `_RELEASE_VERSION` / `_BUILD` | `1.4.0` / `1.4.0-26102705` / `26102705` | 千问客户端身份（进 `X-QwenWork-*` 头）。release 与 build **必须成对改**（build 由 release 派生） |
 | `DUMATE_QWENWORK_OS_HEADERS` | 未设（发送） | 设 `0` 关闭 `X-QwenWork-*` 六个身份头（排障对照用） |
-| `DUMATE_QWENWORK_MAAS` | 未设（关闭） | 设 `1` 启用千问 MaaS 直连备选链路。默认走应用链路；凭证不可用时如实回落。Windows/WSL 凭证来自 `%USERPROFILE%\.qwenworkcn\engine-maas-key.dat` + `%APPDATA%\QwenWorkCN\Local State`（DPAPI + AES-256-GCM），只读取不修改 |
-| `DUMATE_QWENWORK_MAAS_BASE` | `https://api9.qwenwork.cn/v1` | MaaS 基址覆盖（缓存文件里的 `baseUrl` 优先） |
+| `DUMATE_QWENWORK_MAAS` | 未设（关闭） | 设 `1` 启用千问 MaaS 直连备选链路。默认走应用链路；凭证不可用时如实回落。凭证顺序：**账号 OAuth token → `POST /api/desktop-sessions` 换 2 小时票（跨平台，2026-12-30 P60 P1-⑥）** → 旧 DPAPI 文件（Windows/WSL：`%USERPROFILE%\.qwenworkcn\engine-maas-key.dat` + `%APPDATA%\QwenWorkCN\Local State`）→ 应用链路。关闭时绝不碰凭证 |
+| `DUMATE_QWENWORK_MAAS_MINT_ORIGIN` | `https://gateway.qwenwork.cn` | MaaS 换票 origin（`POST {origin}/api/desktop-sessions`）。国际版部署可设 `https://gateway.qwenwork.ai`（路径/字段核实自 magpie-qwenwork 0.4.0） |
+| `DUMATE_QWENWORK_MAAS_BASE` | `https://api9.qwenwork.cn/v1` | MaaS 基址覆盖（换票返回的 `base_url` 或缓存文件里的 `baseUrl` 优先） |
+| `DUMATE_QWENWORK_DYNAMIC_CATALOG` | 未设（**默认开**） | 动态模型目录 `GET /api/desktop/chat-modes`（TTL 10 分钟 / 超时 5 秒 / 失败回落静态表）。设 `0`/`off` 关闭；**现读 env**，改开关不必重启。CN 网关 2026-12-30 真机验证通过（16 条目，零积分） |
+| `DUMATE_QWENWORK_DAILY_PROTECT` | 未设（关闭） | 设 `1` 启用**每日积分保护**：账号 `daily` 余额 ≤ 阈值时，该账号整体暂停到次日 00:00（Asia/Shanghai），期间请求回 429 + `Retry-After`（可退避重试），保护不可再生的 longterm 充值包。**阈值必须另设且 > 0 才生效**；默认关时不读任何余额。仅影响对话请求（`index.send` 选号前 / MaaS 请求前），探针与只读接口不受影响。口径与实际差异见 `docs/CHANNEL-QWENWORK.md` |
+| `DUMATE_QWENWORK_DAILY_PROTECT_THRESHOLD` | 未设（=0，不生效） | 每日积分保护的阈值（credits）。`0`/未设/非法值 = 保护不生效（社区实现默认 1.0，本仓刻意要求显式设置，避免「只开了开关」的部署被一个看不见的阈值判定） |
+| `DUMATE_QWENWORK_TURN_BILLING` | 未设（**默认开**） | MaaS 链路的**逐轮账单归因**：请求结束后异步 `GET https://qwenwork.cn/user/billings/sessions/{sid}/turns/{tid}/details`（2s/5s/10s 三次，取不到静默放弃），把 `transaction_amount`（带符号、0.0001 精度）写进 `data/qwenwork-credits.jsonl`（`source:'turn'`）。设 `0`/`off` 关闭。只对有换票会话（`session_id`）且非免费档的请求生效 |
 | `DUMATE_QWENWORK_MAAS_CRED` / `_CRED_WIN` | `%USERPROFILE%\.qwenworkcn\engine-maas-key.dat` | PowerShell 侧缓存文件路径覆盖（两个变量都认；`_CRED_WIN` 优先）。WSL 下要写 Windows 可见路径 |
 | `DUMATE_QWENWORK_LANGFUSE` / `DUMATE_LANGFUSE` | 未设（关闭） | 设 `1` 开启请求埋点导出到 Langfuse。需同时设 URL 与 KEY；失败吞掉，不影响网关 |
 | `DUMATE_LANGFUSE_QWENWORK_ONLY` | `1` | 默认只导 qwenwork 通道；设 `0` 导出全部通道 |
@@ -234,8 +243,8 @@
   「`DUMATE_<通道大写>_<旋钮>`」动态拼接规则（所以下面会双写 DUMATE），而倍率监控是独立模块、
   自己直接读固定名。**两种命名并存是事实**，别去"统一"它们：throttle 那族是自动派生的
   （加通道不用改代码），监控这族是手写死的（六个变量各有语义，不值得为它建一套规则）。
-- **`--mcp-allow` 是命令行参数、不是环境变量**（P54，2026-12-30）：MCP 写工具授权**刻意只认启动参数**
-  （`node src/mcp-server.js --mcp --mcp-allow=checkin,rewards`），不读任何 env——env 会被宿主继承或
+- **`--mcp-allow` 是命令行参数、不是环境变量**（P54/P58，2026-12-30）：MCP 写工具授权**刻意只认启动参数**
+  （`node src/mcp-server.js --mcp --mcp-allow=checkin,rewards,checkin-all,pool,schedule`），不读任何 env——env 会被宿主继承或
   全局 shell 设置无意打开写面。所以本表没有、也不应该有 `DUMATE_MCP_ALLOW`；搜不到它不是缺口。
 
 ## 还没进这份表的变量（如实记缺口，不是遗漏的 bug）

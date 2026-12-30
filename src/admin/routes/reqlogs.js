@@ -48,6 +48,11 @@ function attachQwCredits(rows) {
       // 显示一排零和同一个标签。历史行里的字段仍在账本里（那是当时的真数据），
       // 只是不再通过接口透出。
       qw_total: c.total,
+      // 消耗口径（P61 ⑧-b）：'turn' = 上游逐轮账单明细接口的实测值（**精确**，
+      // 只有 MaaS 链路有），缺省 = 余额差值（应用链路）。免费档/未结算的行没有。
+      qw_source: c.source || null,
+      // 上游账单原值：带符号、0.0001 精度（turn 口径才有），便于核对
+      qw_turn_amount: c.transaction_amount != null ? c.transaction_amount : null,
       // 与相邻请求并发时差值可能含别人消耗，界面要标出来
       qw_concurrent: !!c.concurrent,
       // 请求结束后的余额快照，便于核对

@@ -26,6 +26,29 @@ function config() {
   return { ...alerts.defaults(), ...saved };
 }
 
+/**
+ * 校验并合并一份告警阈值 patch（纯校验 + 合并，不写盘）。
+ * 只认 `alerts.defaults()` 的键、值必须是非负数字；未知键**抛错**（MCP 严格
+ * 拒绝，不静默丢弃——静默丢键会让模型以为改成功了）。HTTP PUT 仍保持原有
+ * 「未知键丢弃」语义，先过滤再调 saveConfig。
+ */
+function previewConfig(patch = {}) {
+  const next = { ...config() };
+  for (const [k, v] of Object.entries(patch || {})) {
+    if (!(k in alerts.defaults())) throw new Error(`未知告警配置键: ${k}`);
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) throw new Error(`${k} 必须是非负数字`);
+    next[k] = n;
+  }
+  return next;
+}
+
+function saveConfig(patch = {}) {
+  const next = previewConfig(patch);
+  writeJSON(CONFIG_FILE, next);
+  return next;
+}
+
 function accountFacts() {
   const out = [];
   for (const channel of CHANNELS) {
@@ -164,8 +187,7 @@ const routes = [
         if (!Number.isFinite(n) || n < 0) return sendJSON(res, 400, { error: `${k} 必须是非负数字` });
         patch[k] = n;
       }
-      const next = { ...config(), ...patch };
-      writeJSON(CONFIG_FILE, next);
+      const next = saveConfig(patch);
       try { require('../auth').audit(user && user.username, 'alerts_config', '', JSON.stringify(patch)); } catch (e) { /* 审计不影响 */ }
       return sendJSON(res, 200, { ok: true, config: next });
     },
@@ -188,4 +210,4 @@ const routes = [
   },
 ];
 
-module.exports = { routes, facts, tick, schedule, stop };
+module.exports = { routes, facts, tick, schedule, stop, config, previewConfig, saveConfig };

@@ -63,17 +63,46 @@ light/high/extra_high，Trae2api-cn 实测 + 我们的协议实现对齐）—�
 现按 `cosy-sign.buildHeaders(sess, constants.MODELS_PATH, '', 'application/json')`
 重签（GET 空体签名，与 Qoder 的 queue/status 同一约定）。
 
-**千问的 `imageUrls` 槽定案（2026-10-31，别再试）**：body 里的 `chat_context.imageUrls`
-槽上游**不消费**——dataURL 数组、裸 base64、pro 档重试全部「看不到图片」。槽位存在
-（Buddy2api 也发 None）但纯文本才是有效载荷，占位文本方案维持。
+**千问的 `imageUrls` 槽：2026-10-31 的「不消费」定案已被 2026-12-30 推翻（P60 P0-1，同日真机验证）**。
+旧实验只做了半件事——把 dataURL 数组塞进 `chat_context.imageUrls`，正文仍被
+`contentText()` 塌成纯文本占位。社区实现（`FTZ-OPUS/qwenwork2api-vision` 的
+VISION.md、`VVVVVVVILK/QwenWork2API`）给出的一致结论是：上游要**同时**满足
+两个条件才看得到图——
 
-**原因已由客户端解包确认（2026-10-31，`docs/QWENWORK-CLIENT-1.4.0-ANALYSIS.md`）**：
-官方客户端构造这个对象时 **`imageUrls` 恒为 `null`**（`ydl()` 里写死），
-`text` 是唯一载荷。附件与图片走的是**另一条链路**：`barn` 预上传
+1. `chat_context.imageUrls` 非空（标注本轮有图）；
+2. `messages[].content` 保持**含 `image_url` 的数组**，不能塌成字符串。
+
+缺任何一条，模型都回复「我没有看到您上传的图片」。旧结论只满足了条件 1，
+条件 2 恰好被占位文本方案破坏，所以「看不到图」不是上游不支持，是**我们只
+发了一半**。
+
+**现在的实现（`src/qwenwork/vision.js`）**：
+
+- 四种来源统一归一成 OpenAI `image_url` part：OpenAI `{type:'image_url', image_url:{url}|'<url>'}`、
+  Anthropic `{type:'image', source:{type:'base64', media_type, data}|{type:'url', url}}`、
+  Google `inlineData` / `inline_data` / `fileData` / `file_data`、Responses `input_image`，
+  外加 DSH 的 `{type:'image', data, mimeType}` 形态。
+- **只取最后一条 user 消息的图**进 `imageUrls`（VISION.md 踩坑点①：历史图一并塞进去
+  会让模型反复分析旧图）。历史消息里的图像块仍留在 `messages` 里原样透传。
+- `chat_context.text` **只放文本段**，图片的 base64 一律不进 text。
+- 上游上限：单次 ≤32 张、单张 ≤1MiB、合计 ≤6MiB。超限在 `index.send()` **选号前**
+  回 400（`code: image_limit_exceeded`），不请求上游、不把客户端错误记成账号故障。
+  data URL 按 base64 长度换算字节（`dataUrlBytes`）；**外链 URL 只计数不校验字节**，
+  像素预算 2048×2048 **同样不校验**（要解 PNG/JPEG 头才有宽高，做不了就不假装做）。
+- **不按 `is_vl` 拦截**：目录里的能力位未必准（动态目录也失败过），原样透传由
+  上游决定——标错最多是上游回一句「看不到图」，拦截则会挡掉本来能用的模型。
+- **真机验证（2026-12-30，`qwen3.8-flash`，1 次请求）**：给一张纯手工绘制的
+  「7351」PNG，模型准确回 `7351`；`usage.prompt_tokens_details.image_tokens=72`
+  证明上游确实收了图（不是靠文本猜的）。
+
+**附件（非图片文件）仍走 barn + ACP，`file_uuid` 依旧拿不到**：`barn` 预上传
 （`POST /api/barn/v1/upload` → 分片 → 完成，拿到 `session_id`）→ **ACP 会话**
-（`wss://qwenwork.cn/api/chat-ws`）里用 `file_uuid` 引用，内容由
-`GET /api/oauth/files/{file_uuid}/content` 取。所以「千问不能收图」不是缺陷，
-是**这个端点上结构性地不可能**——要图片只有接 ACP（清单 P2-17）。
+（`wss://qwenwork.cn/api/chat-ws`）里用 `file_uuid` 引用。官方客户端构造
+`chat_context` 时 `imageUrls` 恒为 `null`（`ydl()` 里写死，2026-10-31 解包结论），
+**这不代表服务端忽略该字段**——那只是官方客户端自己的走法。图片输入现在不再
+依赖 barn/ACP（P60 P0-1 解除）；**普通附件**的 `file_uuid` 仍由 ACP 会话下发，
+HTTP 链路拿不到（见下文 `POST /v1/files/upload` 与 `docs/BACKLOG.md`）。
+
 同一份解包还确认了三个未接入端点（`/algo/api/v1/webSearch/oneSearch`、
 `/algo/api/v2/service/pro/imageSearch`、`/algo/api/v5/service/region/endpoints`）
 与版本漂移（`COSY_VERSION` 我们写 1.1.52，客户端 worker runtime 已是 1.1.71，
@@ -126,6 +155,78 @@ ACP WebSocket（Go 后端的 `/api/chat-ws`）的帧协议没有证据（二进�
 - **超限不是截断而是整轮失败**（400/502），所以客户端声明的 `model_context_window` 宁可小一点。
 - 输出侧 `max_tokens` 约束比搭子松：传 4000 实测能输出 7808，且自然收尾（`stop`）而非被截断。
 - 上游模型表（**2026-10-31 真机复核**——修复 `listModels` 签名 bug 后首次真正从上游拉通）：`pro`（高级）/ `flash`（标准）/ `qwen3.8-max-preview`（千问最强，已实测可用并补进 `FALLBACK_MODELS`）。社区项目（Buddy2api）提到的 `qwork-auto/advanced/ultimate` 在当前上游**不存在**。
+
+**`buildBody` 的显式上限（2026-12-30，P60 P0-2）**：`src/qwenwork/chat.js` 的
+`buildBody` 默认值从 `32000` 改为 **65536**，并按 `constants.MODEL_MAX_TOKENS`
+夹模型上限（当前 `glm-5.3 → 131072`；未登记模型按上游通用上限 131072）。
+客户端显式 `max_tokens`（或 OpenAI 新名 `max_completion_tokens`，两者同时给时
+前者优先）不超过上限照用、超过夹到上限；被夹时写 `out.maxTokens` 并打一行
+`[qwenwork] max_tokens … 已夹到 …`。**两条路径不要混**：经网关的请求先过
+`budget.resolveQwenMaxTokens`（下限 16384 / 默认 131072 / 上限 `CEIL`），
+`buildBody` 这一层兜的是 CLI / MCP / chatlab 这类绕过网关的进程内调用。
+客户端把 65536 当成「能写多长」的承诺，所以被夹的事实必须可见（`out.maxTokens`
++ 告警日志），不能静默改写。
+
+**`model@effort` 每请求选档（2026-12-30，P60 P0-3）**：`qwen/pro@high`
+按**最后一个 `@`** 拆，后缀大小写不敏感命中 `low|medium|high|xhigh` 才生效；
+其余 `@xxx` 整串当原模型名（**不报错**——含 `@` 的模型名不能被一个不认识的后缀
+打坏）。后缀覆盖 body 的 `reasoning_effort`；没有后缀时维持 body 原值。
+解析点在 `chat.resolveModelSpec` + `index.runOnce`——四个协议入口最终都经
+provider 走到这里，所以 OpenAI / Anthropic / Google / Responses 一致生效；
+`/v1/models` 列表不带后缀；请求日志的 `mapped_model` 记剥掉后缀的档位键，
+池的模型级负缓存也按它记（`pro@high` 与 `pro@low` 是同一个上游模型）。
+**Key 的 `model_allowlist` 是在解析后缀之前匹配的**：白名单里写 `qwen/pro`
+会拒绝 `qwen/pro@high`，要放行请写通配 `qwen/pro*`（与其它带修饰的模型名同口径）。
+
+**静态档位表刷新（2026-12-30，P60 P0-4）**：对照 magpie-qwenwork 0.4.0 的
+2026-12-25 上游目录快照，`FALLBACK_MODELS` 只**追加**、旧档一个不删。同日
+**CN 真机目录**（`GET /api/v2/model/list`，16 档）给出两处实锤：
+
+- 新增 `kimi-k3.2-flash`；
+- 上游键是 `step-5`（`step-5-preview` 已不在目录，预览名映射到 `step-5`）。
+
+另补 `minimax-m4`；`qwen3.8-max` **仍只有 preview 键**（别名保持原样）。快照里的 `gpt-6.1-sol`（Frontier）不在 CN 目录，按「不盲加」
+纪律**未收**。目录里 16 档 `is_vl` 全为 true、`price_factor` 0.1~2.4。
+
+**动态模型目录 `GET /api/desktop/chat-modes`（2026-12-30，P60 P1-⑤）**：
+`src/qwenwork/chat-modes.js` 用账号 OAuth token + `X-QwenWork-*` 桌面头拉目录，
+响应字段 `key` / `is_vl` / `is_reasoning` / `max_input_tokens` / `price_factor` /
+`format`（`openai/chat-completions` → `chat`，`anthropic/messages` → `messages`），
+**路径/请求头/响应字段已由 magpie-qwenwork 0.4.0 源码核实**（`constants.mjs`
+的 `CATALOG_PATH`、`http.mjs` 的 `desktopHeaders`、`catalog.mjs` 的
+`normalizeCatalog`）。纪律：
+
+- TTL 10 分钟、超时 5 秒、失败 60 秒内不重试；**只在 `/api/v2/model/list` 拉表后
+  后台刷新**（stale-while-revalidate），**不进对话请求路径**——`buildBody` 只
+  同步读缓存，目录慢/挂都不影响对话。
+- 成功时合并 `is_vl` / 上下文 / 倍率 / 协议 / `max_output_tokens`（若上游给）；
+  静态表永远兜底，**不往 /v1/models 新增目录独有的模型**（计划权限未知）。
+- 开关 `DUMATE_QWENWORK_DYNAMIC_CATALOG`，默认开、现读 env（改开关不用重启）。
+- **CN 网关真机验证通过（2026-12-30）**：同一账号拉成功，16 个条目，零积分。
+  目录里 `glm-5.3` 的 `is_vl` 为 `false`、`/api/v2/model/list` 却报 `true`——
+  两份目录能力位本就会不一致——所以 `isVlOf` **只采信 chat-modes 的 true**，
+  false 只用于展示层，绝不在元数据上把能传图的模型说成不能。响应里没有
+  `max_output_tokens`（`maxOutputOf` 如实返回 null，不编数字）。
+
+**MaaS 跨平台换票（2026-12-30，P60 P1-⑥）**：`src/qwenwork/maas.js` 不再只靠
+Windows DPAPI。凭证获取顺序：
+
+1. 账号 OAuth token → `POST {gateway}/api/desktop-sessions`（`Authorization: Bearer <accessToken>`
+   + `X-QwenWork-*` 桌面头，body `{}`）→ 响应 `access_token` / `base_url` /
+   `ttl_ms` / `expires_at_ms`，MaaS 基址是 `${base_url}/v1`。按账号内存缓存，
+   过期前 5 分钟重换，同账号单飞。
+2. 换票失败 → 回落旧的 DPAPI 文件读取（Windows/WSL 仍可用）。
+3. 两条都没有 → **回落应用链路**（`index.send`），不再整条通道 503。
+
+MaaS 返回 401/403 时**重换一次并重试一次**（只在下游还没收到帧时）；仍失败才
+抛出。MaaS 整体仍受 `DUMATE_QWENWORK_MAAS` 默认关保护——关闭时
+`resolveCredential()` 直接返回 null，不碰任何凭证。换票 origin 可用
+`DUMATE_QWENWORK_MAAS_MINT_ORIGIN` 覆盖（默认 `constants.GATEWAY`）。
+**CN 网关真机验证通过（2026-12-30，零积分）**：`POST /api/desktop-sessions`
+回 **HTTP 201**（不是 200——magpie 的 `fetchJson` 用 `res.ok` 收 2xx，本项目
+最初只认 200，真机上表现为「换票永远失败、白回落 DPAPI」，已改成 2xx）；
+响应 `access_token` 是 658 字符 JWT（不是任务底稿说的 `sk-mm` 前缀）、
+`base_url` = `https://api9.qwenwork.cn`（再拼 `/v1`）、`expires_at_ms` 有值。
 
 **千问通道必须给带工具的请求注入「执行纪律」**（`src/qwenwork/chat.js` 的 `withAgentDiscipline`）。
 千问上游是**对话型**产品，其脚手架鼓励「每完成一步汇报一句」；Codex 的 `AGENTS.md` 里也有同样的进度播报要求。两者叠加后模型会把播报当成一次完整回合：只输出 `进度：N/8｜下一步：写第 N 章` 就结束，**不调用任何工具**——Codex 收到「无工具调用」的回合即判定任务完成并退出，用户看到的就是「没按要求做完就退出」。**TRAE 通道同样会犯这个毛病**（2026-10-03 实测：139-141 续写任务在 15% 处播报即收工），所以 `src/traework/chat.js` 移植了同一份注入（`DUMATE_TRAEWORK_AGENT_DISCIPLINE=0` 关闭），与千问共用文本与判定口径。实测（2026-09-27，真实 Codex 会话 `01a0e205`，一次写 3 章小说）：
@@ -313,3 +414,101 @@ Buddy2api v2.2.17 的 `_adopt_official`」——**一条移植进来的自愈机
 离线验证：`test/unit/qwen-fusion.test.js`（写回 / RT 被改写不写 / 重读失败不写 /
 写回抛错仍返回 ok 且有日志 / invalid_grant 措辞走通全链路，共 5 项 exchange 兜底断言）
 + `test/unit/credential-retired.test.js`（`isRefreshRejected` 判据层）。
+
+## MaaS 链路的原生能力（2026-12-30，P61 ⑦）
+
+MaaS 直连（`DUMATE_QWENWORK_MAAS=1` → `src/qwenwork/maas.js`）本来就是标准 OpenAI
+兼容端点，但 P60 之前的出站体是「只放行 model/messages/stream/max_tokens/
+temperature/top_p/tools/tool_choice/response_format/stream_options」的白名单，
+于是**能力在网关上被削掉**，不是上游不支持：
+
+| 能力 | 之前 | 现在 | 依据 |
+|---|---|---|---|
+| 原生 `tools` → `tool_calls` | 透传（可用） | 同左 + 修聚合缺陷 | 2026-10-31 起四入口全部原生；P61 真机复验 |
+| `reasoning_content` | 透传（可用） | 同左 | 真机响应帧带该字段；三个翻译器已各自映射（Anthropic thinking / Responses reasoning / Google thought），本批**未改**翻译层 |
+| `usage` | 非流式有；**流式缺**（未要 include_usage） | 流式自动补 `stream_options:{include_usage:true}` | aiboujiang `bridge.js` 同款；真机流尾拿到完整 usage |
+| `reasoning_effort` / `模型@档位` | **被吞**（MaaS 上永远上游默认档） | 放行；`qwen/pro@high` 在 MaaS 同样生效 | P0-3 的「四协议一致」此前在 MaaS 断链 |
+| `stop` / `seed` / `presence_penalty` / `frequency_penalty` / `parallel_tool_calls` | 被吞 | 放行（`aiboujiang` 的 `DIRECT_FORWARD_FIELDS` 同集合） | 源码核实 |
+| `developer` 角色 | 原样发（上游不认） | 改写成 `system` | aiboujiang `buildDirectRequestBody` |
+| 图像输入 | 消息原样透传，**不校验上限** | 走 `vision.normalize` + `assertWithinLimits`（超限 400、不发上游） | P60 的 `vision.js`；MaaS 只是换条链路，没有理由绕过 |
+| 桌面会话头 | 只有 Authorization | `x-session-id` / `x-mm-client-request-id` / `x-mm-client-trace-id` / `x-mm-client-request-source` / `x-mm-device-type` | aiboujiang `buildMaasHeaders`、dd-luka `maasHeaders` |
+
+聚合缺陷（`aggregate()`）修了两处：
+
+1. 上游 `id` 被丢（恒 `''`）→ 保留；
+2. **没有 `index` 的整包 `tool_calls`**（上游偶尔在 SSE 里直接回完整 message）
+   旧实现按 `Number(tc.index) || 0` 全部落进 index 0，两个工具会被拼成一个。
+   现在：有 `index` 按 index 归并；无 index 但有 `id` 按 id 归并、新 id 开新槽。
+
+Gemini 协议不需要新翻译器：`src/google.js` 的 `googleToOpenAI` 已把 `contents`
+（含 `inlineData` 图片、`functionDeclarations`）翻成 OpenAI 形状，MaaS 回来后再由
+`openAIToGoogle` 翻成 `functionCall` / `thought`。离线用一条 Google 请求 →
+`maas.send` → `openAIToGoogle` 的回路锁住（`test/unit/qwen-maas-native.test.js`），
+Anthropic 回路同文件覆盖。**真机只做了一次 OpenAI 形状的图片请求**，Gemini 与
+Anthropic 形状没有真机跑（见 LANDING 的「未核实」）。
+
+## 额度三桶与每日积分保护（2026-12-30，P61 ⑧-a）
+
+**三桶是推导，不是上游字段。** `/user/wallets` 只给三个总额与
+`active_wallets.wallets[]`（`balance` + `valid_to`）。桶与到期时刻的对应关系按
+`valid_to - now` 归类（口径与 thelazylancer/cpa-qwenwork 的 `quota.go` 一致）：
+**≤36 小时 → daily、≤35 天 → 30d、其余 → longterm**，各取最早。实现
+`src/qwenwork/wallet-buckets.js`（纯函数，时区固定 UTC+8）。
+
+- 没有真实每日批次时 `dailyResetAt` 给「次日 00:00（Asia/Shanghai）」兜底；
+  **`dailyWindowActive` 才是「有每日额度」的判据**（每天 0 点是约定，不是到账）。
+- `credits.fetchWallets` 增加 `buckets` / `dailyResetAt` / `monthlyResetAt` /
+  `longtermExpiresAt` / `dailyWindowActive`；坏读（余额未知）仍是 `null`，绝不补 0。
+- 管理端 `/api/admin/qwenwork/credits` 的账号行原样透出这些字段，并加
+  `dailyProtect: {enabled, switched, threshold}`。**不加顶层 `daily` 列**：
+  2026-11-02「上游停发每日额度、界面别放一张恒 0 的卡」的定案仍然成立
+  （`verify-qwen-daily-aggregate.js` 锁着它）。
+
+**每日积分保护**（`src/qwenwork/protect.js`，默认关）：
+
+| 项 | 本仓 | 社区（cpa-qwenwork） |
+|---|---|---|
+| 开关 | `DUMATE_QWENWORK_DAILY_PROTECT=1` | `daily_credit_protection`（默认 false） |
+| 阈值 | `DUMATE_QWENWORK_DAILY_PROTECT_THRESHOLD`，**必须 > 0** | `daily_credit_reserve`（默认 1.0） |
+| 判据 | daily ≤ 阈值 **且（longterm>0 或 `dailyWindowActive`）** | daily ≤ reserve 即拦 |
+| 范围 | 该账号的**所有模型**（不豁免免费档） | 同左（她的实现没有模型维度） |
+| 处置 | 剔出候选；全被剔时 429 + `Retry-After`（`rateLimitSource='gateway'`）；MaaS 链路回落应用链路 | 429 + Retry-After（最少 60s），到 `nextCSTDayStart` |
+| 失败 | fail-open（余额读不到就放行） | 快照错误不拦 |
+
+两处刻意偏离的理由（都写在 `protect.js` 文件头）：
+
+1. **阈值必须显式设 > 0**。社区默认 1.0 意味着「只开开关」就按一个用户看不见的
+   数字判定；本仓宁可多一步配置。
+2. **必须有可保护的对象**。真机账号现状是 `daily=0 / monthly=777.87 / longterm=0`
+   （2026-12-30），照抄社区口径会把整条通道永久封到次日**却什么也没保护**。
+   `daily<=阈值` 只是在「有钱会被烧」时才有意义。
+
+保护在 `index.send` 的选号前生效（`opts.probe` 跳过），MaaS 链路在 `maas.send`
+发请求前检查、命中即回落应用链路（那边可能还有没被保护的号）。
+
+## 逐轮账单归因（2026-12-30，P61 ⑧-b）
+
+`data/qwenwork-credits.jsonl` 原本只有「相邻两次余额差值」一种口径，在并发/同账号
+混流量时只能标 `concurrent`。MaaS 链路现在能拿到**精确到单轮**的账单：
+
+```
+GET https://qwenwork.cn/user/billings/sessions/{session_id}/turns/{turn_id}/details
+Authorization: Bearer <账号 OAuth token>
+User-Agent: QwenWork/<版本> (Windows; x64)   x-client-source: desktop   x-mule-language: zh-CN
+→ { data: { transaction_amount: -0.0056, details: [{ amount: -0.0056, ... }] } }
+```
+
+- `session_id`：`POST /api/desktop-sessions` 里我们传的（响应回显）；换票时生成、
+  与 T2 票一起缓存（默认 2 小时，过期前 5 分钟重换 → 新会话 id）。
+- `turn_id`：本轮 chat 请求的 `x-mm-client-request-id`（我们自己生成）。dd-luka
+  的实现里同一用户轮次内多次模型请求复用一个 id；本仓一个 HTTP 请求一个 id
+  （与 aiboujiang 的 `fetchTurnCredit` 一致），账单粒度因此是「一次网关请求」。
+- 判据：`404` / `details: []` / 正数 = 还没算完；**负数 = 实扣**（dd-luka 的
+  `billing.ts` 与 aiboujiang 的 `fetchTurnCredit` 一致）。`0 + details 非空`
+  记 0（确实没扣）。
+- 轮询：2s / 5s / 10s 三次（≈10 秒）。一开始那几秒上游常常 404，不是错误。
+- 落账：`source:'turn'`、`total=|transaction_amount|`、`transaction_amount` 原值
+  （带符号、0.0001 精度）、`turn_id` / `session_id` / 账号；请求日志接口新增
+  `qw_source` / `qw_turn_amount`，按 `req_id` 与埋点配对。
+- 边界：**应用链路没有接**（它的 `session_id` 不是桌面会话，账单归属未核实）；
+  免费档不查（上游不出账单行）；失败/超时静默（旁路观测）。

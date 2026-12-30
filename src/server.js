@@ -18,6 +18,10 @@ const dumateCaps = require('./dumate-caps');
 // reasoning_effort 接回来，但只对同后端的白名单模型、且只认四档。
 // 未命中的行为与改造前完全一致（见文件头三个边界）。
 const dumateReasoning = require('./dumate-reasoning');
+// G9 + G11（2026-12-30）：搭子出站请求体的两个**默认关**的可选抬头
+// （extra_parameters / 自动路由默认关思考）。只对 needsModelMap 路径生效，
+// 且必须在 dumateReasoning.apply 之前调用（它要看客户端是否显式给过档位）。
+const dumateOutboundOptions = require('./dumate-outbound-options');
 const promptGuard = require('./prompt-guard');
 const media = require('./media');
 // P46（2026-12-29）：OpenAI 标准 /v1/images/edits（multipart 参考图生图）
@@ -2491,6 +2495,9 @@ async function handleOpenAIChat(req, res) {
   if (route.target.needsModelMap) {
     reqBody.model = mapModel(route.model, { catalog: catalogLink() });
     req._mappedModel = reqBody.model;
+    // G9/G11 可选抬头（默认关）：必须在 dumateReasoning.apply 之前——
+    // auto-nothink 要判客户端是否显式给过档位，而它会把不认识的档位剥掉。
+    dumateOutboundOptions.apply(reqBody, route);
     // 思考档位：本路径是「最小干预透传」，所以白名单外**不剥**（传什么发什么，
     // 与改造前一致）；白名单内按搭子的四档归一化，含显式 thinking 开关。
     dumateReasoning.apply(reqBody, { mappedModel: reqBody.model, stripUnsupported: false });
@@ -2887,6 +2894,8 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
   if (route.target.needsModelMap) {
     openaiReq.model = mapModel(route.model, { catalog: catalogLink() });
     req._mappedModel = openaiReq.model;
+    // G9/G11 可选抬头（默认关）：在 thinking 归一化之前（见 OpenAI 分支同款注释）
+    dumateOutboundOptions.apply(openaiReq, route);
     // 思考档位同 chat 路径：透传语义，白名单外不剥；白名单内归一化
     dumateReasoning.apply(openaiReq, { mappedModel: openaiReq.model, stripUnsupported: false });
   } else {
@@ -3048,6 +3057,8 @@ async function handleOpenAIResponses(req, res) {
   if (route.target.needsModelMap) {
     openaiReq.model = mapModel(route.model, { catalog: catalogLink() });
     req._mappedModel = openaiReq.model;
+    // G9/G11 可选抬头（默认关）：在 thinking 归一化之前（见 OpenAI 分支同款注释）
+    dumateOutboundOptions.apply(openaiReq, route);
     // 思考档位：翻译层产出的是 reasoning_effort。白名单模型按搭子四档归一化
     // （含显式 thinking 开关）；其余模型仍剥掉——翻译层加的字段不进云端，
     // 与 2026-10-30 起的既有行为一致。
@@ -3201,6 +3212,8 @@ async function handleAnthropicMessages(req, res) {
   if (route.target.needsModelMap) {
     openaiReq.model = mapModel(route.model, { catalog: catalogLink() });
     req._mappedModel = openaiReq.model;
+    // G9/G11 可选抬头（默认关）：在 thinking 归一化之前（见 OpenAI 分支同款注释）
+    dumateOutboundOptions.apply(openaiReq, route);
     // 思考档位：anthropicToOpenAI 已把 thinking.effort / budget_tokens 区间
     // 翻成 reasoning_effort（见 effort-passthrough 单测）。白名单模型按搭子
     // 四档归一化；其余仍剥掉，与既有行为一致。

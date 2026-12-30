@@ -174,6 +174,7 @@
 | `node --test test/unit/qoder-retry-pool-accounting.test.js` | Qoder 瞬时重试池记账（P8 批 E 项，3 项）：`pickRetryCandidate` 守在途帽（cap=1 占满返回 null）、命中即 acquire/release 归零、冷却不禁但白名单生效；源码守卫 qoder/index.js 走 `pickRetryCandidate` 不再手工构造未 acquire 的 sel |
 | `node --test test/unit/p48-auth-upload.test.js` | 上传 auth.json 导入 + 桌面自动同步（P48，10 项）：`profilesFromAuth` 加密/明文两形态；`/accounts/import-auth` 同 bceAccountId created→unchanged→updated 且数量不变；7 类错误 code（missing/bad json/no key/bad key length/wrong key/not_bce/404 profileId）；响应与审计不含 BDUSS 字面量或 key base64（含 `cookieSummary.has_bduss` 必须是 boolean）；路由器真 HTTP 401/200/413；`desktop-auth-sync` 默认关零动作、mtime 未变 skip、mtime 变才更新同账号、未知账号不新建、失败不推进 mtime。**改 `src/auth-import.js` / `src/desktop-auth-sync.js` / `src/admin/routes/accounts-import.js` 或 `accounts.cookieSummary` 先跑它** |
 | `node --test test/unit/mcp-write-tools.test.js` | MCP 写入侧第一批（P54，18 项，全离线打桩零上游）：`parseAllowlist` 默认只读/合法/未知 token 抛错/重复空白容错/`--mcp-allow=` 只读/未知 `--mcp-*` 抛错；默认 `tools/list` 仍三项且 `tools/call` 写工具回 `write_tool_disabled` 并落审计；启用后 `checkin`/`claim_rewards` 才出现；`checkin` 成功白名单整形（不透传 `info`/cookie）、已签 `points_delta:null`、`unknown_account`/`invalid_args` 不打上游、上游 410105 回 `error_code:410105` + 审计 `upstream_410105`、内部异常只回通用文案；`claim_rewards` 成功（`manual` 不算失败）、`invalid_kinds` 不打上游、单类时另一类 `null`、`unknown_account`；`get_status` 带 `id` 且无 cookie/uid；审计成功与失败各留一行（`actor='mcp'`、detail 无凭证）；子进程 stdio 冒烟（initialize→tools/list→tools/call）与未知 token 非零退出；只读模式 require 闭包不含 `admin/`、`records`、`dumate-rewards`。**改 `src/mcp-server.js` 的 allowlist/写工具/审计先跑它** |
+| `node --test test/unit/mcp-write-tools-batch2.test.js` | MCP 写入侧第二批（P58，16 项，全离线打桩零上游）：`checkin-all`/`pool`/`schedule` 被接受而 `config`（update_config）**仍是未知 token**（启动失败、无该工具）；默认 `tools/list` 逐字不变、三个 token 各注册自己那组工具；未启用直接调用回 `write_tool_disabled` 且不执行；`doCheckinAll`/`doRewardsAll` 并发 ≤4 且单条 reject 不拖垮整批、`manual` 单独计数；`checkin_all` 两批各写一行审计、输出只含 `id/name/ok/error`（无 cookie/uid）；`pool_control` 缺 confirm 回 `confirm_required`、非法 action 回 `invalid_action`、只接受单账号（无 all）、**freeze 时长钳到 `FREEZE_MAX_MS`（24h）**、balance 成功写回池与账号记录/失败回 `upstream_error`；`get_schedule` 只读落盘配置且成功不写审计；`set_schedule` 对一切含 rate+monitor 的参数回 `rate_monitor_not_allowed` 且一条不写、三节先全量校验再写（任一非法不部分写盘）；`run_keepalive` 单飞；子进程 `--mcp-allow=checkin-all,pool,schedule` 全通与 `config` 启动失败。**改第二批写工具 / `keepalive`/`autotask` 的 `previewConfig`·`writeConfigFile` 先跑它** |
 
 ## 千问
 
@@ -200,6 +201,10 @@
 |---|---|
 | `node --test test/unit/repair-gate.test.js` | 共享模块（11 项）：判据、配置、追加修复指令、标准 OpenAI chunk 缓冲门 |
 | `node test/verify-qwen-repair.js` | 千问侧 36 项 |
+| `node --test test/unit/qwen-vision.test.js` | 千问识图透传（P60 P0-1，14 项）：四种来源归一成 `image_url`、`imageUrls` 只取最后一条 user、content 数组不被拍平 / text 不含 base64、32 张 / 1MiB / 6MiB 上限 400、外链只计数。改 `src/qwenwork/vision.js` 或 `buildBody` 的图像分支先跑它 |
+| `node --test test/unit/qwen-model-spec.test.js` | `model@effort` 后缀与 max_tokens（P60 P0-2/P0-3，10 项）：四档生效/未知后缀不报错、后缀覆盖 `reasoning_effort`、mapped_model 去后缀、默认 65536、glm-5.3 夹到 131072、`max_completion_tokens` 用法。改共享模型解析点或预算默认值先跑它 |
+| `node --test test/unit/qwen-catalog-dynamic.test.js` | 动态目录 `GET /api/desktop/chat-modes`（P60 P1-⑤，9 项）：字段归一/去重、合并静态行、失败回落且记 lastError、TTL 与 SWR、Bearer + 桌面头。改 `src/qwenwork/chat-modes.js` 先跑它 |
+| `node --test test/unit/qwen-maas-mint.test.js` | MaaS 跨平台换票（P60 P1-⑥，9 项）：换票/缓存/过期前 5 分钟重换、401 重换一次并重试、回落 DPAPI 文件、两条都失败回落应用链路、meta 不泄露 key。改 `src/qwenwork/maas.js` 先跑它 |
 | `node test/verify-qoder-repair.js` | Qoder 侧 36 项 |
 | `node test/verify-workbuddy-repair.js` | WorkBuddy 侧 39 项（2026-11-04） |
 

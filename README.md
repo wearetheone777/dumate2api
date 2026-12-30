@@ -27,7 +27,7 @@ Claude Code ──── Anthropic ────────┼──→ DuMate2A
 
 ## 特性
 
-- **三协议 + Responses** —— OpenAI / Anthropic / Google 全覆盖，含 Codex CLI 0.155+ 只认的 `responses` 线格式；流式输出、原生工具调用、缓存命中用量全链路保真。图像输入**按通道不同**（一句「全链路保真」概括不住）：搭子 / TRAE 主链路 / WorkBuddy 走标准 `image_url` 透传，Qoder 转成它自己的 `imageUrls` dataURL 数组，千问办公只落到文本占位（上游 text 槽不收图）
+- **三协议 + Responses** —— OpenAI / Anthropic / Google 全覆盖，含 Codex CLI 0.155+ 只认的 `responses` 线格式；流式输出、原生工具调用、缓存命中用量全链路保真。图像输入**按通道不同**（一句「全链路保真」概括不住）：搭子 / TRAE 主链路 / WorkBuddy 走标准 `image_url` 透传；**千问办公同样透传图片**（网关自动把各家图像块归一成 `image_url`，并同时填 `chat_context.imageUrls`——上游两个条件缺一不可，见 `src/qwenwork/vision.js`）；Qoder 转成它自己的 `imageUrls` dataURL 数组
 - **五通道前缀分流** —— 靠模型名前缀显式路由，未知前缀直接 400，不静默回落；另有 `qianfan/` 千帆原生透传（唯一支持 JSON mode 的端点）、`qwen-acp/` 千问 ACP 会话、`traebao/` TRAE 宝链路、`dm-auto-model/` 搭子自动三档
 - **零客户端依赖** —— 五条通道凭证均自持；千问与 Qoder 的签名是纯本地算法，WorkBuddy 的浏览器只是授权面，都不需要官方客户端常驻
 - **网关零第三方依赖** —— 只用 Node 内置模块（`playwright-core` 仅管理端浏览器登录器使用）
@@ -42,7 +42,7 @@ Claude Code ──── Anthropic ────────┼──→ DuMate2A
 **方式一：下载发行包（推荐）**——[Releases](https://github.com/wearetheone777/dumate2api/releases) 里的 `dumate2api-v<版本>.zip` 解压即跑，只需本机有 **Node 18+**（前端已构建、唯一运行期依赖 `playwright-core` 已打进包，不需要 git / pnpm）：
 
 ```bash
-unzip dumate2api-v2.5.7.zip && cd dumate2api-v2.5.7
+unzip dumate2api-v2.5.8.zip && cd dumate2api-v2.5.8
 ./start.sh              # macOS / Linux（Windows 双击 start.bat）
 ```
 
@@ -125,16 +125,22 @@ pnpm cli "问题"            # CLI 单次问答；不带参数进交互式 REPL
 }
 ```
 
-本版写能力两个 token（都是**单账号、幂等、不碰凭证**）：
+写能力按 token 分组（`checkin` / `rewards` 单账号、幂等、不碰凭证）：
 
 | token | 工具 | 作用 |
 |---|---|---|
 | `checkin` | `checkin` | 单个账号双端签到（`{account: <id>}`，`id` 来自 `get_status` 的 `accounts[].id`） |
 | `rewards` | `claim_rewards` | 单个账号每日奖励（`{account, kinds?: ["share","newbie"]}`；新手引导需用户先选偏好时返回 `state:"manual"`，不算失败） |
+| `checkin-all` | `checkin_all` | 一键签到**所有启用账号**并接着一键领每日奖励；每批并发上限 4、逐条兜底，返回逐账号 `{id,name,ok,error}` |
+| `pool` | `pool_control` | 单账号池运维：`freeze`（时长**钳到 ≤24h**）/ `revive` / `pause` / `resume` / `balance`（打上游刷新余额）。**必须 `confirm:true`**；不提供 all |
+| `schedule` | `get_schedule` / `set_schedule` / `run_keepalive` | 读排程、改保活/自动签到/告警的开关与时刻（`set_schedule` 需 `confirm:true`）、触发一轮保活。**倍率监控 `dumate-rate-monitor` 只读展示，任何设置它的参数都会被拒（`rate_monitor_not_allowed`）** |
 
-写工具成功与失败都写 `data/admin-audit.jsonl`（`actor='mcp'`、`action='mcp_*'`），可在管理端
-「审计日志」按 `actor=mcp` 回看；返回值只给白名单字段，凭证/uid/cookie 不会进入模型上下文。
-`pool` / `config` / `schedule` 等候选能力尚未实现，传这些 token 会启动失败。
+- **确认字段 `confirm:true` 只是防误触，不是授权**；授权只认启动参数里的 token。
+- `schedule` 写的是**共享配置文件**：MCP 进程不持有定时器（排程只由管理端进程持有，见 `src/boot.js`），
+  因此**改动在管理端下次启动时生效**——管理端目前没有对这几个文件的 mtime 热加载。
+- `config`（`update_config`）**刻意不实现**，传这个 token 仍然启动失败。
+- 写工具成功与失败都写 `data/admin-audit.jsonl`（`actor='mcp'`、`action='mcp_*'`），可在管理端
+  「审计日志」按 `actor=mcp` 回看；返回值只给白名单字段，凭证/uid/cookie 不会进入模型上下文。
 
 ## Docker 部署
 
@@ -318,6 +324,7 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 | `DUMATE_METRICS_TOKEN` | 未设 | 设了才要求 `/api/admin/metrics` 带 `Bearer <token>` |
 | `DUMATE_INFO_KEEPALIVE_NONSTREAM` | 未设（关） | 非流式 1xx（102 Processing）保活开关：**只有显式 `1/on/true/yes` 才开**，未设置 / 空值 / `0/off/false/no` / 任何非法值一律关（fail-safe）。默认关的原因：python 的 http.client → urllib3 → requests 栈会把 102 当最终响应，200~300ms 返回空正文（P23 实测，owner 2026-12-27 拍板改关）；流式不受它管。相关旋钮：`DUMATE_INFO_KEEPALIVE_MS`（默认 5000）、`DUMATE_INFO_KEEPALIVE_GRACE_MS`（非流式延迟窗口，默认 3000）、`DUMATE_GOOGLE_KEEPALIVE_MS`（直连 Google，默认 5000） |
 | `DUMATE_DESENSITIZE` / `DUMATE_TOOL_OUTPUT_CAP` | 未设（关） | 出站提示词合规词脱敏 / 超大工具输出截断（都只对搭子路径生效） |
+| `DUMATE_DUMATE_EXTRA_PARAMS` / `DUMATE_DUMATE_AUTO_NO_THINKING` | 未设（关） | 搭子出站请求体的两个可选抬头（P59）：前者配合 `DUMATE_DUMATE_REQUEST_SOURCE` / `DUMATE_DUMATE_USER_DOMAIN_ID` 往 body 顶层加 `extra_parameters`（上游是否认未验证）；后者对自动路由模型（`model-text` / `dm-auto-model/*`）在客户端没给档位时补 `thinking:{type:'disabled'}`（省积分、降延迟，但可能影响质量）。都只对搭子通道生效 |
 | `DUMATE_LANGFUSE` / `_URL` / `_KEY` | 未设（关） | 请求埋点导出到 Langfuse（失败吞掉，不影响转发） |
 
 > 完整列表（近 100 项，含每项的依据与联动关系）见 [CLAUDE.md](CLAUDE.md) 的「环境变量」节。`DUMATE_REQUIRE_KEY` 是已废除的死变量（鉴权恒开），真实开关就是 `DUMATE2API_KEY` 本身。

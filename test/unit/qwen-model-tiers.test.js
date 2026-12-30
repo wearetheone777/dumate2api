@@ -37,8 +37,10 @@ test('关键映射方向正确（对外名 → 上游档位键）', () => {
   assert.strictEqual(c.MODEL_ALIASES.auto, 'pro');
   assert.strictEqual(c.MODEL_ALIASES['qwork-advanced'], 'pro');
   assert.strictEqual(c.MODEL_ALIASES['qwork-auto'], 'pro');
-  // qmodel_latest 被挡 → 预览档承接
+  // qmodel_latest 被挡 → 预览档承接（2026-12-30 CN 目录仍只有 preview 键）
   assert.strictEqual(c.MODEL_ALIASES['qwen3.8-max'], 'qwen3.8-max-preview');
+  // 2026-12-30 CN 目录：上游键是 step-5，预览名映射过去
+  assert.strictEqual(c.MODEL_ALIASES['step-5-preview'], 'step-5');
   // 官方标签四档
   assert.strictEqual(c.MODEL_ALIASES['qwenwork-lite'], 'lite');
   assert.strictEqual(c.MODEL_ALIASES['qwenwork-standard'], 'flash'); // standard 键被挡

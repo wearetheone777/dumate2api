@@ -18,21 +18,27 @@
 //   node src/mcp-server.js --mcp                                   MCP stdio 模式（只读，现状不变）
 //   node src/mcp-server.js --mcp --mcp-allow=checkin               开启单账号签到
 //   node src/mcp-server.js --mcp --mcp-allow=checkin,rewards       开启第一批全部写工具
+//   node src/mcp-server.js --mcp --mcp-allow=checkin-all,pool,schedule  第二批全部
 //   node src/mcp-server.js cli "问题"                               单次问答（可接管道）
 //   node src/mcp-server.js cli                                      交互式 REPL
 //
-// 写工具权限（P54，2026-12-30；设计稿 docs/DESIGN-MCP-WRITE-2026-12-30.md）：
+// 写工具权限（P54/P58，2026-12-30；设计稿 docs/DESIGN-MCP-WRITE-2026-12-30.md）：
 //   默认**只读**——不带 --mcp-allow 时 tools/list 与历史逐字一致，写工具**根本不注册**。
 //   授权只认启动参数 --mcp-allow（不读环境变量；未知/拼错 token 启动即失败，避免
 //   「以为开了其实没开」）。写工具成功与失败都落 data/admin-audit.jsonl
 //   （actor='mcp'、action='mcp_*'），管理端既有审计页即可回看，不新增读接口。
 //   返回值只给白名单字段——不透传上游原始对象，凭证/uid/cookie 永不出现。
+//
+// 能力表（第二批 P58）：`checkin-all` → checkin_all；`pool` → pool_control（confirm+冻结钳制）；
+//   `schedule` → get_schedule / set_schedule / run_keepalive（变更类需 confirm，倍率监控不可改）；
+//   `config`（update_config）**刻意不实现**，仍是未知 token。排程类工具只写共享配置文件、
+//   不在 MCP 进程里架定时器（排程只由管理端进程持有，详见 docs/LANDING-2026-12-30-P58.md）。
 const readline = require('readline');
 const pool = require('./web-pool');
 const modelmap = require('./modelmap');
 const { resolveMaxTokens } = require('./budget');
 
-const SERVER_INFO = { name: 'dumate2api-mcp', version: '1.1.0' };
+const SERVER_INFO = { name: 'dumate2api-mcp', version: '1.2.0' };
 
 // -------------------- 链路（chat / 状态） --------------------
 
@@ -107,17 +113,44 @@ function listModels() {
 
 // -------------------- 写工具授权（allowlist） --------------------
 //
-// token 是**能力名**，不是工具名：一个 token 对应一组工具（目前一组一个），
-// 后续加同能力工具也要同步改这张表（`test/unit/mcp-write-tools.test.js` 锁）。
-// 本版只认 checkin / rewards；pool / config / schedule 等仍在 BACKLOG 候选，
-// 传进来会被当作未知 token 启动失败——这就是 fail-closed。
+// token 是**能力名**，不是工具名：一个 token 对应一组工具（P58 起 `schedule`
+// 一组三只）。新增能力只改这张表 + `WRITE_TOOL_DEFS` + 分发 switch 三处，
+// 单测锁「表 ↔ 实际注册的工具」一致。
+// 本版认 checkin / rewards / checkin-all / pool / schedule；`config`（update_config）
+// 仍是未知 token，传进来启动失败——这就是 fail-closed（P58 起 config 明确不实现）。
 const WRITE_CAPABILITIES = Object.freeze({
-  checkin: { token: 'checkin', tool: 'checkin', audit: 'mcp_checkin' },
-  rewards: { token: 'rewards', tool: 'claim_rewards', audit: 'mcp_rewards' },
+  checkin: { token: 'checkin', tools: ['checkin'] },
+  rewards: { token: 'rewards', tools: ['claim_rewards'] },
+  'checkin-all': { token: 'checkin-all', tools: ['checkin_all'] },
+  pool: { token: 'pool', tools: ['pool_control'] },
+  schedule: { token: 'schedule', tools: ['get_schedule', 'set_schedule', 'run_keepalive'] },
 });
 const ALLOW_TOKENS = Object.keys(WRITE_CAPABILITIES);
+
+// 工具名 → 审计 action（actor 恒 'mcp'）。pool_control 实际按动作细分为
+// mcp_pool_<action>，这里给的是「未启用被直接调用」时的兜底名与授权判定无关。
+const TOOL_AUDIT = Object.freeze({
+  checkin: 'mcp_checkin',
+  claim_rewards: 'mcp_rewards',
+  checkin_all: 'mcp_checkin_all',
+  pool_control: 'mcp_pool',
+  get_schedule: 'mcp_get_schedule',
+  set_schedule: 'mcp_set_schedule',
+  run_keepalive: 'mcp_run_keepalive',
+});
+
 // 与 src/dumate-rewards.js 的 KINDS 同源；单测断言两者一致（防两份清单漂移）。
 const REWARD_KINDS = ['share', 'newbie'];
+
+// pool_control 的动作白名单与冻结上限（P58 拍板：冻结时长必须钳上限）。
+// 24 小时的依据：freeze 是 hard 冷却，用于「号出问题了先停一天」；再长的
+// 停用应当走后台人工处置，不该由模型一次调用决定。
+const POOL_ACTIONS = Object.freeze(['freeze', 'revive', 'pause', 'resume', 'balance']);
+const FREEZE_MAX_MS = 24 * 60 * 60 * 1000;
+// set_schedule 的键白名单（与各模块 configure 接受的键同源；单测锁）。
+const KEEPALIVE_KEYS = ['enabled', 'hour', 'minute', 'jitter_minutes', 'warn_hours',
+  'sem_cap', 'per_account_delay_ms', 'balance_threshold', 'checkin'];
+const AUTO_CHECKIN_KEYS = ['enabled', 'hour', 'minute', 'rewards'];
 
 /**
  * 解析 --mcp-allow 白名单（纯函数，启动时只跑一次）。
@@ -231,6 +264,48 @@ function unknownAccount(id, ctx, cap, t0, withRewards) {
   return jsonResult(body, true);
 }
 
+/** 变更类工具缺 confirm:true（防误触，不是授权；见设计稿 §3.1）。 */
+function confirmRequired(ctx, cap, t0) {
+  writeAudit(ctx, cap, '', false, 'confirm_required', '', Date.now() - t0);
+  return jsonResult({
+    ok: false,
+    error: '该操作需要显式传 confirm:true（防误触；它不是授权，授权只认启动参数 --mcp-allow）',
+    error_code: 'confirm_required',
+  }, true);
+}
+
+function invalidAction(ctx, cap, action, t0) {
+  const shown = (typeof action === 'string' ? `"${action}"` : JSON.stringify(action)).slice(0, 80);
+  writeAudit(ctx, cap, '', false, 'invalid_action', '', Date.now() - t0);
+  return jsonResult({
+    ok: false,
+    error: `action 只接受 ${POOL_ACTIONS.join(' / ')}，收到 ${shown}`,
+    error_code: 'invalid_action',
+  }, true);
+}
+
+/** set_schedule 试图触碰计费倍率监控：一律拒绝，不静默忽略后回成功。 */
+function rateMonitorNotAllowed(ctx, cap, t0) {
+  writeAudit(ctx, cap, 'dumate-rate-monitor', false, 'rate_monitor_not_allowed', '', Date.now() - t0);
+  return jsonResult({
+    ok: false,
+    error: '计费倍率监控（dumate-rate-monitor）不能经 MCP 修改：开启后会周期性发出计费探针。请到管理端设置。',
+    error_code: 'rate_monitor_not_allowed',
+  }, true);
+}
+
+function poolUnknownAccount(id, action, ctx, cap, t0) {
+  writeAudit(ctx, cap, `id:${id}`, false, 'unknown_account', '', Date.now() - t0);
+  return jsonResult({
+    ok: false,
+    action,
+    account: { id, name: '' },
+    state: null,
+    error: `账号 ${id} 不存在`,
+    error_code: 'unknown_account',
+  }, true);
+}
+
 /**
  * doCheckin 的单端结果整形：内部 state 是 claimed/done/failed，
  * 对外按字段名 `result` 并保留已有口径（done → already）。
@@ -261,7 +336,7 @@ function shapeReward(r, withNote) {
 // -------------------- 写工具实现 --------------------
 
 async function callCheckin(args, ctx) {
-  const cap = WRITE_CAPABILITIES.checkin;
+  const cap = { audit: TOOL_AUDIT.checkin };
   const t0 = Date.now();
   const bad = checkArgs(args, ['account']);
   if (bad) return invalidArgs(bad, ctx, cap, t0);
@@ -317,7 +392,7 @@ async function callCheckin(args, ctx) {
 }
 
 async function callClaimRewards(args, ctx) {
-  const cap = WRITE_CAPABILITIES.rewards;
+  const cap = { audit: TOOL_AUDIT.claim_rewards };
   const t0 = Date.now();
   const bad = checkArgs(args, ['account', 'kinds']);
   if (bad) return invalidArgs(bad, ctx, cap, t0);
@@ -376,6 +451,384 @@ async function callClaimRewards(args, ctx) {
   return jsonResult(body, !ok);
 }
 
+// -------------------- 第二批写工具实现（P58） --------------------
+
+/** 批量结果白名单整形：只给 id/name/ok/error，绝不带 cookie/uid/上游原文。 */
+function shapeBatchResult(r, nameOf) {
+  const id = r && Number.isInteger(r.id) ? r.id : null;
+  const name = (r && typeof r.name === 'string' && r.name) || (id != null ? nameOf(id) : '') || '';
+  return {
+    id,
+    name: String(name).slice(0, 120),
+    ok: !!(r && r.ok === true),
+    error: r && typeof r.error === 'string' ? String(r.error).slice(0, 400) : '',
+  };
+}
+
+/**
+ * `checkin_all`：一键签到所有启用账号，并接着一键领取每日奖励。
+ * 复用 admin/routes/accounts 的 `doCheckinAll` / `doRewardsAll`（并发上限 4 +
+ * 逐条兜底都在这两个函数里，MCP 不新写并发）；两批各写一行审计。
+ */
+async function callCheckinAll(args, ctx) {
+  const t0 = Date.now();
+  const cap = { audit: TOOL_AUDIT.checkin_all };
+  const bad = checkArgs(args, []);
+  if (bad) return invalidArgs(bad, ctx, cap, t0);
+
+  let accounts, routes;
+  try {
+    accounts = require('./accounts');
+    routes = require('./admin/routes/accounts');
+  } catch (e) {
+    console.error(`[mcp] 批量签到模块不可用: ${e.message}`);
+    return internalError(ctx, cap, '', t0);
+  }
+  const nameOf = (id) => {
+    const raw = accounts.getRaw(id);
+    return raw ? accounts.displayName(raw) : '';
+  };
+
+  let cin;
+  try { cin = await routes.doCheckinAll(); } catch (e) {
+    console.error(`[mcp] checkin_all 未预期异常: ${e && e.stack ? e.stack : e}`);
+    return internalError(ctx, cap, '', t0);
+  }
+  const cinRes = (Array.isArray(cin && cin.results) ? cin.results : []).map((r) => shapeBatchResult(r, nameOf));
+  const cinOk = cinRes.filter((r) => r.ok).length;
+  writeAudit(ctx, cap, '', cinOk === cinRes.length, cinOk === cinRes.length ? null : 'partial_failure',
+    `checkin ${cinOk}/${cinRes.length}`, Date.now() - t0);
+
+  let rw;
+  try { rw = await routes.doRewardsAll(); } catch (e) {
+    console.error(`[mcp] rewards_all 未预期异常: ${e && e.stack ? e.stack : e}`);
+    return internalError(ctx, { audit: 'mcp_rewards_all' }, '', Date.now() - t0);
+  }
+  const rwRes = (Array.isArray(rw && rw.results) ? rw.results : []).map((r) => shapeBatchResult(r, nameOf));
+  const rwOk = rwRes.filter((r) => r.ok).length;
+  const manual = Number.isInteger(rw && rw.manual_count) ? rw.manual_count : 0;
+  writeAudit(ctx, { audit: 'mcp_rewards_all' }, '', rwOk === rwRes.length,
+    rwOk === rwRes.length ? null : 'partial_failure',
+    `rewards ${rwOk}/${rwRes.length} manual=${manual}`, Date.now() - t0);
+
+  const ok = cinOk === cinRes.length && rwOk === rwRes.length;
+  const body = {
+    ok,
+    checkin: { total: cinRes.length, ok_count: cinOk, fail_count: cinRes.length - cinOk, results: cinRes },
+    rewards: {
+      total: rwRes.length, ok_count: rwOk, fail_count: rwRes.length - rwOk,
+      manual_count: manual, results: rwRes,
+    },
+  };
+  // 批量「部分失败」不是单一错误能表达的：顶层给稳定码，逐条原因在 results[].error
+  if (!ok) body.error_code = 'partial_failure';
+  return jsonResult(body, !ok);
+}
+
+/** 账号池状态的返回白名单（pool.status 行很宽，只挑非敏感的几项）。 */
+function shapePoolState(st) {
+  if (!st || typeof st !== 'object') return null;
+  const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  return {
+    state: String(st.state || ''),
+    cooling: st.cooling === true,
+    cool_remaining_s: num(st.cool_remaining_s),
+    paused: st.paused === true,
+    disabled: st.disabled === true,
+    credits: num(st.credits),
+    credits_total: num(st.credits_total),
+  };
+}
+
+/**
+ * `pool_control`：单账号的 freeze/revive/pause/resume/balance。
+ * 必须 `confirm:true`（变更类）；freeze 时长服务端钳到 ≤ FREEZE_MAX_MS；
+ * 不提供 all（一次只作用一个账号，设计稿 §4.1 的缓解要求）。
+ */
+async function callPoolControl(args, ctx) {
+  const t0 = Date.now();
+  const bad = checkArgs(args, ['confirm', 'action', 'account', 'ms', 'minutes', 'reason']);
+  if (bad) return invalidArgs(bad, ctx, { audit: TOOL_AUDIT.pool_control }, t0);
+  if (args.confirm !== true) return confirmRequired(ctx, { audit: TOOL_AUDIT.pool_control }, t0);
+  const action = args.action;
+  if (typeof action !== 'string' || !POOL_ACTIONS.includes(action)) {
+    return invalidAction(ctx, { audit: TOOL_AUDIT.pool_control }, action, t0);
+  }
+  const cap = { audit: `mcp_pool_${action}` };
+  const id = args.account;
+  if (!Number.isInteger(id) || id <= 0) {
+    return invalidArgs('account 必须是正整数账号 id（单账号；不支持 all）', ctx, cap, t0);
+  }
+  if (action !== 'freeze' && (args.ms !== undefined || args.minutes !== undefined || args.reason !== undefined)) {
+    return invalidArgs('ms / minutes / reason 只用于 action=freeze', ctx, cap, t0);
+  }
+  let requestedMs = null;
+  if (action === 'freeze') {
+    const raw = args.ms !== undefined
+      ? Number(args.ms)
+      : (args.minutes !== undefined ? Number(args.minutes) * 60000 : null);
+    if (raw === null || !Number.isFinite(raw) || raw <= 0) {
+      return invalidArgs('freeze 需要 ms 或 minutes（正数）', ctx, cap, t0);
+    }
+    requestedMs = Math.round(raw);
+  }
+
+  let accounts, poolApi;
+  try {
+    accounts = require('./accounts');
+    poolApi = require('./pool').pool;
+  } catch (e) {
+    console.error(`[mcp] 账号池模块不可用: ${e.message}`);
+    return internalError(ctx, cap, `id:${id}`, t0);
+  }
+  const acc = accounts.getRaw(id);
+  if (!acc) return poolUnknownAccount(id, action, ctx, cap, t0);
+  const name = accounts.displayName(acc);
+
+  let extra = '';
+  let balance = null;
+  try {
+    if (action === 'freeze') {
+      const ms = Math.min(requestedMs, FREEZE_MAX_MS);
+      const clamped = ms !== requestedMs;
+      poolApi.freeze(acc.id, ms, String(args.reason || 'MCP 冻结').slice(0, 120));
+      extra = `freeze ${Math.round(ms / 60000)}min${clamped ? ` (clamped from ${Math.round(requestedMs / 60000)}min)` : ''}`;
+    } else if (action === 'revive') {
+      poolApi.revive(acc.id);
+      extra = 'revive';
+    } else if (action === 'pause') {
+      poolApi.pause(acc.id);
+      extra = 'pause';
+    } else if (action === 'resume') {
+      poolApi.resume(acc.id);
+      extra = 'resume';
+    } else {
+      // balance：打上游的只读刷新（打桩/失败路径都在这里收口）
+      let web, balanceHist;
+      try {
+        web = require('./dumate-web');
+        balanceHist = require('./balance-hist');
+      } catch (e) {
+        console.error(`[mcp] 余额刷新模块不可用: ${e.message}`);
+        return internalError(ctx, cap, name, Date.now() - t0);
+      }
+      let agent;
+      try { agent = web.agentFor(acc); } catch (e) {
+        writeAudit(ctx, cap, name, false, 'upstream_error', '', Date.now() - t0);
+        return jsonResult({
+          ok: false, action, account: { id: acc.id, name },
+          state: shapePoolState(poolApi.status(acc.id)), balance: null,
+          error: e.message, error_code: 'upstream_error',
+        }, true);
+      }
+      const r = await web.api.quotaOverview(acc.cookie, { agent });
+      if (!r || !r.ok) {
+        const err = (r && typeof r.error === 'string' && r.error) || '余额刷新失败';
+        writeAudit(ctx, cap, name, false, 'upstream_error', '', Date.now() - t0);
+        return jsonResult({
+          ok: false, action, account: { id: acc.id, name },
+          state: shapePoolState(poolApi.status(acc.id)), balance: null,
+          error: err, error_code: 'upstream_error',
+        }, true);
+      }
+      poolApi.setCredits(acc.id, r.left, r.total);
+      const re = poolApi.reenableIfCredits(acc.id, r.left, r.total);
+      try { balanceHist.observe({ account: String(acc.id), channel: 'web', balance: r.left, source: 'manual' }); } catch (e) { /* 记账失败不影响刷新 */ }
+      accounts.patchInternal(acc.id, {
+        points: { left: r.left, total: r.total, used: r.used },
+        points_at: Date.now(),
+        last_error: '',
+      });
+      balance = { left: r.left, total: r.total, unfrozen: !!(re && re.unfrozen === true) };
+      extra = `balance left=${r.left}${balance.unfrozen ? ' 解冻' : ''}`;
+    }
+  } catch (e) {
+    console.error(`[mcp] pool_control ${action} 未预期异常: ${e && e.stack ? e.stack : e}`);
+    return internalError(ctx, cap, name, t0);
+  }
+  const state = shapePoolState(poolApi.status(acc.id));
+  writeAudit(ctx, cap, name, true, null, extra, Date.now() - t0);
+  const body = { ok: true, action, account: { id: acc.id, name }, state, error: '' };
+  if (balance) body.balance = balance;
+  return jsonResult(body, false);
+}
+
+/**
+ * 读四类排程的**落盘**配置。
+ * MCP 进程看不到管理端的内存运行态（running / next_run_at），只读文件——
+ * 这正是「改了会不会生效」的真相：下次管理端启动/重排才采用。
+ */
+function readSchedule() {
+  const keepalive = require('./keepalive');
+  const autotask = require('./admin/routes/autotask');
+  const alertsRoute = require('./admin/routes/alerts');
+  const probe = require('./dumate-rate-probe');
+  const ka = keepalive.config();
+  const ac = autotask.config();
+  const al = alertsRoute.config();
+  const rm = probe.loadConfig();
+  return {
+    keepalive: {
+      enabled: ka.enabled, hour: ka.hour, minute: ka.minute,
+      jitter_minutes: ka.jitter_minutes, warn_hours: ka.warn_hours, sem_cap: ka.sem_cap,
+      per_account_delay_ms: ka.per_account_delay_ms, balance_threshold: ka.balance_threshold,
+      checkin: ka.checkin,
+    },
+    auto_checkin: { enabled: ac.enabled, hour: ac.hour, minute: ac.minute, rewards: ac.rewards },
+    alerts: al,
+    rate_monitor: {
+      enabled: rm.enabled, interval_days: rm.intervalDays,
+      hour: rm.hour, minute: rm.minute, read_only: true,
+    },
+  };
+}
+
+function scheduleNote() {
+  return '排程配置是落盘共享的：MCP 进程只写配置文件、不持有定时器，管理端进程（唯一持有排程的进程）'
+    + '在下次启动/重排时采用。倍率监控（dumate-rate-monitor）只读展示，不能经 MCP 修改。';
+}
+
+async function callGetSchedule(args, ctx) {
+  const t0 = Date.now();
+  const cap = { audit: TOOL_AUDIT.get_schedule };
+  const bad = checkArgs(args, []);
+  if (bad) return invalidArgs(bad, ctx, cap, t0);
+  try {
+    return jsonResult({ ok: true, ...readSchedule(), note: scheduleNote() }, false);
+  } catch (e) {
+    console.error(`[mcp] get_schedule 读取失败: ${e && e.stack ? e.stack : e}`);
+    return internalError(ctx, cap, '', t0);
+  }
+}
+
+/** 递归找「同时含 rate 与 monitor 的键」——任何试图设置计费排程的参数都拦掉。 */
+function scanForRateMonitor(obj, depth = 0) {
+  if (!obj || typeof obj !== 'object' || depth > 4) return null;
+  for (const [k, v] of Object.entries(obj)) {
+    const key = String(k).toLowerCase();
+    if (key.includes('rate') && key.includes('monitor')) return k;
+    if (v && typeof v === 'object') {
+      const hit = scanForRateMonitor(v, depth + 1);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+/** 只挑白名单键；出现不认识的键直接抛错（不静默丢弃，避免「以为改了其实没改」）。 */
+function pickSection(section, keys, name) {
+  const out = {};
+  for (const k of Object.keys(section)) {
+    if (!keys.includes(k)) throw new Error(`${name} 不支持的键: ${k}（可用：${keys.join(', ')}）`);
+    out[k] = section[k];
+  }
+  return out;
+}
+
+/**
+ * `set_schedule`：改保活 / 自动签到 / 告警的开关与时刻（写共享配置文件）。
+ * - 必须 confirm:true；
+ * - 任何 rate+monitor 键 → `rate_monitor_not_allowed`（不静默忽略后回成功）；
+ * - 先全量校验（三个模块的 previewConfig），任一非法一条也不写；
+ * - 不调用各模块的 configure（那会在这条 stdio 进程里架定时器并可能补跑）。
+ */
+async function callSetSchedule(args, ctx) {
+  const t0 = Date.now();
+  const cap = { audit: TOOL_AUDIT.set_schedule };
+  // 计费排程检测**先于**参数白名单：任何 rate+monitor 键都要明确回
+  // rate_monitor_not_allowed，不能因为「不认识这个参数」被笼统记成 invalid_args。
+  if (scanForRateMonitor(args)) return rateMonitorNotAllowed(ctx, cap, t0);
+  const bad = checkArgs(args, ['confirm', 'keepalive', 'auto_checkin', 'alerts']);
+  if (bad) return invalidArgs(bad, ctx, cap, t0);
+  if (args.confirm !== true) return confirmRequired(ctx, cap, t0);
+  if (args.keepalive === undefined && args.auto_checkin === undefined && args.alerts === undefined) {
+    return invalidArgs('至少要给 keepalive / auto_checkin / alerts 之一', ctx, cap, t0);
+  }
+
+  let keepalive, autotask, alertsRoute;
+  try {
+    keepalive = require('./keepalive');
+    autotask = require('./admin/routes/autotask');
+    alertsRoute = require('./admin/routes/alerts');
+  } catch (e) {
+    console.error(`[mcp] 排程模块不可用: ${e.message}`);
+    return internalError(ctx, cap, '', t0);
+  }
+
+  // 先全量校验（不写盘）：任一非法则一条也不写，避免「部分生效」
+  const patches = {};
+  try {
+    if (args.keepalive !== undefined) {
+      if (!args.keepalive || typeof args.keepalive !== 'object' || Array.isArray(args.keepalive)) {
+        throw new Error('keepalive 必须是对象');
+      }
+      patches.keepalive = pickSection(args.keepalive, KEEPALIVE_KEYS, 'keepalive');
+      keepalive.previewConfig(patches.keepalive, keepalive.config());
+    }
+    if (args.auto_checkin !== undefined) {
+      if (!args.auto_checkin || typeof args.auto_checkin !== 'object' || Array.isArray(args.auto_checkin)) {
+        throw new Error('auto_checkin 必须是对象');
+      }
+      patches.auto_checkin = pickSection(args.auto_checkin, AUTO_CHECKIN_KEYS, 'auto_checkin');
+      autotask.previewConfig(patches.auto_checkin, autotask.config());
+    }
+    if (args.alerts !== undefined) {
+      if (!args.alerts || typeof args.alerts !== 'object' || Array.isArray(args.alerts)) {
+        throw new Error('alerts 必须是对象');
+      }
+      patches.alerts = args.alerts;
+      alertsRoute.previewConfig(patches.alerts);
+    }
+  } catch (e) {
+    return invalidArgs(`排程参数不合法：${e.message}`, ctx, cap, t0);
+  }
+
+  const applied = [];
+  try {
+    if (patches.keepalive) { keepalive.writeConfigFile(patches.keepalive); applied.push('keepalive'); }
+    if (patches.auto_checkin) { autotask.writeConfigFile(patches.auto_checkin); applied.push('auto_checkin'); }
+    if (patches.alerts) { alertsRoute.saveConfig(patches.alerts); applied.push('alerts'); }
+  } catch (e) {
+    console.error(`[mcp] set_schedule 写盘失败: ${e.message}`);
+    return internalError(ctx, cap, '', Date.now() - t0);
+  }
+  writeAudit(ctx, cap, applied.join(','), true, null, `sections=${applied.join(',')}`, Date.now() - t0);
+  return jsonResult({
+    ok: true, applied, schedule: readSchedule(), note: scheduleNote(),
+  }, false);
+}
+
+async function callRunKeepalive(args, ctx) {
+  const t0 = Date.now();
+  const cap = { audit: TOOL_AUDIT.run_keepalive };
+  const bad = checkArgs(args, []);
+  if (bad) return invalidArgs(bad, ctx, cap, t0);
+  let keepalive;
+  try { keepalive = require('./keepalive'); } catch (e) {
+    console.error(`[mcp] 保活模块不可用: ${e.message}`);
+    return internalError(ctx, cap, '', t0);
+  }
+  // 单飞：已有一轮在跑就如实回 skipped，不再触发（与 HTTP /keepalive/run 同口径）
+  if (keepalive.state && keepalive.state.running) {
+    const s = keepalive.snapshot();
+    writeAudit(ctx, cap, '', true, null, 'skipped=already_running', Date.now() - t0);
+    return jsonResult({
+      ok: true, started: false, skipped: 'already_running',
+      running: true, next_run_at: s.next_run_at || null, last_run_at: s.last_run_at || null,
+    }, false);
+  }
+  // 触发式而非等待式：一轮可能跑几十秒到几分钟，工具调用不能挂到超时。
+  keepalive.runOnce('manual').then((r) => {
+    if (r && r.skipped) console.error(`[mcp] 保活轮被跳过: ${r.skipped}`);
+  }).catch(() => { /* 轮内失败已落 last_result */ });
+  const s = keepalive.snapshot();
+  writeAudit(ctx, cap, '', true, null, 'started', Date.now() - t0);
+  return jsonResult({
+    ok: true, started: true, skipped: null,
+    running: !!s.running, next_run_at: s.next_run_at || null, last_run_at: s.last_run_at || null,
+  }, false);
+}
+
 // -------------------- MCP 工具声明 --------------------
 
 const TOOLS = [
@@ -414,7 +867,8 @@ const TOOLS = [
   },
 ];
 
-// 写工具声明（按 --mcp-allow 选通，默认不注册）
+// 写工具声明（按 --mcp-allow 选通，默认不注册）。**键是工具名**（不是 token）：
+// 一个 token 可带多只工具（`schedule` → get/set_schedule + run_keepalive）。
 const WRITE_TOOL_DEFS = {
   checkin: {
     name: 'checkin',
@@ -428,7 +882,7 @@ const WRITE_TOOL_DEFS = {
       additionalProperties: false,
     },
   },
-  rewards: {
+  claim_rewards: {
     name: 'claim_rewards',
     description: '领取单个搭子账号的每日奖励（分享广场 + 新手引导；按天+种类幂等）。新手引导若需用户先在客户端选偏好，返回 state=manual 并带说明，不算失败。需要以 --mcp-allow=rewards 启动。',
     inputSchema: {
@@ -445,10 +899,60 @@ const WRITE_TOOL_DEFS = {
       additionalProperties: false,
     },
   },
+  checkin_all: {
+    name: 'checkin_all',
+    description: '一键签到所有启用账号，并接着一键领取每日奖励（分享广场 + 新手引导）。两批各并发上限 4、逐条兜底；按天幂等。返回每批的 ok_count/fail_count 与逐账号 {id,name,ok,error}。需要以 --mcp-allow=checkin-all 启动。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  pool_control: {
+    name: 'pool_control',
+    description: '账号池运维（单账号）：freeze 冻结（hard 冷却，时长服务端钳到 ≤24 小时）/ revive 复活 / pause 暂停选号 / resume 解除暂停 / balance 刷新余额（打上游，会把余额写回账号记录）。必须显式传 confirm:true。需要以 --mcp-allow=pool 启动。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        confirm: { type: 'boolean', description: '必须显式 true（防误触；不是授权）' },
+        action: { type: 'string', enum: POOL_ACTIONS },
+        account: { type: 'integer', minimum: 1, description: '账号 id（单账号；不支持 all）' },
+        ms: { type: 'integer', minimum: 1, description: 'freeze 时长（毫秒），与 minutes 二选一；超过上限按上限钳制' },
+        minutes: { type: 'number', exclusiveMinimum: 0, description: 'freeze 时长（分钟），与 ms 二选一' },
+        reason: { type: 'string', description: 'freeze 原因（可选，仅用于 freeze）' },
+      },
+      required: ['confirm', 'action', 'account'],
+      additionalProperties: false,
+    },
+  },
+  get_schedule: {
+    name: 'get_schedule',
+    description: '读取保活 / 自动签到 / 告警 / 倍率监控的落盘排程配置（只读；倍率监控只展示、不可经 MCP 修改）。需要以 --mcp-allow=schedule 启动。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  set_schedule: {
+    name: 'set_schedule',
+    description: `修改保活 / 自动签到 / 告警的开关与时刻（写入共享配置文件；MCP 进程不持有定时器，管理端下次启动/重排时采用）。必须显式传 confirm:true。倍率监控（dumate-rate-monitor）不可经 MCP 修改。需要以 --mcp-allow=schedule 启动。`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        confirm: { type: 'boolean', description: '必须显式 true（防误触；不是授权）' },
+        keepalive: { type: 'object', description: `保活排程，可用键：${KEEPALIVE_KEYS.join(' / ')}` },
+        auto_checkin: { type: 'object', description: `自动签到排程，可用键：${AUTO_CHECKIN_KEYS.join(' / ')}` },
+        alerts: { type: 'object', description: '告警阈值（键见 alerts.defaults()，值必须是非负数字）' },
+      },
+      required: ['confirm'],
+      additionalProperties: false,
+    },
+  },
+  run_keepalive: {
+    name: 'run_keepalive',
+    description: '立即触发一轮保活（保活刷新 → 签到 → 查余额 → 解冻；免费链路，已有 already_running 单飞）。触发式返回，跑完的状态看管理端。需要以 --mcp-allow=schedule 启动。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
 };
 
 function capabilityOfTool(name) {
-  return Object.values(WRITE_CAPABILITIES).find((c) => c.tool === name) || null;
+  for (const cap of Object.values(WRITE_CAPABILITIES)) {
+    if (cap.tools.includes(name)) return cap;
+  }
+  return null;
 }
 
 // -------------------- server（按 allowlist 生成工具与分发） --------------------
@@ -462,7 +966,8 @@ function createServer(opts = {}) {
   // clientInfo 不可信，只作审计备注，不参与授权（设计稿 §3.1）
   const ctx = { clientName: '' };
   const tools = TOOLS.concat(
-    ALLOW_TOKENS.filter((t) => allow.has(t)).map((t) => WRITE_TOOL_DEFS[t]),
+    ALLOW_TOKENS.filter((t) => allow.has(t))
+      .flatMap((t) => WRITE_CAPABILITIES[t].tools.map((n) => WRITE_TOOL_DEFS[n])),
   );
 
   async function callTool(name, args) {
@@ -483,14 +988,23 @@ function createServer(opts = {}) {
       // 防御性兜底：正常 tools/list 已不列未启用工具；直接 tools/call 也要拒绝，
       // 并给出可区分的 write_tool_disabled（不是「未知工具」）。
       if (!allow.has(cap.token)) {
-        writeAudit(ctx, cap, name, false, 'write_tool_disabled', '', undefined);
+        writeAudit(ctx, { audit: TOOL_AUDIT[name] || 'mcp_tool' }, name, false, 'write_tool_disabled', '', undefined);
         return jsonResult({
           ok: false,
           error: `写工具 ${name} 未启用：启动参数 --mcp-allow 未包含 ${cap.token}`,
           error_code: 'write_tool_disabled',
         }, true);
       }
-      return cap.tool === 'checkin' ? callCheckin(args, ctx) : callClaimRewards(args, ctx);
+      switch (name) {
+        case 'checkin': return callCheckin(args, ctx);
+        case 'claim_rewards': return callClaimRewards(args, ctx);
+        case 'checkin_all': return callCheckinAll(args, ctx);
+        case 'pool_control': return callPoolControl(args, ctx);
+        case 'get_schedule': return callGetSchedule(args, ctx);
+        case 'set_schedule': return callSetSchedule(args, ctx);
+        case 'run_keepalive': return callRunKeepalive(args, ctx);
+        default: break;
+      }
     }
     return { isError: true, text: `未知工具: ${name}` };
   }
@@ -625,7 +1139,12 @@ module.exports = {
   TOOLS,
   WRITE_CAPABILITIES,
   WRITE_TOOL_DEFS,
+  TOOL_AUDIT,
   REWARD_KINDS,
+  POOL_ACTIONS,
+  FREEZE_MAX_MS,
+  KEEPALIVE_KEYS,
+  AUTO_CHECKIN_KEYS,
   ALLOW_TOKENS,
   parseAllowlist,
   createServer,
@@ -649,7 +1168,7 @@ if (require.main === module) {
   } else if (argv[0] === 'cli') {
     cli(argv.slice(1)).catch((e) => { console.error(e.message); process.exit(1); });
   } else {
-    console.log('用法: node src/mcp-server.js --mcp [--mcp-allow=checkin,rewards] | cli ["问题"]');
+    console.log('用法: node src/mcp-server.js --mcp [--mcp-allow=checkin,rewards,checkin-all,pool,schedule] | cli ["问题"]');
     process.exit(argv.length ? 1 : 0);
   }
 }

@@ -95,19 +95,24 @@ function loadConfig() {
   return cfg;
 }
 
-function saveConfig() {
-  writeJSON(CONFIG_FILE, {
-    enabled: state.enabled,
-    hour: state.hour,
-    minute: state.minute,
-    jitter_minutes: state.jitter_minutes,
-    warn_hours: state.warn_hours,
-    sem_cap: state.sem_cap,
-    per_account_delay_ms: state.per_account_delay_ms,
-    balance_threshold: state.balance_threshold,
-    checkin: state.checkin,
+// 落盘字段的**唯一**形状（configure / writeConfigFile 共用，别各写一份）
+function fileShape(cfg) {
+  return {
+    enabled: cfg.enabled,
+    hour: cfg.hour,
+    minute: cfg.minute,
+    jitter_minutes: cfg.jitter_minutes,
+    warn_hours: cfg.warn_hours,
+    sem_cap: cfg.sem_cap,
+    per_account_delay_ms: cfg.per_account_delay_ms,
+    balance_threshold: cfg.balance_threshold,
+    checkin: cfg.checkin,
     updated_at: Date.now(),
-  });
+  };
+}
+
+function saveConfig(cfg = state) {
+  writeJSON(CONFIG_FILE, fileShape(cfg));
 }
 
 const state = {
@@ -909,35 +914,81 @@ function intIn(patch, key, min, max) {
   return v;
 }
 
-function configure(patch = {}) {
-  if (patch.enabled !== undefined) state.enabled = !!patch.enabled;
-  if (patch.checkin !== undefined) state.checkin = !!patch.checkin;
-  if (patch.hour !== undefined) state.hour = intIn(patch, 'hour', 0, 23);
-  if (patch.minute !== undefined) state.minute = intIn(patch, 'minute', 0, 59);
-  if (patch.jitter_minutes !== undefined) state.jitter_minutes = intIn(patch, 'jitter_minutes', 0, 120);
-  if (patch.sem_cap !== undefined) state.sem_cap = intIn(patch, 'sem_cap', 1, 8);
-  if (patch.per_account_delay_ms !== undefined) {
-    const v = parseInt(patch.per_account_delay_ms, 10);
+/**
+ * 把 patch 校验成一份完整配置（纯函数，不改 state；非法值抛错）。
+ *
+ * configure（管理端进程：改内存 + 重排 + 落盘）与 writeConfigFile（MCP 进程：
+ * 只落盘、不排程）共用这一份校验——校验规则写两份必然漂移，而错一个范围就是
+ * 「保存成功但排程时刻非法」。**先全量校验再应用**（all-or-nothing）：原实现边
+ * 校验边写 state，一个非法字段会让前面的字段留在内存里却没落盘。
+ */
+function previewConfig(patch = {}, base = state) {
+  const next = {
+    enabled: base.enabled === true,
+    hour: base.hour,
+    minute: base.minute,
+    jitter_minutes: base.jitter_minutes,
+    warn_hours: base.warn_hours,
+    sem_cap: base.sem_cap,
+    per_account_delay_ms: base.per_account_delay_ms,
+    balance_threshold: base.balance_threshold,
+    checkin: base.checkin,
+  };
+  const p = patch || {};
+  if (p.enabled !== undefined) next.enabled = !!p.enabled;
+  if (p.checkin !== undefined) next.checkin = !!p.checkin;
+  if (p.hour !== undefined) next.hour = intIn(p, 'hour', 0, 23);
+  if (p.minute !== undefined) next.minute = intIn(p, 'minute', 0, 59);
+  if (p.jitter_minutes !== undefined) next.jitter_minutes = intIn(p, 'jitter_minutes', 0, 120);
+  if (p.sem_cap !== undefined) next.sem_cap = intIn(p, 'sem_cap', 1, 8);
+  if (p.per_account_delay_ms !== undefined) {
+    const v = parseInt(p.per_account_delay_ms, 10);
     if (!Number.isInteger(v) || v < 0) throw new Error('per_account_delay_ms 需为不小于 0 的整数');
-    state.per_account_delay_ms = v;
+    next.per_account_delay_ms = v;
   }
-  if (patch.warn_hours !== undefined) {
-    const v = Number(patch.warn_hours);
+  if (p.warn_hours !== undefined) {
+    const v = Number(p.warn_hours);
     if (!Number.isFinite(v) || v < 0) throw new Error('warn_hours 需为不小于 0 的数字');
-    state.warn_hours = v;
+    next.warn_hours = v;
   }
-  if (patch.balance_threshold !== undefined) {
-    const v = Number(patch.balance_threshold);
+  if (p.balance_threshold !== undefined) {
+    const v = Number(p.balance_threshold);
     if (!Number.isFinite(v) || v < 0) throw new Error('balance_threshold 需为不小于 0 的数字');
-    state.balance_threshold = v;
+    next.balance_threshold = v;
   }
+  return next;
+}
+
+function configure(patch = {}) {
+  const next = previewConfig(patch, state);   // 先全量校验，再整体应用
+  Object.assign(state, next);
   schedule();
   saveConfig();
   return snapshot();
 }
 
+/** 只读**落盘**配置（MCP 进程看不到管理端的内存运行态，快照必须读文件）。 */
+function config() { return loadConfig(); }
+
+/**
+ * 只写配置文件、**不排程**（MCP `set_schedule` 用）。
+ *
+ * MCP server 是独立 stdio 进程，排程只由管理端进程持有（见 src/boot.js 头注释）。
+ * 在 MCP 里调 configure() 会在这条进程里凭空架一个定时器、开启时还可能立刻补跑
+ * 一轮（schedule() 的 catch-up），这不是「改排程配置」该有的副作用。写盘后由
+ * 管理端在下次启动/重排时采用（跨进程没有 IPC，详见 docs/LANDING-2026-12-30-P58.md）。
+ */
+function writeConfigFile(patch = {}) {
+  const next = previewConfig(patch, loadConfig());
+  writeJSON(CONFIG_FILE, fileShape(next));
+  return next;
+}
+
 module.exports = {
   schedule, stop, runOnce, snapshot, configure, state, setAdapters, setPool,
+  // 配置的读写拆两路（MCP 用）：config 读落盘、previewConfig 纯校验、
+  // writeConfigFile 只落盘不排程；configure 仍是管理端进程的「改内存+重排+落盘」。
+  config, previewConfig, writeConfigFile,
   // 测试/集成专用：排程纯函数、pool 对接层、可取消原语
   // builtinAdapters 一并导出：adapter.snapshot 这类「可选能力」如果拿不到
   // 真实实现，单测只能自己抄一份假的——抄的那份永远与实现同步，等于没测。
