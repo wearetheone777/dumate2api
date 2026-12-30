@@ -190,14 +190,25 @@ async function runOnce(account, payload, onChunk, opts) {
   // 它是单次请求的标识，复用可能被上游当幂等重试合并）
   const pinnedSession = (payload && payload.session_id) || crypto.randomUUID();
 
+  // 逐轮账单（P62 ③，默认关）：应用链路的 session_id 经真机核实**能**被账单
+  // 接口命中（不是只有 MaaS 的桌面会话）。打开后在 `beginRound` 里替代余额差值。
+  const turnBilling = require('./turn-billing');
+  const useTurnBilling = turnBilling.enabledForApp();
+
   /** 一个修复轮的构造与签名：追加了消息后签名内容必然变，每轮重建 */
   const buildRound = async (p) => {
     // P0-3：后缀档位覆盖 body 里的 reasoning_effort（没后缀时原逻辑不变）。
     // 派生一份 payload，不改调用方的 reqBody（同一对象还会被路由/埋点读）。
     const effective = spec.effort ? { ...p, reasoning_effort: spec.effort } : p;
     const bodyJson = chat.buildBody(modelKey, effective, { sessionId: pinnedSession });
+    // 逐轮账单的 turn_id 就是 body 里的 `request_id`（buildBody 每轮新生成）。
+    // 只有应用链路归因开关打开时才解析——默认关时一个字段都不多碰。
+    let turnId = '';
+    if (useTurnBilling) {
+      try { turnId = String(JSON.parse(bodyJson).request_id || ''); } catch (e) { turnId = ''; }
+    }
     // encode 进 worker（审计 P1-5b），签名构造不再独占事件循环
-    return bridge.prepareInferAsync({
+    const built = await bridge.prepareInferAsync({
       uid: auth.uid,
       token: auth.accessToken,
       bodyJson,
@@ -205,10 +216,11 @@ async function runOnce(account, payload, onChunk, opts) {
       // machineId 与 token 配套：登录时生成并存在账号记录里，不能用全局那份
       machineId: auth.machineId || '',
     });
+    return { built, turnId };
   };
 
   /** 开一轮：在飞计数归位，返回本轮的结算器（幂等，恰好一次） */
-  const beginRound = () => {
+  const beginRound = (turnId) => {
     const startedAt = Date.now();
     const wasConcurrent = inFlight > 0;
     inFlight++;
@@ -219,6 +231,25 @@ async function runOnce(account, payload, onChunk, opts) {
       inFlight = Math.max(0, inFlight - 1);
       // reqId 由调用方（server.js）生成，与请求埋点同源：归因要等结算，
       // 时间戳对不上，只有这个键能把两边精确配对
+      const source = turnBilling.planSource({
+        appEnabled: useTurnBilling, reqId: opts.reqId, turnId, probe: opts.probe,
+      });
+      if (source === 'turn') {
+        // 逐轮明细**替代**余额差值：同一 req_id 写两条账会让界面重复计数
+        // （dailyUsage/todayUsage 是逐行求和）。未结算就如实不记、不做估算
+        // ——与「余额 null ≠ 0」同一取向。
+        turnBilling.attributeTurn({
+          account: auth,
+          reqId: opts.reqId,
+          sessionId: pinnedSession,
+          turnId,
+          model: modelKey,
+          startedAt,
+          durationMs: Date.now() - startedAt,
+          deps: opts.billingDeps,
+        }).catch(() => { /* 旁路观测：失败绝不影响已发出的响应 */ });
+        return;
+      }
       credits.capture({
         account: auth,
         model: modelKey,
@@ -236,8 +267,8 @@ async function runOnce(account, payload, onChunk, opts) {
     let gate = null;
     let res = null;
     for (;;) {
-      const built = await buildRound(curPayload);
-      const settle = beginRound();
+      const { built, turnId } = await buildRound(curPayload);
+      const settle = beginRound(turnId);
       let firstErr = null;
       // sent 只表示**真实数据帧已到达下游**（门放行才算——缓冲里的帧还没
       // 交出去，此刻换号/重试都还来得及）。[DONE] 是哨兵、不是数据帧。
@@ -317,8 +348,8 @@ async function runOnce(account, payload, onChunk, opts) {
   let attempt = 0;
   let curPayload = payload;
   for (;;) {
-    const built = await buildRound(curPayload);
-    const settle = beginRound();
+    const { built, turnId } = await buildRound(curPayload);
+    const settle = beginRound(turnId);
     const res = await chat.post(built.url, built.body, built.headers, { agent })
       .catch((e) => { settle(); throw e; });
     const es = chat.envelopeStatus(res.raw);
@@ -500,17 +531,34 @@ async function send(payload, onChunk, opts = {}) {
     }
   }
 
+  throw summarizeAccountErrors(errors, usable, { model, key: opts.key }, noAccountAv);
+}
+
+/**
+ * 「所有账号都失败」的最终错误（单一实现）。
+ *
+ * 抽出来给 `index.send`（应用链路）与 `maas.send`（池选号的 MaaS 链路）共用：
+ * 两个入口的选号规则已经同源，失败封套也不该各写一份——429 的
+ * `Retry-After` / `rateLimitSource` 是客户端据此退避的判据，漏一处就是盲退避。
+ *
+ * @param {Array<{account,status,error,throttled,quotaOrModel}>} errors
+ * @param {Array} usable 候选账号（availability 要用）
+ * @param {{model?:string, key?:object}} opts
+ * @param {object|null} noAccountAv 重试耗尽时记下的 availability 结果
+ */
+function summarizeAccountErrors(errors, usable, opts = {}, noAccountAv = null) {
+  const list = Array.isArray(errors) ? errors : [];
   const brief = (x) => `${x.account}(${x.status}${
     String(x.error || '').trim() ? `: ${String(x.error).replace(/\s+/g, ' ').trim().slice(0, 120)}` : ''
   })`;
-  const err = new Error(`千问办公所有账号均失败：${errors.map(brief).join('；')}`);
+  const err = new Error(`千问办公所有账号均失败：${list.map(brief).join('；')}`);
   // 全部失败原因都是**限流**时回 429，与 Qoder 通道同口径。
   //
   // 为什么必须在这里翻译：千问上游的限流回的是 **HTTP 403 + 信封 code 10605**，
   // 把 403 原样回给客户端，Codex / Claude Code 会当成硬失败（对 403 只报一次错、
   // 不退避重试），用户看到的就是「点了没反应」——而上游的条件其实是「稍后再来」，
   // 其信封里还带了自己的 retryAfterSeconds。429 才能让客户端自动退避重试。
-  if (errors.length && errors.every((x) => x.throttled)) {
+  if (list.length && list.every((x) => x.throttled)) {
     err.statusCode = 429;
     err.throttled = true;
     // 429 的来源（issue #35）：上游回了限流（信封 10605），我们是翻译不是拦截 → 'upstream'。
@@ -518,10 +566,10 @@ async function send(payload, onChunk, opts = {}) {
     // 带上最近一次限流的冷却时刻 → server.js 会翻译成 Retry-After 头，
     // 客户端退避时长才能对齐上游节奏，而不是盲退避。
     try {
-      const av = channelPool.availability(CHANNEL, usable, { model, key: opts.key });
+      const av = channelPool.availability(CHANNEL, usable, { model: opts.model, key: opts.key });
       if (av && av.softOnly && av.nextInMs > 0) err.retryAfterMs = av.nextInMs;
     } catch (e) { /* 取不到就不带头，429 语义本身仍然正确 */ }
-  } else if (errors.length && errors.every((x) => x.quotaOrModel)) {
+  } else if (list.length && list.every((x) => x.quotaOrModel)) {
     // 额度不足 / 模型不可用，且一个内容块都没发出（否则早在上面的 catch 里
     // `if (e.sent) throw e` 直接抛了，走不到这里）→ 429 带可重试语义，
     // 供路由层选择下一路（2026-11-27 融合 P2-2）。
@@ -532,13 +580,13 @@ async function send(payload, onChunk, opts = {}) {
     // 来源同上：条件来自上游（额度/模型），我们是翻译 → 'upstream'。
     err.rateLimitSource = 'upstream';
     try {
-      const av = channelPool.availability(CHANNEL, usable, { model, key: opts.key });
+      const av = channelPool.availability(CHANNEL, usable, { model: opts.model, key: opts.key });
       if (av && av.nextInMs > 0) err.retryAfterMs = av.nextInMs;
     } catch (e) { /* 取不到就不带头，429 语义本身仍然正确 */ }
   } else {
     // 状态码 0 = 网络层失败（连接被拒/中断/超时）。映射成 502 让客户端知道是
     // 上游不可用，而不是把 0 原样回出去（0 会被某些客户端当成「无错误」）。
-    err.statusCode = Number(errors[errors.length - 1].status) || 502;
+    err.statusCode = Number((list[list.length - 1] || {}).status) || 502;
   }
   // 重试耗尽且无更多可重试账号时，把归因与冷却概况补上（P0-2）。
   // 限流分支可能已设了 retryAfterMs，这里不覆盖它。
@@ -546,7 +594,7 @@ async function send(payload, onChunk, opts = {}) {
     if (!err.retryAfterMs && noAccountAv.nextInMs > 0) err.retryAfterMs = noAccountAv.nextInMs;
     if (noAccountAv.details && noAccountAv.details.length) err.noAccountDetails = noAccountAv.details;
   }
-  throw err;
+  return err;
 }
 
 // ---- 模型表与元数据（2026-10-31 起解析完整字段）----
@@ -732,6 +780,8 @@ module.exports = {
   normalizeModelRow, parseModelsResponse, resolveProtocol, cachedModelCapabilities,
   // 额度/模型类错误判定（P2-2）：导出供单测锁分类口径
   isQuotaOrModel,
+  // 选号失败判据与最终错误（P62 ①）：MaaS 池选号复用同一套，不另写一份
+  retryable, markFailure, summarizeAccountErrors,
   // FEFO 集合推导导出：端到端回归用（verify-expiring-fefo.js）。
   // Qoder 3f 的教训——没导出的内部推导就是没测到的内部推导
   fefoUidSet,

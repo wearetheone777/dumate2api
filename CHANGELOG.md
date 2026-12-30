@@ -8,6 +8,32 @@
 
 ## [Unreleased]
 
+### Added
+
+### Changed
+
+### Fixed
+
+## [2.5.9] - 2026-12-30
+
+> 自 2.5.8 起 6 个提交（14 文件、+1272/−57）：P62 千问办公三项收口 + 外部 PR #47（搭子 `developer`→`system` 归一）。
+> 主线条是**千问办公收口**——MaaS 链路接池选号（默认关）、9080 四协议全链路冒烟
+> （工具调用 / 思考态 / usage 收尾）、应用链路逐轮账单接线（默认关）；
+> 另并回 PR #47：搭子出站把 OpenAI 的 `developer` 角色等价归一为 `system`，
+> 修上游 400 `unknown role developer`。
+> **边界如实**：MaaS 池选号与应用链路逐轮账单均**默认关**；池选号与四协议冒烟由离线单测 + 本地桩覆盖
+> （真机各 1 次 `qwen3.8-flash` 请求），多账号池选号未做真机。
+
+### Added
+
+- **P62 ①：千问 MaaS 链路接池选号（2026-12-30，默认关）**：新增 `DUMATE_QWENWORK_MAAS_POOL=1`。开启后 MaaS 不再只用 `authStore.preferred()`，而是与 `index.send` 共用同一套选号——`filterCandidatesByKey`（Key 的 `account_allowlist`）、`pickCandidate`（冷却/熔断/禁用/暂停/在途/模型负缓存/会话粘性/FEFO）、`noteSuccess`/`noteError`/`release` 全部生效，最多试 3 个账号；关闭时行为与 P61 逐字一致（单测锁「不读 `findUsable`、不应用白名单」）。换票缓存本就按账号，池选号复用它；流式已吐帧时 `e.sent` 收手不换号；「全部账号失败」的错误封套抽成 `index.summarizeAccountErrors` 两入口共用。顺带修两处真问题：`post`/`postJson` 原来只认 https（http 本地桩/自定义基址换票直接 TLS 失败 → 静默回落应用链路），以及非流式聚合拿不到整段原文（上游对 `stream:false` 回 SSE 时表现为 `qwenwork maas 200`）。
+- **P62 ②：千问办公 9080 四协议全链路冒烟（2026-12-30）**：新增 `test/p62-qwenwork-maas-gateway.test.js`——临时 9080 + 本地桩（换票 + MaaS chat）跑通 OpenAI `/v1/chat/completions`、Anthropic `/v1/messages`、Responses `/v1/responses`、Google `:generateContent/:streamGenerateContent` 的流式与非流式，覆盖 tools → `tool_calls`/`tool_use`/`function_call`/`functionCall`、`reasoning_content` → thinking/reasoning/thought、usage 与 `[DONE]` 收尾；零积分。另真机 1 次 `qwen3.8-flash` 经 9080 + MaaS（`MAAS=1`+`MAAS_POOL=1`）200（1057ms、usage 66+18、reasoning 14）。
+- **P62 ③：千问应用链路逐轮账单接线（2026-12-30，默认关）**：真机核实应用链路自造的 `session_id` + `request_id` **能被** `qwenwork.cn` 的 `.../turns/{tid}/details` 命中（一次 `qwen3.8-flash` 请求后查到 `transaction_amount=-0.0011`；随机 id 对照 404），推翻 P61 的「未核实」。新增 `DUMATE_QWENWORK_TURN_BILLING_APP=1`（主开关仍须开）：`index.runOnce` 每轮把 `buildBody` 的 `request_id` 当 `turn_id`、`pinnedSession` 当 `session_id`，结算时用逐轮明细**替代**余额差值（同一 `req_id` 不写两条账）；未结算如实不记、不估算。默认关：属于归因口径变更且每请求多最多 3 次只读 GET。详见 `docs/LANDING-2026-12-30-P62.md`。
+
+### Fixed
+
+- **搭子出站把 `developer` 角色归一为 `system`（PR #47，外部贡献，已合入 develop @ f7861af）**：OpenAI 兼容客户端（如 cliproxyapi）会发 `role: developer` 的消息，搭子上游回 400 `unknown role developer. invalid messages. bad request`。`src/dumate-body-fix.js` 现在把该角色**等价改写**为 `system`（与 workbuddy / traework 通道同口径，其余字段不动），`test/unit/dumate-body-fix.test.js` 补一条用例（归一 + 幂等）。
+
 ## [2.5.8] - 2026-12-30
 
 > 自 2.5.7 起 8 个提交（47 文件、+6108/−227）：P58 / P59 / P60 / P61 四批。
@@ -806,7 +832,8 @@
 五通道（搭子 / 千问办公 / TRAE Work / Qoder / WorkBuddy）+ 三协议网关，逐批落地记录见
 [docs/LANDING-ARCHIVE-2026-11.md](docs/LANDING-ARCHIVE-2026-11.md)。
 
-[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.8...HEAD
+[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.9...HEAD
+[2.5.9]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.9
 [2.5.8]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.8
 [2.5.7]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.7
 [2.5.6]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.6
