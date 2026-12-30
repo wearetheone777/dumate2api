@@ -10,6 +10,7 @@
 
 ### Added
 
+- **P64 搭子 embeddings 形状真机补证（2026-12-31）**：P50 留下的「向量维度 / 批量 `input: string[]` / 逐次 token 未留档」用 **2 次请求**补齐：维度 **2560**（单条与批量一致）；批量可用——3 条输入返回 3 条 `data`、`index` 0..2 与输入顺序一致、各 2560 维；usage 单条 `prompt=6` / 三条 `prompt=26` tokens；两次余额（两位小数）都未见变化（单次低于 0.005 积分精度，**不能**推断免费）。`probe-dumate-embed.js` 加 `--probes=<csv>` 与 `--embed-input=batch`（默认行为不变，便于预算只够 1~2 次时只补 embeddings）。详见 `docs/LANDING-2026-12-31-P64.md`。
 - **P63 真机收口（2026-12-30）**：P62 登记的三项「未核实」按严格预算补验（4 次计费对话，全部 `qwen3.8-flash` / 0.1 倍率）：① 应用链路**流式**请求的逐轮账单可查（`transaction_amount=-0.0017`）；② 多轮共用同一 `session_id`、各自 `turn_id` 的账单能**分开归属**（两行同 session、不同 turn，各 `-0.0024`），修复重试轮用真实 `runOnce` + 桩上游离线锁住同一形状；③ 多账号下 `account_id` 归属正确（应用链路换票失败账号 1 → 账号 2，账单 `account_id=2`；MaaS 池选号真实上游 401 → 201 故障转移，`account_id=2`）。详见 `docs/LANDING-2026-12-30-P63.md`。
 
 ### Changed
@@ -18,6 +19,7 @@
 
 ### Fixed
 
+- **千问应用链路不再把非 2xx 上游响应当「空回答成功」（P64）**：`index.runOnce` 原先只经 `upstream-errors.envelopeStatus(raw)` 判错，上游回 4xx/5xx 但响应体是空体 / HTML 拦截页 / 非信封 JSON（`{"success":false}`）时被聚合成空回答并返回成功（`ok:true`、空正文、无账单行；P63 §3.4 真机 + 离线四形态实证）。现在按 P15/P17 口径**先判 HTTP 状态码**：非流式与流式都在信封判据之后补 `upstreamStatusError(res)`，抛带 `statusCode` 的错误交给既有协议封套（401/429/5xx）；`{"code":401}` 这类信封体的判错行为逐字不变。流式分支同根一并修——`chat.postStream` 对非 2xx 不再回调任何帧、不补 `[DONE]`，只回 `{status, headers, raw}`，否则客户端会先收到一个「成功的空流」。新增 `test/unit/qwen-upstream-status.test.js` 9 项（先红：6/9 失败）。
 - **9084 `sendJSON` 在 `headersSent` 后不再静默挂住（P63）**：`safeWriteHead` 在头已发时返回 false，旧代码直接 `return`——响应既不写也不 `end()`，客户端表现为「连接挂住、请求永不结束」。现在按 9080 的口径收尾：已发头且未结束时 `safeEnd(res)` 并留一行日志（不补 body）。当前不可达（P21 查证），这是给将来新增出口兜底；新增 `test/unit/p63-web-gateway-sendjson.test.js` 3 项（先红：旧代码 `end` 0 次）。
 
 ## [2.5.9] - 2026-12-30

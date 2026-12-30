@@ -438,7 +438,11 @@ function post(url, body, headers, opts = {}) {
   });
 }
 
-/** 流式：逐块回调内层 payload（含 [DONE]）。opts.agent 出站代理（E 包接线） */
+/**
+ * 流式：逐块回调内层 payload（含 [DONE]）。opts.agent 出站代理（E 包接线）。
+ * **只在 2xx 上按流处理**：非 2xx 不回调任何帧、不补 [DONE]，只回 `{status, headers, raw}`
+ * ——由调用方按 HTTP 状态判错（P64；判据见函数内 ok2xx 的注释）。
+ */
 function postStream(url, body, headers, onChunk, opts = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
@@ -451,6 +455,14 @@ function postStream(url, body, headers, onChunk, opts = {}) {
       ...(opts.agent ? { agent: opts.agent } : {}),
     }, (res) => {
       let buf = '';
+      // 非 2xx 的响应体**不是我们的 SSE**：上游 4xx/5xx 时可能是空体、HTML
+      // 拦截页或裸 JSON 错误（`{"code":401}` / `{"success":false}`）。这些
+      // 行都不以 `data:` 开头，按流处理会「一帧都不吐 → 聚合出空回答」
+      // （P63 §3.4 实测：成功返回、空正文、无账单行）。所以非 2xx 只收原文
+      // （有界），交调用方按 **HTTP 状态** 判错——与 chat.post / maas 的
+      // 「先判 res.status」同一条口径（P15/P17）。
+      const ok2xx = res.statusCode >= 200 && res.statusCode < 300;
+      let raw = '';
       // **必须用 StringDecoder**：TCP chunk 不按字符边界切，
       // 直接 `c.toString('utf8')` 会让跨 chunk 的多字节汉字被截成 U+FFFD，
       // 表现为流式输出里随机出现「�」。StringDecoder 会缓存半个字符等下一块。
@@ -464,6 +476,11 @@ function postStream(url, body, headers, onChunk, opts = {}) {
         for (const inner of unwrap(raw)) onChunk(inner);
       };
       res.on('data', (c) => {
+        if (!ok2xx) {
+          // 错误体只留前 64KB（与 post 的上限同量级）：判错文案用不到更多
+          if (raw.length < 64 * 1024) raw += dec.write(c);
+          return;
+        }
         buf += dec.write(c);
         let idx;
         while ((idx = buf.indexOf('\n')) >= 0) {
@@ -473,6 +490,13 @@ function postStream(url, body, headers, onChunk, opts = {}) {
         }
       });
       res.on('end', () => {
+        if (!ok2xx) {
+          // 也**不补** `[DONE]`：补了客户端就收到一个「正常的空流」，
+          // 上层再抛错时已经无从改状态码。
+          if (raw.length < 64 * 1024) raw += dec.end();
+          resolve({ status: res.statusCode, headers: res.headers, raw });
+          return;
+        }
         buf += dec.end();
         // 两个收尾细节，都实测自千问办公的流：
         //  1. 最后一帧常不带换行，只按 \n 切会把它留在 buf 里直到流关闭；

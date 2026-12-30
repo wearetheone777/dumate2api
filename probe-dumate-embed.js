@@ -18,6 +18,13 @@
 // 用法：
 //   node probe-dumate-embed.js --yes [--out /tmp/p50-g8.json]
 //   node probe-dumate-embed.js --yes --accounts=/path/web-accounts.json
+//   # P64（2026-12-31）：预算只剩 1~2 次时只补 embeddings（单条 / 批量各一次 run，
+//   # 每次 run 只发 1 次模型请求，余额前后差即该次积分）
+//   DUMATE_CREDS_KEY_FILE=<真实 .creds.key> \
+//     node probe-dumate-embed.js --yes --probes=embeddings --max-requests=1 --out /tmp/single.json
+//   DUMATE_CREDS_KEY_FILE=<真实 .creds.key> \
+//     node probe-dumate-embed.js --yes --probes=embeddings --embed-input=batch \
+//       --max-requests=1 --out /tmp/batch.json
 'use strict';
 
 if (!process.argv.includes('--yes')) {
@@ -72,6 +79,14 @@ const MAX_REQUESTS = (() => {
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 4;
 })();
 const OUT = argValue('--out') || '';
+// 探针子集（P64，2026-12-31）：`--probes=embeddings` 只跑 embeddings。
+// 默认空 = 全跑（P50 原行为）。存在的理由：悬赏预算只有 1~2 次时，
+// GET /models 也占 `--max-requests` 名额，会挤掉真正要测的模型调用。
+const PROBES = (argValue('--probes') || '').split(',').map((s) => s.trim()).filter(Boolean);
+const wantProbe = (name) => !PROBES.length || PROBES.includes(name);
+// 批量 input（P64）：`--embed-input=batch` 改发 `input: string[]`（默认单条 string，
+// P50 原行为）。上游对批量条数/响应 data 对齐的实测就靠它。
+const EMBED_BATCH = argValue('--embed-input') === 'batch';
 
 const RECORDS = [];
 const SECRETS = [];
@@ -278,7 +293,7 @@ async function readBalance(account, note) {
   const before = await readBalance(acc, 'before');
 
   // 1) GET /models —— 确认三个候选 id 是否在实时清单里（零积分读）
-  try {
+  if (wantProbe('models')) try {
     const { r } = await callGateway({ label: 'models', account: acc, token: tok.token, method: 'GET', path: '/models' });
     const json = parseJson(r.text);
     const ids = json && Array.isArray(json.data) ? json.data.map((m) => m && (m.id || m.name)).filter(Boolean) : [];
@@ -299,17 +314,36 @@ async function readBalance(account, note) {
   }
 
   // 2) POST /embeddings
-  try {
-    const body = { model: 'qwen3-embedding-4b', input: '百度搭子 embedding probe' };
+  if (wantProbe('embeddings')) try {
+    const body = EMBED_BATCH
+      ? {
+        model: 'qwen3-embedding-4b',
+        input: ['百度搭子 embedding 批量探针（第一条）', 'second item: batch input', '第三条：第三条文本'],
+      }
+      : { model: 'qwen3-embedding-4b', input: '百度搭子 embedding probe' };
     const { r } = await callGateway({ label: 'embeddings', account: acc, token: tok.token, path: '/embeddings', body });
     const json = parseJson(r.text);
     const row = baseRow('embeddings', 'POST /embeddings', r);
-    row.request = { model: body.model, input_chars: body.input.length };
+    row.request = {
+      model: body.model,
+      input_kind: Array.isArray(body.input) ? 'batch' : 'single',
+      input_items: Array.isArray(body.input) ? body.input.length : 1,
+      input_chars: Array.isArray(body.input)
+        ? body.input.map((s) => s.length)
+        : body.input.length,
+    };
     if (json && typeof json === 'object') {
       row.keys = Object.keys(json);
       const arr = Array.isArray(json.data) ? json.data : (Array.isArray(json.embeddings) ? json.embeddings : null);
       if (arr) {
         row.items = arr.length;
+        // data 是否按 input 顺序一一对应（批量行为的核心证据）
+        row.item_indices = arr.map((x) => (x && x.index !== undefined ? x.index : null));
+        row.item_objects = arr.map((x) => (x && x.object) || null);
+        row.dims = arr.map((x) => {
+          const v = x && (x.embedding || x.values);
+          return Array.isArray(v) ? v.length : null;
+        });
         const vec = arr[0] && (arr[0].embedding || arr[0].values);
         if (Array.isArray(vec)) {
           row.dim = vec.length;
@@ -331,7 +365,7 @@ async function readBalance(account, note) {
   }
 
   // 3) POST /rerank
-  try {
+  if (wantProbe('rerank')) try {
     const body = {
       model: 'qwen3-reranker-4b',
       query: '法国的首都是哪里？',
@@ -369,7 +403,7 @@ async function readBalance(account, note) {
   }
 
   // 4) POST /chat/completions with qianfan-ocr + 图片
-  try {
+  if (wantProbe('ocr')) try {
     const img = makeTextPng('HELLO 123');
     result.ocr_image = { width: img.width, height: img.height, bytes: img.png.length, text: 'HELLO 123' };
     const body = {
