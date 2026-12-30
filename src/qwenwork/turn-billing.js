@@ -39,6 +39,35 @@ function enabled() {
   return !(v === '0' || v === 'off' || v === 'false' || v === 'no');
 }
 
+/**
+ * 应用链路（`index.runOnce`，`gateway.qwenwork.cn` 的 chat）是否也用逐轮账单
+ * **替代**余额差值归因（2026-12-30，P62 ③）。
+ *
+ * **默认关**，独立开关 `DUMATE_QWENWORK_TURN_BILLING_APP=1`（主开关仍要开着）。
+ * 默认关的两个理由：
+ *   1. 它会**替换**现有余额差值口径（不是叠加：同一 req_id 两条账会重复计数），
+ *      属于归因口径变更，先让用户显式选择；
+ *   2. 每个请求多出最多 3 次只读 GET（在响应之外异步跑，不影响延迟）。
+ *
+ * 真机已核实应用链路的 `session_id`（`chat.buildBody` 自造 uuid）**能被账单接口
+ * 命中**（2026-12-30，`qwen3.8-flash` 0.0011 credits，见 LANDING-P62）。
+ */
+function enabledForApp() {
+  const v = String(process.env.DUMATE_QWENWORK_TURN_BILLING_APP || '').trim().toLowerCase();
+  const on = ['1', 'on', 'true', 'yes'].includes(v);
+  return on && enabled();
+}
+
+/**
+ * 这条请求用哪种归因来源（纯函数，便于离线锁默认口径）。
+ *
+ * @returns {'turn'|'capture'} turn = 逐轮明细；capture = 余额差值（既有口径）
+ */
+function planSource(opts = {}) {
+  const turn = !!(opts.appEnabled && opts.reqId && opts.turnId && !opts.probe);
+  return turn ? 'turn' : 'capture';
+}
+
 /** 明细接口 URL（纯函数；两个 id 都必须做编码——turn 来自我们，但仍是外部输入） */
 function detailsUrl(sessionId, turnId, origin = SITE_ORIGIN) {
   return `${String(origin || SITE_ORIGIN).replace(/\/+$/, '')}${BILLINGS_PREFIX}`
@@ -220,6 +249,8 @@ function defaultOffsets() {
 
 module.exports = {
   enabled,
+  enabledForApp,
+  planSource,
   detailsUrl,
   billingHeaders,
   parseDetails,

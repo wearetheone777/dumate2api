@@ -510,5 +510,41 @@ User-Agent: QwenWork/<版本> (Windows; x64)   x-client-source: desktop   x-mule
 - 落账：`source:'turn'`、`total=|transaction_amount|`、`transaction_amount` 原值
   （带符号、0.0001 精度）、`turn_id` / `session_id` / 账号；请求日志接口新增
   `qw_source` / `qw_turn_amount`，按 `req_id` 与埋点配对。
-- 边界：**应用链路没有接**（它的 `session_id` 不是桌面会话，账单归属未核实）；
-  免费档不查（上游不出账单行）；失败/超时静默（旁路观测）。
+- 边界：免费档不查（上游不出账单行）；失败/超时静默（旁路观测）。
+- **应用链路也能查**（2026-12-30，P62 ③ 真机核实，推翻 P61 的「未核实」）：
+  `chat.buildBody` 自造的 `session_id` 与 `request_id` 同样被账单接口命中
+  （一次应用链路 `qwen3.8-flash` 请求后查到 `transaction_amount=-0.0011`；
+  随机 id 对照回 404）。接线见下一节。
+
+## MaaS 池选号（2026-12-30，P62 ①，默认关）
+
+`DUMATE_QWENWORK_MAAS_POOL=1` 时，MaaS 不再只用一个 `preferred` 账号，而是
+与 `index.send` **共用同一套选号**（`filterCandidatesByKey` → 每日保护 →
+`pickCandidate` → 成功 `noteSuccess` / 失败 `noteError` / `release`）：
+
+- 补上 P61 登记缺口：Key 的 `account_allowlist`、池的冷却/熔断/会话粘性/FEFO
+  在 MaaS 上都生效；
+- 换票缓存按账号（本来如此），A/B 的票与 `session_id` 互不覆盖；
+- **流式已吐帧不换号**（`e.sent` 语义，与 `index.runOnce` 一致）；
+- 全部账号都只是「拿不到票」→ 回落应用链路（与单账号口径一致）；
+- 最终失败封套抽成 `index.summarizeAccountErrors`，两个入口共用（429 的
+  `Retry-After`/`rateLimitSource` 只有一处实现）。
+
+**关闭（默认）时行为与 P61 逐字一致**：只读 `preferred()`，不碰
+`findUsable`、不应用白名单。显式给了账号（单测/计费探针）时也不进池。
+
+顺带修了两处：`post`/`postJson` 按 URL 协议选 http/https（本地桩可用，
+生产默认仍是 https）；非流式额外保留整段原文，避免上游对 `stream:false`
+回 SSE 时聚合失败（`qwenwork maas 200`）。
+
+## 应用链路逐轮账单（2026-12-30，P62 ③，默认关）
+
+`DUMATE_QWENWORK_TURN_BILLING_APP=1`（主开关仍须开）时，`index.runOnce`
+每轮把 `buildBody` 生成的 `request_id` 当 `turn_id`、`pinnedSession` 当
+`session_id`，结算时用 `turn-billing` 查明细并落账（`source:'turn'`）。
+
+**它替代余额差值，不叠加**：同一 `req_id` 写两条账会让
+`dailyUsage`/`todayUsage`（逐行求和）重复计数。未结算就如实不记、不估算。
+默认关的理由：这是归因口径变更，且每请求多出最多 3 次只读 GET（异步、
+不在响应路径上）。修复重试轮各自有不同 `turn_id`、同一 `session_id`，
+逐轮明细能分开归属。
