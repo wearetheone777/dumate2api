@@ -55,8 +55,22 @@ function sendJSON(res, statusCode, data, extraHeaders) {
     ...(extraHeaders || {}),
     'Content-Length': Buffer.byteLength(body),
   };
-  if (!safeWriteHead(res, statusCode, headers)) return;
+  if (!safeWriteHead(res, statusCode, headers)) {
+    // P63：safeWriteHead 在 headersSent（或连接已结束/已销毁）时静默返回 false。
+    // 旧代码在这里直接 return——「头已发但响应没收尾」那一格表现为**连接挂住**，
+    // 客户端永远等不到响应结束。9080 的同名函数遇到同样情形会抛
+    // ERR_HTTP_HEADERS_SENT，P16-3 已为此加了 safeSendErrorJSON（已发头只 end()
+    // 收尾）；这里按同一口径收尾，并留一行日志便于排障。
+    // 不补 body：头已发，再写字节等于往流中途插一段 JSON。
+    // 当前不可达（P21 查证所有失败出口都在发头之前），这条是给将来新增出口兜底的。
+    if (res && res.headersSent && !res.writableEnded && !res.destroyed) {
+      log(`sendJSON: headers already sent (status ${statusCode} dropped for ${(res.req && res.req.url) || '?'}), ending response to avoid a hung connection`);
+      safeEnd(res);
+    }
+    return false;
+  }
   safeEnd(res, body);
+  return true;
 }
 
 // 请求体上限（P7-C）：与 9080 同一份实现 src/body-limit.js——非法 env 回落

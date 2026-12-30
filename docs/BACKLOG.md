@@ -20,8 +20,8 @@
 | `/v1/files/upload` 的 `file_uuid` | 需 ACP 会话下发，端点形状可用但对话中无法引用已上传文件 | `src/server.js` 的 `handleFileUpload` |
 | `/v1/voice/polish` 真机 401 | 协议已就绪，上游按账号/灰度开放；开放即用 | `src/qwenwork/voice.js` |
 | 需要官方机器身份的端点 | 订阅周期 `/algo/api/v3/user/status`、隐藏推理模型 —— device flow 账号不带 machine_id/machine_token，需真实指纹 | `CLAUDE.md`「调研缓办清单」 |
-| 平台能力边界 | TRAE `remote.js` / `solo.js` 两条子链路图像仍是占位降级（千问办公图像已于 2026-12-30 P60 P0-1 改为 `imageUrls` + content 数组透传，Qoder 早已走 `imageUrls`） | `README.md` 图像输入说明 |
-| 9084 `sendJSON` 在 `headersSent` 后静默 return | P21 查证：当前**不可达**（所有上游失败出口都在发头之前判定，已发头后的收尾走 `safeEnd`），但若将来在发头后新增出口，表现会是「连接挂住」而不是抛错（9080 的同名函数在这种情况下会抛 `ERR_HTTP_HEADERS_SENT`，P16-3 已为此加了 `safeSendErrorJSON`）。本批不改，只登记 | `src/web-gateway.js` 的 `sendJSON` |
+| 平台能力边界 | TRAE `remote.js` / `solo.js` 两条子链路图像仍是占位降级（千问办公图像已于 2026-12-30 P60 P0-1 改为 `imageUrls` + content 数组透传，Qoder 早已走 `imageUrls`）。**2026-12-30 P63 已在 README 如实标注**（主链路透传、两条子链路占位），代码能力未变 | `src/traework/remote.js` / `src/traework/solo.js` |
+| **千问应用链路不看 HTTP 状态码**（2026-12-30 P63 发现，未修） | `index.runOnce` 只经 `upstream-errors.envelopeStatus(raw)` 判错：上游回 **4xx/5xx 但响应体是空体/HTML/非信封 JSON**（如 `{"success":false}`）时，`chat.post` 的 `res.status` 被忽略，聚合出空回答并当成功返回（`ok:true`、空正文、无账单行）。P63 真机用故意失效凭证复现（2 次请求均「成功」返回空），离线桩四种形态复现：401+空体、401+`{"success":false}`、500+HTML 全部「成功」，只有 `{"code":401}` 被正确判错。修法应比照 P15/P17（先判 `res.status`，非 2xx 一律按上游错误封套），**P63 任务范围只到 web-gateway/文档，未改** | `src/qwenwork/index.js` 的 `runOnce`（非流式分支）；复现脚本见 `docs/LANDING-2026-12-30-P63.md` §3.4 |
 | **搭子每日奖励的两条真机路径待复测（P47，2026-12-29）** | 分享广场 claim 当天返回 `rewardCount=0`（无可领），未观测到「+10 入账」；新手引导 `progress/action` 未真机执行（偏好选择不代做，账号 stage 也未到 `start_task`）。**需在有可领分享奖励的日子**跑 `node test/probe-dumate-rewards.js --yes`，并另找一个 `stage=start_task` 的账号验证「action → status=completed → totalPoints 差额」。本轮真机预算记账有失误（管道截断可能导致 6→9 次），见 `docs/LANDING-2026-12-29-P47.md` §4 | `src/dumate-rewards.js`；`test/probe-dumate-rewards.js` |
 | **P47 真机探针的预算纪律** | 探针输出**不要用 `| head` 截断**：EPIPE 发生前脚本可能已把后续写请求发出，事后无法证明请求数。以后一律 `> 文件` 再查看 | `test/probe-dumate-rewards.js` |
 | **搭子 embeddings 的详细形状未留档（P50-G8，2026-12-29）** | 4 次硬预算已用尽，首跑 `--out` 只认 `--out=` 导致明细 JSON 没落盘：只确认 `POST /embeddings` 200 与顶层键（`object/model/id/data/usage`），**向量维度、批量 `input: string[]`、逐次 token/积分未测**。探针脚本已修（两种 `--out`/`--max-requests` 写法都认），要补证据需再获 1–2 次真机授权 | `probe-dumate-embed.js`；`docs/LANDING-2026-12-30-P50.md` §6 |
@@ -43,7 +43,7 @@
 
 ## 本地与远端同步状态
 
-- **当前（2026-12-29，v2.5.3 已发布）**：`develop`（@ `de4dd3b`，PR #42 合并提交）与 `main` **已一致**——v2.5.3 已发布（tag `v2.5.3`、Release 出包 `dumate-v2.5.3.zip` + `.sha256`），**没有「本地领先远端」的待推内容**。本批 P44（发版 Release 正文自动化）在工作树分支 `feat/p44-20261229` 上，尚未合并回 `develop`，等 owner 点头后再并流。
+- **当前（2026-12-30，v2.5.9 已发布）**：`main` 已含 v2.5.9（tag `v2.5.9`、Release 出包），`develop` 与 `main` 一致；P63 在工作树分支 `feat/p63-20261230` 上完成并**已并回本地 `develop`、推送 `origin/develop`**（未 push 该分支、未开 PR、未发版）。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ### 历史：v2.5.1 发布前的领先记录（保留原文，数字是当时的）
@@ -60,6 +60,10 @@
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 
 ## 已收口（本文件登记，不再重复做）
+- **P63 · 9084 `sendJSON` 已发头收口 + 过时注释/README 反向核对 + P62 未核实项真机收口（2026-12-30）**：
+  ① 9084 `sendJSON` 在 `headersSent` 后不再静默 `return`（按 9080 `safeSendErrorJSON` 口径 `safeEnd` + 日志；当前不可达，防将来新增出口挂连接），`test/unit/p63-web-gateway-sendjson.test.js` 3 项先红后绿；
+  ② `src/` 的 9082/9083 注释复核（5 处均为带说明的历史叙述，规则 G 已守）+ 5 处测试注释改为现役端口（网关 9080 / 管理端 9081）+ README 图像覆盖/TRAE 子链路/零依赖口径/ASR 前缀对齐代码；
+  ③ P62 三项「未核实」真机收口：应用链路**流式**逐轮账单可查（-0.0017）、多轮同 `session_id` 不同 `turn_id` 的账单分开归属（各 -0.0024，修复重试轮离线锁同一形状）、多账号 `account_id` 归属正确（应用链路换票失败→账号 2；MaaS 池 401→201 真实故障转移）。每日积分保护仍只有离线测试（无真实日额度）。详见 `docs/LANDING-2026-12-30-P63.md`。
 - **P62 · 千问 MaaS 池选号 + 应用链路逐轮账单（2026-12-30，①②③）**：
   ① MaaS 链路新增**默认关**开关 `DUMATE_QWENWORK_MAAS_POOL=1`，开启后与 `index.send` 共用同一套选号（`filterCandidatesByKey` 白名单 + `pickCandidate` 冷却/熔断/粘性/FEFO + 故障转移），关闭时行为与 P61 逐字一致；换票按账号缓存、流式已吐帧不换号、失败封套与主链路共用 `index.summarizeAccountErrors`。顺带修 `post`/`postJson` 只为 https 的问题（本地桩/自定义基址可用 http）与非流式 SSE 原文被消费导致聚合失败的问题。
   ② 9080 四协议全链路冒烟已入库：`test/p62-qwenwork-maas-gateway.test.js`（桩上游，OpenAI/Anthropic/Responses/Google × 流式/非流式，tools/reasoning/usage）；另真机 1 次 OpenAI 形状经 9080+MaaS 200（`qwen3.8-flash`）。

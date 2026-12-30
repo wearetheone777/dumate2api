@@ -3,7 +3,8 @@
 // 复现的真实故障（2026-10-14 实测，**卸载客户端后必现**）：
 //   桌面链路不可用时回落成为唯一链路，此时 `/v1/chat/completions` + stream 抛
 //     TypeError: upstreamRes.pipe is not a function
-//   未捕获异常 → **整个网关进程退出**（9082 端口直接消失，不是单个请求失败）。
+//   未捕获异常 → **整个网关进程退出**（当时的开发端口 9082 直接消失，不是单个
+//   请求失败；9082 为旧端口，现统一 9080）。
 //
 //   根因：回落返回的是**伪上游响应**（EventEmitter + statusCode/headers，
 //   见 fallback-web.js），它没有 pipe 方法，而该分支原先无条件 `pipe(res)`。

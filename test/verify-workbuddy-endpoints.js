@@ -1,6 +1,6 @@
 // test/verify-workbuddy-endpoints.js - 本批新增管理端点的离线冒烟（不需要起服务）
 //
-// 为什么用「直接调 handler」而不是起 9083：这些端点的输入形状（query/body）
+// 为什么用「直接调 handler」而不是起管理端（当时旧端口 9083，现统一 9081）：这些端点的输入形状（query/body）
 // 与错误分支是本次改动的重点，起服务还要处理登录态与端口占用，反而遮住了
 // 真正要看的东西。router 的 handler 是纯函数式 ({req,res,body,params})，
 // 用假 req/res 就能把「路由参数解析 → 校验 → 落盘 → 返回体形状」整条走完。

@@ -533,6 +533,13 @@ User-Agent: QwenWork/<版本> (Windows; x64)   x-client-source: desktop   x-mule
 **关闭（默认）时行为与 P61 逐字一致**：只读 `preferred()`，不碰
 `findUsable`、不应用白名单。显式给了账号（单测/计费探针）时也不进池。
 
+**真实上游多账号故障转移已真机验证**（2026-12-30 P63，1 次 `qwen3.8-flash`）：
+临时数据目录放「故意失效凭证（账号 1）+ 真实账号（账号 2）」，经
+`maas.send`（`MAAS=1` + `MAAS_POOL=1`）——账号 1 的 `POST /api/desktop-sessions`
+真实回 **401**，池换到账号 2 换票 **201** 并拿到正文「收到」；`onAccount`
+上报 **id=2**，逐轮账单行 `account_id=2`（-0.0017）。零积分复核：单独打
+`mintOnce` 两个账号，bad=false / good=true（证明 401 属于账号 1，不是真实账号抖动）。
+
 顺带修了两处：`post`/`postJson` 按 URL 协议选 http/https（本地桩可用，
 生产默认仍是 https）；非流式额外保留整段原文，避免上游对 `stream:false`
 回 SSE 时聚合失败（`qwenwork maas 200`）。
@@ -548,3 +555,18 @@ User-Agent: QwenWork/<版本> (Windows; x64)   x-client-source: desktop   x-mule
 默认关的理由：这是归因口径变更，且每请求多出最多 3 次只读 GET（异步、
 不在响应路径上）。修复重试轮各自有不同 `turn_id`、同一 `session_id`，
 逐轮明细能分开归属。
+
+**真机补验（2026-12-30 P63，4 次 `qwen3.8-flash`）**：
+
+| 场景 | 结果 |
+|---|---|
+| 应用链路**流式** | 22 帧 + `[DONE]`；`turn details` **-0.0017**、`source:'turn'`、`session_id`/`turn_id`/`account_id` 齐全 |
+| 两轮同一 `session_id` | 两行账**同 session、不同 turn_id**，各 **-0.0024**，`account_id=2` |
+| 多账号（账号 1 换票 401 → 账号 2） | 第一轮 `onAccount` 依次 [1, 2]，第二轮粘到 2；两行账都 `account_id=2` |
+| 修复重试轮（离线，桩上游） | 真实 `runOnce` 跑 2 轮，同一 session、两个不同 turn_id 各落一行（每行 -0.0009），`sameSession=true` / `distinctTurns=true` |
+
+**同批发现的边界（未修，登记在 `docs/BACKLOG.md`）**：应用链路 `runOnce`
+只认 `envelopeStatus` 判错，**不判 `chat.post` 的 HTTP 状态码**——上游回
+4xx/5xx 但响应体是空体/HTML/非信封 JSON 时会被聚合成「空回答成功」。
+P63 真机用故意失效凭证复现（两次请求均 `ok:true`、空正文、无账单行），
+离线桩四种形态复现（只有 `{"code":401}` 被正确判错）。

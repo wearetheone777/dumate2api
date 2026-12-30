@@ -27,10 +27,10 @@ Claude Code ──── Anthropic ────────┼──→ DuMate2A
 
 ## 特性
 
-- **三协议 + Responses** —— OpenAI / Anthropic / Google 全覆盖，含 Codex CLI 0.155+ 只认的 `responses` 线格式；流式输出、原生工具调用、缓存命中用量全链路保真。图像输入**按通道不同**（一句「全链路保真」概括不住）：搭子 / TRAE 主链路 / WorkBuddy 走标准 `image_url` 透传；**千问办公同样透传图片**（网关自动把各家图像块归一成 `image_url`，并同时填 `chat_context.imageUrls`——上游两个条件缺一不可，见 `src/qwenwork/vision.js`）；Qoder 转成它自己的 `imageUrls` dataURL 数组
+- **三协议 + Responses** —— OpenAI / Anthropic / Google 全覆盖，含 Codex CLI 0.155+ 只认的 `responses` 线格式；流式输出、原生工具调用、缓存命中用量全链路保真。图像输入**按通道不同**（一句「全链路保真」概括不住）：搭子 / WorkBuddy 走标准 `image_url` 透传；**千问办公同样透传图片**（网关自动把各家图像块归一成 `image_url`，并同时填 `chat_context.imageUrls`——上游两个条件缺一不可，见 `src/qwenwork/vision.js`）；Qoder 转成它自己的 `imageUrls` dataURL 数组；TRAE Work 只有**主链路**（`src/traework/chat.js`）透传图片，`remote`（Remote 模式）与 `solo`（SOLO / 宝链路）两条子链路仍是**占位降级**——图片被替换成 `[图片：本链路暂不支持…]` 的文字占位（`src/traework/remote.js` / `src/traework/solo.js`）
 - **五通道前缀分流** —— 靠模型名前缀显式路由，未知前缀直接 400，不静默回落；另有 `qianfan/` 千帆原生透传（唯一支持 JSON mode 的端点）、`qwen-acp/` 千问 ACP 会话、`traebao/` TRAE 宝链路、`dm-auto-model/` 搭子自动三档
 - **零客户端依赖** —— 五条通道凭证均自持；千问与 Qoder 的签名是纯本地算法，WorkBuddy 的浏览器只是授权面，都不需要官方客户端常驻
-- **网关零第三方依赖** —— 只用 Node 内置模块（`playwright-core` 仅管理端浏览器登录器使用）
+- **网关进程零第三方依赖** —— `src/server.js`（9080）的加载闭包只用 Node 内置模块；`playwright-core` 是**管理端进程**的运行期依赖（全仓唯一 `require` 在 `src/login-browser.js`，用于浏览器登录抓 cookie），网关进程不需要它
 - **深色控制台** —— 仪表盘、用量统计（含请求日志）、积分明细（含余额趋势与倍率账本）、模型管理、媒体与搜索、聊天测试台、运维（日志 + 告警 + 告警事件流水）、通道风控、数据管理（备份 + 存储）、账户管理（admin / viewer 双角色）
 - **签到与积分** —— 签到幂等、可定时、支持补签；**搭子双端签到**（网页端 + PC 端各自独立、一次签到两端各出结果、按端记账，一端失败不连累另一端）；签到失败会把上游业务码与已实测码的提示一并带出（如 410105 会提示该升级网关版本），不再只给一句「签到失败」；抽奖消耗不可逆，只留手动。另有**搭子每日奖励**：分享广场奖励可一键/定时领取（幂等，按 `totalPoints` 差额记账）；新手引导只领「偏好已选完」的奖励——选择助手人设/风格/称呼/技能包属于用户操作，网关不代做，更早阶段会如实显示「需手动」
 - **账号迁移工具** —— 备份与还原、账号导入导出、五通道软删除回收站（30 天可恢复）
@@ -246,7 +246,7 @@ env_key = "DUMATE_API_KEY"      # Codex 从该环境变量取 key（填管理端
 | `POST /v1/images/generations` · `/v1/images/edits` · `/v1/audio/speech` · `/v1/videos/generations` | 搭子（生图 / TTS / 视频，异步任务自动轮询）。生图支持**参考图（图生图）**：`image_urls` 传 dataURL 或 BOS 预签名 URL 均可（2026-12-29 真机探针两条路都通）；**OpenAI 标准 `POST /v1/images/edits` 也可用**——`multipart/form-data` 传 `image`（可多张）+ `prompt`，网关把图片字节转 dataURL 后走同一生图链路（见下） |
 | `POST /v1/search/web` · `/v1/search/images` · `/v1/voice/polish` · `/v1/files/upload` | 千问（联网搜索 / 图搜 / 语音润色 / 附件上传） |
 | `POST /v1/search/agenttool` · `/v1/webfetch` · `/v1/embeddings` | WorkBuddy（工具面） |
-| `POST /v1/audio/transcriptions` | **双通道**：`model` 以 `dumate-asr` / `dumate:` 开头走搭子 ASR，其余（缺省、`whisper-1`）仍走 WorkBuddy——保持既有调用方零改动 |
+| `POST /v1/audio/transcriptions` | **双通道**：`model` 命中 `dumate-asr*` / `dumate/asr*` / `dumate:asr*`（含裸 `asr`）走搭子 ASR，其余（缺省、`whisper-1`、`workbuddy/` 前缀）仍走 WorkBuddy——保持既有调用方零改动 |
 
 管理端「媒体与搜索」页为**生图（含参考图上传）/ TTS / 视频 / ASR（搭子）+ 联网搜索 / 图搜（千问）** 这六个卡片提供免 key 试调入口（与聊天测试台同定位，走管理端登录态、真实消耗积分）；生图卡可先上传参考图（`POST /api/admin/media/reference-image`，BOS 预签名 URL）再带图生成，参考图上传本身不消耗积分、生图那一步才消耗。语音润色与附件上传目前没有卡片——前者真机 401（上游按账号/灰度开放），后者的 `file_uuid` 需 ACP 会话下发，闭环未成。
 

@@ -10,9 +10,15 @@
 
 ### Added
 
+- **P63 真机收口（2026-12-30）**：P62 登记的三项「未核实」按严格预算补验（4 次计费对话，全部 `qwen3.8-flash` / 0.1 倍率）：① 应用链路**流式**请求的逐轮账单可查（`transaction_amount=-0.0017`）；② 多轮共用同一 `session_id`、各自 `turn_id` 的账单能**分开归属**（两行同 session、不同 turn，各 `-0.0024`），修复重试轮用真实 `runOnce` + 桩上游离线锁住同一形状；③ 多账号下 `account_id` 归属正确（应用链路换票失败账号 1 → 账号 2，账单 `account_id=2`；MaaS 池选号真实上游 401 → 201 故障转移，`account_id=2`）。详见 `docs/LANDING-2026-12-30-P63.md`。
+
 ### Changed
 
+- **9082/9083 过时注释与 README 反向核对（P63，零行为变更）**：`src/` 的退役端口注释已在 P2 批收口并由 `test/verify-web-invariants.js` 规则 G 守住（本批复核 5 处均为带说明的历史叙述）；补清 5 处仍把旧端口写成现役拓扑的**测试注释**（管理端现 9081 / 网关现 9080）。README 逐条对到代码：TRAE Work 图像只有主链路透传、`remote`/`solo` 两条子链路仍是占位降级；「零第三方依赖」收口为**网关进程**口径（`playwright-core` 是管理端进程的运行期依赖，唯一 `require` 在 `src/login-browser.js`）；ASR 双通道的模型名前缀补齐 `dumate/asr*`、`dumate:asr*` 与裸 `asr`。
+
 ### Fixed
+
+- **9084 `sendJSON` 在 `headersSent` 后不再静默挂住（P63）**：`safeWriteHead` 在头已发时返回 false，旧代码直接 `return`——响应既不写也不 `end()`，客户端表现为「连接挂住、请求永不结束」。现在按 9080 的口径收尾：已发头且未结束时 `safeEnd(res)` 并留一行日志（不补 body）。当前不可达（P21 查证），这是给将来新增出口兜底；新增 `test/unit/p63-web-gateway-sendjson.test.js` 3 项（先红：旧代码 `end` 0 次）。
 
 ## [2.5.9] - 2026-12-30
 
