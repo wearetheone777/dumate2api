@@ -8,6 +8,19 @@
 
 ## [Unreleased]
 
+## [2.5.8] - 2026-12-30
+
+> 自 2.5.7 起 8 个提交（47 文件、+6108/−227）：P58 / P59 / P60 / P61 四批。
+> 主线条是**千问办公通道补齐上游真实能力**——识图透传（推翻「imageUrls 槽不消费」的旧定案）、
+> `max_tokens` 显式上限、`模型@档位` 每请求选档、静态档位表刷新、动态目录 `chat-modes`、
+> MaaS 跨平台换票 `desktop-sessions`、MaaS 链路原生能力（tools / 推理档 / 流尾 usage / 图像校验）、
+> 额度三桶视图 + 每日积分保护、逐轮精确账单归因；另加 **MCP 写入侧第二批**
+> （`checkin_all` / `pool_control` / `get_schedule` / `set_schedule` / `run_keepalive`，
+> `config` 按拍板仍不实现）。P59 是两个**默认关**的搭子出站开关
+> （G9 `extra_parameters` / G11 自动路由默认关思考）。
+> **边界如实**：千问每日保护与 MaaS 换票默认关（`DUMATE_QWENWORK_DAILY_PROTECT` / `DUMATE_QWENWORK_MAAS`）；
+> G9/G11 默认关且个人号是否接受上游未验证；逐轮账单仅 MaaS 链路；MCP 排程改动只在管理端下次启动/重排生效。
+
 ### Added
 
 - **P61 批 · ⑦：千问办公 MaaS 链路补齐原生能力（2026-12-30）**：`src/qwenwork/maas.js` 的出站请求不再用「只放行 8 个字段」的白名单——`reasoning_effort`（含 `模型@档位` 后缀，之前被吞掉，MaaS 上永远走上游默认档）、`parallel_tool_calls` / `stop` / `seed` / 采样惩罚逐项放行，`developer` 角色改写成 `system`，流式补 `stream_options:{include_usage:true}`（否则 token 恒 0，对齐 aiboujiang `DIRECT_FORWARD_FIELDS` 与 `bridge.js` 的行为）。图像走 P60 的 `vision.normalize` + `assertWithinLimits`（**此前 MaaS 链路完全没走上限校验**），超限 400 且不碰凭证/上游。`aggregate()` 修两处拼接缺陷：上游 `id` 不再丢；**没有 `index` 的整包 `tool_calls` 不再被全部压进 index 0**（按 `id` 归并、新 id 开新槽）。请求头补桌面端 `x-session-id` / `x-mm-client-request-id` / `x-mm-client-trace-id` / `x-mm-client-request-source` / `x-mm-device-type`，换票 body 带自生成 `session_id`（响应回显为准）——这是逐轮账单归属的前提。测试 `test/unit/qwen-maas-native.test.js` 7 项（含 Google → MaaS → functionCall/thought 与 Anthropic → MaaS → thinking/tool_use 两条四协议回路）。**CN 真机（2026-12-30，`qwen3.8-flash` 0.1 倍率）**：非流式拿到 `finish_reason=tool_calls` + 完整 `tool_calls`（`get_weather`/`{"city":"北京"}`）+ `reasoning_content` 87 字 + usage；64×64 纯红 PNG 回答「红色」；流式 36 帧、首字 788ms、流尾 usage 完整（138 token，reasoning 43）。
@@ -793,7 +806,8 @@
 五通道（搭子 / 千问办公 / TRAE Work / Qoder / WorkBuddy）+ 三协议网关，逐批落地记录见
 [docs/LANDING-ARCHIVE-2026-11.md](docs/LANDING-ARCHIVE-2026-11.md)。
 
-[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.7...HEAD
+[Unreleased]: https://github.com/wearetheone777/dumate2api/compare/v2.5.8...HEAD
+[2.5.8]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.8
 [2.5.7]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.7
 [2.5.6]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.6
 [2.5.5]: https://github.com/wearetheone777/dumate2api/releases/tag/v2.5.5
