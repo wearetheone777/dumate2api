@@ -343,6 +343,9 @@ function apply(body) {
     const msgs = body.messages.map((m) => {
       if (!m || typeof m !== 'object' || Array.isArray(m)) return m;
       let next = m;
+      // 搭子上游不认 OpenAI 的 developer 角色（400 unknown role developer. invalid messages. bad request），
+      // 与 workbuddy / traework 通道一致，等价归一为 system。
+      if (m.role === 'developer') next = { ...next, role: 'system' };
       if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
         const tcs = m.tool_calls.map(fixToolCall);
         if (!isDeepStrictEqual(tcs, m.tool_calls)) next = { ...next, tool_calls: tcs };
