@@ -14,6 +14,7 @@
 // 两者不要混——一个是消耗流，一个是获取流。
 const fs = require('fs');
 const path = require('path');
+const timeValue = require('../time-value');
 
 const FILE = 'qoder-grants.jsonl';
 
@@ -259,9 +260,14 @@ function estimateRemaining(batches, remaining) {
 function expiryDistribution(batches, now = Date.now()) {
   const byDay = new Map();
   for (const b of (batches || [])) {
-    if (!b || !b.expiresAt || b.expiresAt <= now) continue;
-    const d = new Date(b.expiresAt);
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    if (!b || !b.expiresAt) continue;
+    // 坏 expiresAt（账本文件被改坏）：原先拼出 `NaN-NaN-NaN` 日期键、
+    // daysLeft 变 NaN。到期分布回答的是「哪天会作废多少」，坏批次归不进
+    // 任何一天 → 跳过（与「已过期不进分布」同一层语义，P65）。正常数值逐字不变。
+    const ms = timeValue.finiteMs(b.expiresAt);
+    if (ms === null || ms <= now) continue;
+    const d = new Date(ms);
+    const key = timeValue.localDayKey(ms);
     let cell = byDay.get(key);
     if (!cell) {
       // daysLeft 按**自然日差**算，不是 ceil(ms/86400000)：跨日边界上

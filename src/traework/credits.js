@@ -17,6 +17,7 @@ const fs = require('fs');
 const path = require('path');
 const checkin = require('./checkin');
 const jsonl = require('../jsonl');
+const timeValue = require('../time-value');
 
 const FILE = 'traework-credits.jsonl';
 
@@ -259,10 +260,14 @@ function computeCosts() {
   return { rows, delta, inexact, exactIds };
 }
 
-/** 本地日期键 YYYY-MM-DD。按本地时区切天，与界面显示的日期一致 */
+/**
+ * 本地日期键 YYYY-MM-DD。按本地时区切天，与界面显示的日期一致。
+ * 坏时间戳回 `null`（P65）——原先会拼出 `NaN-NaN-NaN` 桶。归因行没有可用
+ * 时刻就归不进任何一天，调用方按「这条不计入按天口径」跳过：宁可少算，
+ * 也不编出一个假的日期桶。
+ */
 function dayKey(ts) {
-  const d = new Date(ts);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return timeValue.localDayKey(ts);
 }
 
 /**
@@ -294,6 +299,7 @@ function dailyUsage(days, region) {
       if (reg !== region) continue;
     }
     const key = dayKey(r.ts);
+    if (!key) continue; // 坏 ts 归不进任何一天（见 dayKey 注释）
     const cur = byDay.get(key) || { day: key, cost: 0, requests: 0, concurrent: 0 };
     if (r.req_id in delta) cur.cost += delta[r.req_id];
     cur.requests += 1;

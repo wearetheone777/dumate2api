@@ -17,6 +17,7 @@ const pointsAgg = require('../../points-agg');
 const expiringSnap = require('../../expiring');
 // 余额变动流水（施工包 C）：签到与手动刷新查到的余额都在这里留痕
 const balanceHist = require('../../balance-hist');
+const timeValue = require('../../time-value');
 const { sendJSON } = require('../router');
 const { safeDecode } = require('../qs');
 
@@ -557,15 +558,18 @@ function aggregateExpiring(packages, accountId, days = 30) {
   const byDay = new Map();
   for (const p of (packages || [])) {
     if (!p || !p.expire_at || !(p.left > 0)) continue;
-    if (p.expire_at > limit) continue;
-    const d = new Date(p.expire_at);
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    // 坏 expire_at（上游偶尔给出非时间值）：原先拼出 `NaN-NaN-NaN` 日期键，
+    // `latest` 比较也恒 false。与「没有到期时刻」同处置——跳过，不进到期表
+    // （P65；正常数值逐字不变）。
+    const at = timeValue.finiteMs(p.expire_at);
+    if (at === null || at > limit) continue;
+    const key = timeValue.localDayKey(at);
     const cur = byDay.get(key) || { date: key, points: 0, count: 0, sources: new Set(), latest: 0 };
     cur.points += p.left;
     cur.count += 1;
     // 记下这一天的**最晚**到期时刻，用它算「还剩几天」——按当天末尾算会
     // 出现「30 天窗口里显示还剩 31 天」这种自相矛盾的行。
-    if (p.expire_at > cur.latest) cur.latest = p.expire_at;
+    if (at > cur.latest) cur.latest = at;
     // 来源名保留原样（login_bonus / growth_plan_2026_bonus 等）——它是判断
     // 「这笔是签到送的还是成长计划发的」的唯一线索
     cur.sources.add(String(p.source || p.package_type || ''));
@@ -1860,4 +1864,4 @@ const routes = [
   },
 ];
 
-module.exports = { routes, LOGIN_URL, doCheckin, doRewards, doCheckinAll, doRewardsAll };
+module.exports = { routes, LOGIN_URL, doCheckin, doRewards, doCheckinAll, doRewardsAll, aggregateExpiring };

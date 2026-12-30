@@ -54,6 +54,7 @@ const accounts = require('./accounts');
 // 余额变动流水（施工包 C）：保活查到的每个余额都过一遍 observe——
 // 变动留痕、首见建基线，面板余额时间线/曲线的数据源就在这里。
 const balanceHist = require('./balance-hist');
+const timeValue = require('./time-value');
 
 const CONFIG_FILE = 'keepalive.json';
 const DEFAULT_HOUR = parseInt(process.env.DUMATE_KEEPALIVE_HOUR || '22', 10);
@@ -202,7 +203,15 @@ function shouldCatchup(now, cfg, lastRunAt) {
   point.setHours(cfg.hour, cfg.minute, 0, 0);
   if (point.getTime() > now) return false;
   if (lastRunAt) {
-    const last = new Date(lastRunAt);
+    // 坏 last_run_at（状态文件被改坏/外部写入）：`new Date(坏值).getFullYear()`
+    // 全是 NaN，日期比较恒 false → 修前会**多补跑一轮**，而且每次重启都再补一次。
+    // P65 口径：无法证伪「今天跑过」就按**未知**处置，不补跑——`last_run_at`
+    // 只由 `Date.now()` 写入，非有限值意味着文件坏了，不是「没跑过」；
+    // 「没跑过」是 null/0，走的是 `if (lastRunAt)` 为假的那条既有分支。
+    // 漏一次补跑只等下一个时点，多一轮补跑会真打上游（三通道同判据）。
+    const lastMs = timeValue.finiteMs(lastRunAt);
+    if (lastMs === null) return false;
+    const last = new Date(lastMs);
     if (last.getFullYear() === point.getFullYear()
       && last.getMonth() === point.getMonth()
       && last.getDate() === point.getDate()) return false;

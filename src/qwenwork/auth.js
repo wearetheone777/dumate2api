@@ -17,6 +17,7 @@ const c = require('./constants');
 const { explainError } = require('../errtext');
 const filelock = require('../filelock');
 const creds = require('../creds-crypto');
+const timeValue = require('../time-value');
 
 const FILE = 'qwenwork-accounts.json';
 
@@ -415,19 +416,26 @@ function adoptOfficialAndRefresh(a, deps = {}) {
         ? `重读失败：${rereadErr}`
         : '换票期间官方文件已被客户端改写'}）；自持存档照常生效`);
     } else {
-      try {
-        // 基底用重读到的 latest（此刻与 doc 等价，但若官方只改了别的字段，
-        // 我们就不该把那个字段一并打回去）
-        cred.encryptAuth({
-          ...latest,
-          token: retry.patch.accessToken,
-          refreshToken: retry.patch.refreshToken || officialRt,
-          expiresAt: retry.patch.expiresAt
-            ? new Date(retry.patch.expiresAt).toISOString()
-            : latest.expiresAt,
-        });
-      } catch (e) {
-        log(`千问收编：写回官方 auth-v2.dat 失败（${e.message}）；不影响本次收编结果`);
+      // expiresAt 是坏值时，修前 `new Date(坏值).toISOString()` 抛 RangeError 落进
+      // 下面的 catch，日志写成「写回失败」——看着像 I/O 故障，实际是上游给了坏值。
+      // P65 显式判有限值后**跳过写回**（与修前结果一致：官方文件不写、自持存档
+      // 照常生效），但日志说得出真原因；`expiresAt` 缺省时仍沿用官方文件原值。
+      const expMs = retry.patch.expiresAt ? timeValue.finiteMs(retry.patch.expiresAt) : null;
+      if (retry.patch.expiresAt && expMs === null) {
+        log('千问收编：换票结果的 expiresAt 非法，跳过写回官方 auth-v2.dat（自持存档照常生效）');
+      } else {
+        try {
+          // 基底用重读到的 latest（此刻与 doc 等价，但若官方只改了别的字段，
+          // 我们就不该把那个字段一并打回去）
+          cred.encryptAuth({
+            ...latest,
+            token: retry.patch.accessToken,
+            refreshToken: retry.patch.refreshToken || officialRt,
+            expiresAt: expMs !== null ? new Date(expMs).toISOString() : latest.expiresAt,
+          });
+        } catch (e) {
+          log(`千问收编：写回官方 auth-v2.dat 失败（${e.message}）；不影响本次收编结果`);
+        }
       }
     }
     return { ok: true, patch: { ...retry.patch, adoptedFrom: 'official-desktop' } };
