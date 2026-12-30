@@ -25,6 +25,7 @@
 // 两条都不成立才进 due。**不确定就当作已签**这条不采用——那会让真没签的号
 // 永远不补，而这里是「多问一次上游」的产品，代价不对称。
 const ledger = require('../checkin-ledger');
+const timeValue = require('../time-value');
 
 /** 默认窗口：签到时刻（09:17）之后、当天结束前。超过就不再补（避免零点前后跨日混乱） */
 const DEFAULT_WINDOW = { startHour: 9, startMinute: 17, endHour: 23, endMinute: 30 };
@@ -33,9 +34,14 @@ function pad(n) {
   return String(n).padStart(2, '0');
 }
 
-/** 该时刻在当天的分钟数 */
+/**
+ * 该时刻在当天的分钟数。坏时刻回 `null`（P67）——`new Date(坏值).getHours()`
+ * 给 `NaN`，交给窗口比较会让三条判断全 false；调用方据此判「判不了」。
+ */
 function minuteOfDay(ts) {
-  const d = new Date(ts);
+  const ms = timeValue.finiteMs(ts);
+  if (ms === null) return null;
+  const d = new Date(ms);
   return d.getHours() * 60 + d.getMinutes();
 }
 
@@ -46,11 +52,17 @@ function minuteOfDay(ts) {
  */
 function windowState(opts = {}) {
   const w = { ...DEFAULT_WINDOW, ...(opts.window || {}) };
-  const now = typeof opts.now === 'number' ? opts.now : Date.now();
+  // 缺省（undefined / null）= 用当前时刻；**给了值就按它判**——坏值不能悄悄
+  // 退回「现在」（那会让一次判定用的是调用方没给的时刻）。
+  const now = opts.now == null ? Date.now() : opts.now;
   const startMin = w.startHour * 60 + w.startMinute;
   const endMin = w.endHour * 60 + w.endMinute;
   const cur = minuteOfDay(now);
   const label = `${pad(w.startHour)}:${pad(w.startMinute)}–${pad(w.endHour)}:${pad(w.endMinute)}`;
+  // 坏 now（P67）：原先 cur=NaN，三条比较恒 false → 落到 open:true，反而会
+  // 触发真实补签上游动作。行为判据的输入都坏了，就不该下「可以补」的结论——
+  // 宁可不补（漏一次只等下个时点），也不误打上游。
+  if (cur === null) return { open: false, reason: '当前时刻无效，无法判定补签窗口（不补签）', startMin, endMin };
   if (cur < startMin) return { open: false, reason: `未到补签窗口（${label}）`, startMin, endMin };
   if (cur > endMin) return { open: false, reason: `补签窗口已过（${label}）`, startMin, endMin };
   return { open: true, reason: '', startMin, endMin };

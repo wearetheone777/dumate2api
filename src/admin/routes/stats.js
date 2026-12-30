@@ -1,5 +1,6 @@
 // src/admin/routes/stats.js - 用量统计（数据源：data/requests.jsonl）
 const reqlog = require('../../reqlog');
+const timeValue = require('../../time-value');
 const { sendJSON } = require('../router');
 
 // 解析并钳制查询参数。下界同样重要：days=0 会让窗口从「现在」开始、
@@ -10,10 +11,11 @@ function clampInt(raw, def, min, max) {
   return Math.min(max, Math.max(min, n));
 }
 
+// 本地时区的 YYYY-MM-DD：用 UTC 会把晚上的请求算到第二天。
+// 坏 ts 回 `null`（P67）——`new Date('garbage')` 不抛错，但会拼出
+// `NaN-NaN-NaN` 日期桶；按天循环遇到 null 直接跳过，那条坏日志不归任何一天。
 function dayKey(ts) {
-  const d = new Date(ts);
-  // 本地时区的 YYYY-MM-DD：用 UTC 会把晚上的请求算到第二天
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return timeValue.localDayKey(ts);
 }
 
 function load(days = 30) {
@@ -72,6 +74,7 @@ const routes = [
       const buckets = {};
       for (const r of rows) {
         const k = dayKey(r.ts);
+        if (!k) continue; // 坏 ts 不归任何一天（见 dayKey）
         if (!buckets[k]) buckets[k] = { day: k, requests: 0, total_tokens: 0, failed: 0, cancelled: 0 };
         buckets[k].requests++;
         buckets[k].total_tokens += r.total_tokens || 0;
@@ -136,4 +139,5 @@ const routes = [
   },
 ];
 
-module.exports = { routes };
+// dayKey 一并导出供单测直测（P67；与 accounts.aggregateExpiring 同一处置，无行为变化）
+module.exports = { routes, dayKey };

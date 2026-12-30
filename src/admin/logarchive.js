@@ -18,6 +18,7 @@ const path = require('path');
 const zlib = require('zlib');
 const store = require('./store');
 const jsonl = require('../jsonl');
+const timeValue = require('../time-value');
 
 const RETENTION_DAYS = 30; // 与「运行日志不是审计账本」一致：翻 30 天足够，再多就该用备份
 const RUN_FILE = /^run-(\d{4}-\d{2}-\d{2})\.jsonl$/;
@@ -30,9 +31,16 @@ function fileFor(dateStr) {
   return path.join(dirOf(), `run-${dateStr}.jsonl`);
 }
 
-/** 本地日期串。管理端在本地时区跑，按本地日切分归档。 */
+/**
+ * 本地日期串。管理端在本地时区跑，按本地日切分归档。
+ *
+ * 坏 ts 回落**当前本地日**（P67）：`append` 的 `e.ts || Date.now()` 本来就是
+ * 「没有 ts 就用当前时刻」，坏串 / 超界数值只是走同一条兜底分支；不兜的话
+ * 会拼出 `run-NaN-NaN-NaN.jsonl`，归档行进了一个永远读不到的文件。
+ */
 function dateStrOf(ts) {
-  const d = new Date(ts);
+  const at = timeValue.finiteMs(ts);
+  const d = new Date(at === null ? Date.now() : at);
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
@@ -102,9 +110,25 @@ function crc32(buf) {
   return (c ^ 0xFFFFFFFF) >>> 0;
 }
 
-/** DOS 时间（本地时区，2 秒精度——ZIP 格式本身如此）。 */
+// ZIP 本地头的日期字段是 7 位年份，合法区间 1980..2107（APPNOTE 4.4.6）。
+const DOS_MIN_YEAR = 1980;
+const DOS_MAX_YEAR = 2107;
+// 规范下限：本地 1980-01-01 00:00 的 DOS 编码。dosDate = (0 << 9)|(1 << 5)|1。
+const DOS_FALLBACK = { dosTime: 0, dosDate: (1 << 5) | 1 };
+
+/** DOS 时间（本地时区，2 秒精度——ZIP 格式本身如此）。
+ *
+ * 坏 ms（P67）回落 `DOS_FALLBACK`：`new Date(坏值)` 不抛，但各字段是 `NaN`，
+ * 写进 `writeUInt16LE` 直接抛 `RangeError` → 整包导出挂掉。区间外的值（早于
+ * 1980 / 晚于 2107）同样回落下限——`(year - 1980) << 9` 为负或溢出 16 位时
+ * 一样抛，这只是同一处边界。
+ */
 function dosDateTime(ms) {
-  const d = new Date(ms);
+  const at = timeValue.finiteMs(ms);
+  const d = at === null ? null : new Date(at);
+  if (!d || d.getFullYear() < DOS_MIN_YEAR || d.getFullYear() > DOS_MAX_YEAR) {
+    return { ...DOS_FALLBACK };
+  }
   const dosTime = (d.getHours() << 11) | (d.getMinutes() << 5) | Math.floor(d.getSeconds() / 2);
   const dosDate = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
   return { dosTime, dosDate };

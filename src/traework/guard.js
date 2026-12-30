@@ -20,17 +20,34 @@
 //   3. **判定口径与展示对齐**。同一份统计函数既给护栏用，也给管理端展示，
 //      两处各算一遍必然漂移。
 const reqlog = require('../reqlog');
+const timeValue = require('../time-value');
 
-/** 本地日期键（与 key-quota / credits.dayKey 同口径：本地零点切分） */
+/**
+ * 本地日期键（与 key-quota / credits.dayKey 同口径：本地零点切分）。
+ *
+ * 坏值按既有语义回落 `Date.now()`（P67）：`Number(ts) || Date.now()` 本来就
+ * 把 0 / NaN / 缺省归到「现在」，但它挡不住 `1e20` 这类**有限但超出 Date
+ * 范围**的值——那种会拼出 `NaN-NaN-NaN`。数字串仍按 `Number()` 解读（旧口径）。
+ */
 function dayKey(ts) {
-  const d = new Date(Number(ts) || Date.now());
+  // `|| Date.now()` 保留原语义：0 / '' / null / NaN / 缺省都算「没给时刻」。
+  // 之后的 finiteMs 只补它挡不住的那一类（1e20 这类有限超界值）。
+  const at = timeValue.finiteMs(Number(ts) || Date.now());
+  const d = new Date(at === null ? Date.now() : at);
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-/** 当天零点的本地时间戳（统计窗口起点） */
+/**
+ * 当天零点的本地时间戳（统计窗口起点）。
+ *
+ * 坏 now 回落当前时刻（P67）：`new Date(NaN).setHours(...)` 给 NaN，`since` 变
+ * NaN 后 `r.ts < since` 恒 false——护栏会把**全部历史**当成今天用量，进而误拦
+ * 账号。参数默认值本来就是 `Date.now()`，「没给 / 给了坏值 = 当前时刻」同义。
+ */
 function dayStart(now = Date.now()) {
-  const d = new Date(now);
+  const at = timeValue.finiteMs(now);
+  const d = new Date(at === null ? Date.now() : at);
   d.setHours(0, 0, 0, 0);
   return d.getTime();
 }

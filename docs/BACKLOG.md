@@ -43,7 +43,7 @@
 
 ## 本地与远端同步状态
 
-- **当前（2026-12-31，v2.5.9 已发布）**：`main` 已含 v2.5.9（tag `v2.5.9`、Release 出包），`develop` 含 P63/P64/P65；P65 在工作树分支 `feat/p65-20261231`（Orca 工作树 `butterfish`）上完成并**已并回本地 `develop`、推送 `origin/develop`**（未 push 该分支、未开 PR、未发版）。P64 在此之前的同样流程见下（工作树分支 `wearetheone777/p64-qwen-status-normalize` / Orca 工作树 `amphipod`），P63 再早一批（`feat/p63-20261230`）。
+- **当前（2026-12-31，v2.5.9 已发布）**：`main` 已含 v2.5.9（tag `v2.5.9`、Release 出包），`develop` 含 P63/P64/P65/P66；P67 在工作树分支 `wearetheone777/p67-date-guard-residue`（Orca 工作树 `butterflyfish`）上完成，**仅本地 commit**（未 push、未开 PR、未发版）。P65 在该分支之前同流程完成并已并回本地 `develop`、推送 `origin/develop`；P64 分支 `wearetheone777/p64-qwen-status-normalize`（Orca 工作树 `amphipod`），P63 再早一批（`feat/p63-20261230`）。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ### 历史：v2.5.1 发布前的领先记录（保留原文，数字是当时的）
@@ -60,6 +60,22 @@
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 
 ## 已收口（本文件登记，不再重复做）
+- **P67 · 日期/时间守卫残留收口（2026-12-31，十一处，零真机请求）**：
+  收 P35 §4 登记、P65 列为「刻意未改」的那批「不抛错、只产出 NaN 字段 / 窗口比较恒 false」
+  的同类点，判据统一走 `src/time-value.js`：① `usage-agg` 的 `hourScope` / `dayScope`
+  坏值回 `null`（不再造 `h:NaN-NaN-NaNTNaN` / `d:NaN-NaN-NaN` 假桶），`addEntry` 坏 ts 归 `now()`
+  （`1e20` 也归入），`localHourFloor` 坏值回当前本地整点，`rollup` / `snapshot` 坏时钟回落；
+  ② `stats.js` / `usage.js` 的 `dayKey` 坏 ts 回 `null`、按天循环跳过；③ `logarchive` 的
+  `dateStrOf` 坏 ts 回落当前本地日（不再写 `run-NaN-NaN-NaN.jsonl`）、`dosDateTime` 回落到
+  ZIP 规范下限（1980-01-01）；④ 千问日聚合坏 ts 跳过；⑤ `traework/makeup.windowState` 坏 now
+  判**未开窗**（原先反而 `open:true` 会触发真实补签）；⑥ `traework/guard` 的 `dayKey` /
+  `dayStart` 坏值回落当前时刻（`dayStart` 回 NaN 会把全部历史当成今日用量）；
+  ⑦ `qoder/credits.dayKey` 坏值 `null` + `admin/routes/qoder.js` 按天循环跳过。
+  `workbuddy/usage.js` 的 `rfc3339Cn` 已核不可达（唯一调用方传内部构造的有效 Date）故不改；
+  `makeup.shouldCatchUp` / `plan` 的坏 now 也**已核不可达**（生产调用方不传 now），留作登记。
+  `test/unit/p67-date-guards-nan.test.js` 18 项先红后绿（修前 15 红）。全量 `npm test` 3085 绿；
+  `npm run verify` 68 项绿 + `verify-qoder-read-idle.js` 单跑绿（run-all 并发已知串扰）。
+  详见 `docs/LANDING-2026-12-31-P67.md`。
 - **P66 · 千问办公三项差距补齐（2026-12-31，零真机请求）**：
   ① **PAT 登录**（差距表 #14）：`login.exchangePat` + `POST /accounts/pat` + 账号页入口；缺 `refresh_token` 不落盘、错误文案脱敏 PAT。
   ② **确定性会话 UUID**（#12，`DUMATE_QWENWORK_STABLE_SESSION` 默认关）：由 system+首条 user 的既有粘性种子 + 账号 id 推导 v4 UUID，多轮共享 Prompt Cache；关闭时逐字不变。
@@ -73,9 +89,11 @@
   （归不进任何一天 → 跳过）；⑥ 千问收编坏 `expiresAt` 显式跳过写回（行为不变、日志说真原因）。
   判据抽成 `src/time-value.js`（`finiteMs` 判 `new Date(n).getTime()` 有限，覆盖 `1e20` 这种
   「有限但超 Date 范围」的值）。`test/unit/p65-date-guards.test.js` 12 项先红后绿（修前 6 红）。
-  P35 §4 里「不抛错、只产出 NaN 字段」的那批仍**刻意未改**（`usage-agg` / `stats` / `usage` /
-  `logarchive` / 千问日聚合 / `makeup` / `workbuddy/usage` / `monthly-billing` / `alerts` /
-  `anthropic-models`）。详见 `docs/LANDING-2026-12-31-P65.md`。
+  P35 §4 里「不抛错、只产出 NaN 字段」的那批在 P65 时**刻意未改**，→ **2026-12-31 P67 已收口**
+  （`usage-agg` / `stats` / `usage` / `logarchive` / 千问日聚合 / `makeup.windowState` /
+  `traework/guard` / `qoder/credits`；`workbuddy/usage` 已核不可达，
+  `monthly-billing` / `alerts` / `anthropic-models` 判定非同类），见上方 P67 条。
+  详见 `docs/LANDING-2026-12-31-P65.md`。
 - **P64 · 千问应用链路 HTTP 状态码归一 + 搭子 embeddings 真机补证（2026-12-31）**：
   ① 应用链路 `index.runOnce` 补 `upstreamStatusError(res)`——非 2xx 且信封认不出（空体 / HTML / `{"success":false}`）时按上游错误抛，走既有协议封套；`{"code":401}` 的判错行为不变。流式分支同根：`chat.postStream` 对非 2xx 不吐帧、不补 `[DONE]`，只回 `{status,headers,raw}`。`test/unit/qwen-upstream-status.test.js` 9 项先红后绿（修前 6/9 失败）。
   ② embeddings 形状补齐（**2 次请求**）：维度 2560；批量 `input: string[]` 可用（3→3，index 0..2 对齐，各 2560 维）；usage 单条 6 / 三条 26 tokens；余额两位小数未见变化（不推断免费）。`probe-dumate-embed.js` 新增 `--probes=` / `--embed-input=batch`（默认不变）。详见 `docs/LANDING-2026-12-31-P64.md`。
@@ -142,6 +160,9 @@
   → **2026-12-31 P65 已把 §4 里风险最高的六处收口**（`records.dailySummary`、三通道
   `shouldCatchup`、`aggregateExpiring`、`expiryDistribution`、traework `dayKey`、千问收编
   `expiresAt`），见上方 P65 条与 `docs/LANDING-2026-12-31-P65.md`。
+  → **同日 P67 把剩下的「不抛错、只产出 NaN」那批也收口了**（`usage-agg` / `stats` / `usage` /
+  `logarchive` / 千问日聚合 / `makeup` / `guard` / `qoder`），§4 已无未处理项；
+  `workbuddy/usage.rfc3339Cn` 与 `monthly-billing` / `alerts` / `anthropic-models` 见上方 P67 条的判定。
 - **P33 批：`x-ratelimit-*` 上游限流余量可观测（2026-12-28，分支 feat/p33-20261227）**：
   搭子**流式**响应头的四个值原样落进 `requests.jsonl`（`up_ratelimit_*`），管理端请求日志
   详情展示；**只记录不改行为**（不降速/不排队/不动 429 与冷却），头不存在不写字段、非流式不产生、

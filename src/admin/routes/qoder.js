@@ -518,6 +518,7 @@ const routes = [
       const byDayMap = new Map();
       for (const r of rows) {
         const k = credits.dayKey(r.ts);
+        if (!k) continue; // 坏 ts 不归任何一天（credits.dayKey 坏值回 null，P67）
         let d = byDayMap.get(k);
         if (!d) { d = { day: k, requests: 0, tokens: 0, credits: 0, credited: 0 }; byDayMap.set(k, d); }
         d.requests++;
