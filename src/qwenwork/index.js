@@ -157,6 +157,32 @@ function markFailure(account, msg) {
 }
 
 /**
+ * 上游 HTTP 状态码判错（P64，2026-12-31）：**非 2xx 一律按上游错误抛出**。
+ *
+ * 为什么必须单独判：`upstream-errors.envelopeStatus` 只认得 `{"code":...}` 这类
+ * 响应体。上游回 4xx/5xx 但体是空串 / HTML 拦截页 / 非信封 JSON
+ * （`{"success":false}`）时它一个字都认不出，旧逻辑把这类响应聚合成空回答并
+ * **当成功返回**（`ok:true`、空正文、无账单行——P63 §3.4 真机 + 离线四种形态实证）。
+ * 口径与 P15/P17 一致：先判 `res.status`，非 2xx 走既有协议错误封套
+ * （`respondDirectError` 按 statusCode 映射 401/429/5xx）。
+ *
+ * 信封能给出更具体的原因时以信封为准（`{"code":401}` 这类既有判错行为保持
+ * 逐字不变——非流式分支里 envelopeStatus 仍先行判定）。
+ *
+ * @returns {Error|null} 非 2xx 时返回带 statusCode 的错误；2xx / 状态未知返回 null
+ */
+function upstreamStatusError(res) {
+  const status = Number(res && res.status) || 0;
+  if (!status || (status >= 200 && status < 300)) return null;
+  const es = chat.envelopeStatus(res && res.raw);
+  const code = es && es.code >= 400 ? es.code : status;
+  const message = (es && es.message) || `上游返回 HTTP ${status}`;
+  const err = new Error(`qwenwork ${code}: ${message}`);
+  err.statusCode = code;
+  return err;
+}
+
+/**
  * 用指定账号跑一次请求（非流式 / 流式由 onChunk 决定）。
  *
  * 带工具的请求启用「播报即收尾」修复（共享判定见 src/repair.js——判据、
@@ -325,6 +351,12 @@ async function runOnce(account, payload, onChunk, opts) {
         throw err;
       }
       settle();
+      // P64：非 2xx 一律按上游错误抛出（不再聚合成「空回答成功」）。
+      // postStream 对非 2xx 不吐帧、只回原文，所以这里判在 firstErr 之后、
+      // 补发 [DONE] 之前——早于任何下游写入，OpenAI 分支还来得及回 4xx。
+      // 「已发」恒 false：非 2xx 体一帧都没进 onChunk（见 chat.postStream）。
+      const httpErr = upstreamStatusError(res);
+      if (httpErr) throw httpErr;
       if (!gate) {
         // 无门（纯对话 / 修复关闭）：与旧路径一致，[DONE] 在此处补发
         if (doneSeen) onChunk('[DONE]');
@@ -358,6 +390,13 @@ async function runOnce(account, payload, onChunk, opts) {
       const err = new Error(`qwenwork ${es.code}: ${es.message}`);
       err.statusCode = es.code;
       throw err;
+    }
+    // P64：信封认不出但 HTTP 状态码是 4xx/5xx（空体 / HTML / {"success":false}）
+    // 时同样按上游错误抛——否则会被聚合成空回答并当成功返回。
+    const httpErr = upstreamStatusError(res);
+    if (httpErr) {
+      settle();
+      throw httpErr;
     }
     const payloads = [];
     for (const line of String(res.raw || '').split('\n')) {

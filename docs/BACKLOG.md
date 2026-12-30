@@ -21,10 +21,8 @@
 | `/v1/voice/polish` 真机 401 | 协议已就绪，上游按账号/灰度开放；开放即用 | `src/qwenwork/voice.js` |
 | 需要官方机器身份的端点 | 订阅周期 `/algo/api/v3/user/status`、隐藏推理模型 —— device flow 账号不带 machine_id/machine_token，需真实指纹 | `CLAUDE.md`「调研缓办清单」 |
 | 平台能力边界 | TRAE `remote.js` / `solo.js` 两条子链路图像仍是占位降级（千问办公图像已于 2026-12-30 P60 P0-1 改为 `imageUrls` + content 数组透传，Qoder 早已走 `imageUrls`）。**2026-12-30 P63 已在 README 如实标注**（主链路透传、两条子链路占位），代码能力未变 | `src/traework/remote.js` / `src/traework/solo.js` |
-| **千问应用链路不看 HTTP 状态码**（2026-12-30 P63 发现，未修） | `index.runOnce` 只经 `upstream-errors.envelopeStatus(raw)` 判错：上游回 **4xx/5xx 但响应体是空体/HTML/非信封 JSON**（如 `{"success":false}`）时，`chat.post` 的 `res.status` 被忽略，聚合出空回答并当成功返回（`ok:true`、空正文、无账单行）。P63 真机用故意失效凭证复现（2 次请求均「成功」返回空），离线桩四种形态复现：401+空体、401+`{"success":false}`、500+HTML 全部「成功」，只有 `{"code":401}` 被正确判错。修法应比照 P15/P17（先判 `res.status`，非 2xx 一律按上游错误封套），**P63 任务范围只到 web-gateway/文档，未改** | `src/qwenwork/index.js` 的 `runOnce`（非流式分支）；复现脚本见 `docs/LANDING-2026-12-30-P63.md` §3.4 |
 | **搭子每日奖励的两条真机路径待复测（P47，2026-12-29）** | 分享广场 claim 当天返回 `rewardCount=0`（无可领），未观测到「+10 入账」；新手引导 `progress/action` 未真机执行（偏好选择不代做，账号 stage 也未到 `start_task`）。**需在有可领分享奖励的日子**跑 `node test/probe-dumate-rewards.js --yes`，并另找一个 `stage=start_task` 的账号验证「action → status=completed → totalPoints 差额」。本轮真机预算记账有失误（管道截断可能导致 6→9 次），见 `docs/LANDING-2026-12-29-P47.md` §4 | `src/dumate-rewards.js`；`test/probe-dumate-rewards.js` |
 | **P47 真机探针的预算纪律** | 探针输出**不要用 `| head` 截断**：EPIPE 发生前脚本可能已把后续写请求发出，事后无法证明请求数。以后一律 `> 文件` 再查看 | `test/probe-dumate-rewards.js` |
-| **搭子 embeddings 的详细形状未留档（P50-G8，2026-12-29）** | 4 次硬预算已用尽，首跑 `--out` 只认 `--out=` 导致明细 JSON 没落盘：只确认 `POST /embeddings` 200 与顶层键（`object/model/id/data/usage`），**向量维度、批量 `input: string[]`、逐次 token/积分未测**。探针脚本已修（两种 `--out`/`--max-requests` 写法都认），要补证据需再获 1–2 次真机授权 | `probe-dumate-embed.js`；`docs/LANDING-2026-12-30-P50.md` §6 |
 
 ## 已具备能力（登记，非待办）
 
@@ -60,6 +58,9 @@
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 
 ## 已收口（本文件登记，不再重复做）
+- **P64 · 千问应用链路 HTTP 状态码归一 + 搭子 embeddings 真机补证（2026-12-31）**：
+  ① 应用链路 `index.runOnce` 补 `upstreamStatusError(res)`——非 2xx 且信封认不出（空体 / HTML / `{"success":false}`）时按上游错误抛，走既有协议封套；`{"code":401}` 的判错行为不变。流式分支同根：`chat.postStream` 对非 2xx 不吐帧、不补 `[DONE]`，只回 `{status,headers,raw}`。`test/unit/qwen-upstream-status.test.js` 9 项先红后绿（修前 6/9 失败）。
+  ② embeddings 形状补齐（**2 次请求**）：维度 2560；批量 `input: string[]` 可用（3→3，index 0..2 对齐，各 2560 维）；usage 单条 6 / 三条 26 tokens；余额两位小数未见变化（不推断免费）。`probe-dumate-embed.js` 新增 `--probes=` / `--embed-input=batch`（默认不变）。详见 `docs/LANDING-2026-12-31-P64.md`。
 - **P63 · 9084 `sendJSON` 已发头收口 + 过时注释/README 反向核对 + P62 未核实项真机收口（2026-12-30）**：
   ① 9084 `sendJSON` 在 `headersSent` 后不再静默 `return`（按 9080 `safeSendErrorJSON` 口径 `safeEnd` + 日志；当前不可达，防将来新增出口挂连接），`test/unit/p63-web-gateway-sendjson.test.js` 3 项先红后绿；
   ② `src/` 的 9082/9083 注释复核（5 处均为带说明的历史叙述，规则 G 已守）+ 5 处测试注释改为现役端口（网关 9080 / 管理端 9081）+ README 图像覆盖/TRAE 子链路/零依赖口径/ASR 前缀对齐代码；

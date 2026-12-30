@@ -565,8 +565,25 @@ User-Agent: QwenWork/<版本> (Windows; x64)   x-client-source: desktop   x-mule
 | 多账号（账号 1 换票 401 → 账号 2） | 第一轮 `onAccount` 依次 [1, 2]，第二轮粘到 2；两行账都 `account_id=2` |
 | 修复重试轮（离线，桩上游） | 真实 `runOnce` 跑 2 轮，同一 session、两个不同 turn_id 各落一行（每行 -0.0009），`sameSession=true` / `distinctTurns=true` |
 
-**同批发现的边界（未修，登记在 `docs/BACKLOG.md`）**：应用链路 `runOnce`
-只认 `envelopeStatus` 判错，**不判 `chat.post` 的 HTTP 状态码**——上游回
+**同批发现的边界（P64 已收口）**：应用链路 `runOnce` 原先只认
+`envelopeStatus` 判错，**不判 `chat.post` 的 HTTP 状态码**——上游回
 4xx/5xx 但响应体是空体/HTML/非信封 JSON 时会被聚合成「空回答成功」。
 P63 真机用故意失效凭证复现（两次请求均 `ok:true`、空正文、无账单行），
 离线桩四种形态复现（只有 `{"code":401}` 被正确判错）。
+
+### 上游错误判据：先判 HTTP 状态码（P64，2026-12-31）
+
+**两层判据，顺序固定**：先 `envelopeStatus(raw)`（认得 `{"code":...}` /
+信封 `statusCodeValue` 时给出更具体的原因），再 `upstreamStatusError(res)`
+（`src/qwenwork/index.js`）——**非 2xx 一律按上游错误抛**，带 `statusCode`
+交给 `respondDirectError` 的既有协议封套（401 → auth_error、429 → rate_limit、
+5xx → upstream_error）。
+
+- **非流式**：`chat.post` 返回的 `res.status` 直接判，空体 / HTML / `{"success":false}`
+  都抛错，不再聚合成空回答。
+- **流式**：`chat.postStream` 对非 2xx **不回调任何帧、不补 `[DONE]`**，只回
+  `{status, headers, raw}`；`runOnce` 在补发 `[DONE]` 之前判错。所以 OpenAI
+  路径还来得及回 4xx（头尚未发出），翻译器路径至少能收到真实错误而不是空流。
+- **信封体判错行为不变**：`{"code":401}` 这类仍是 `envelopeStatus` 先命中，
+  状态码与原因逐字不变（`test/unit/qwen-upstream-status.test.js` 锁住）。
+- 2xx 正常路径（账单接线、修复重试、MaaS 池选号、`[DONE]` 收尾）零改动。

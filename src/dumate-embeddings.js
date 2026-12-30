@@ -11,6 +11,12 @@
 //   三个能力都在上游可用；本模块只接 embeddings，rerank/OCR 见
 //   docs/LANDING-2026-12-30-P50.md（未接路由，不猜协议）。
 //
+// P64（2026-12-31）真机补证（2 次请求，probe-dumate-embed.js --probes=embeddings）：
+//   向量维度 **2560**（单条与批量一致）；`input: string[]` 批量可用——3 条输入
+//   返回 data 3 条、index 0..2 与输入顺序一致、各 2560 维；usage 按 tokenizer
+//   计（单条 6 / 三条 26 prompt_tokens）；余额两位小数两次都未见变化（单次低于
+//   0.005 积分精度，**不能**据此外推「免费」）。
+//
 // 与 WorkBuddy 的 bge-m3 是**两套嵌入注册表**：`/v1/embeddings` 的既有语义
 // 默认归 WorkBuddy，只有命中本模块的搭子模型名才切到搭子。不要反过来让
 // bge-m3 落进搭子兜底——那会把一条能用的嵌入链路静默打坏。

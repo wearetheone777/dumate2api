@@ -186,6 +186,7 @@
 | `node test/verify-qwen-wallets-zero.js` | 「每日额度被读成 0」的两层纠错（拦截 https 层喂预设响应）：重试恢复、`account-context` 交叉验证还原真实 daily、真实归零如实上报并标 retried、免费扣完转付费不误判 |
 | `node --test test/unit/qwen-billing.test.js` | 计费自检纯函数：三池差值口径、负值坏读、每千 token 成本、消耗归属 |
 | `node --test test/unit/qwen-billing-probe.test.js` | 计费探针的路由编排打桩 |
+| `node --test test/unit/qwen-upstream-status.test.js` | 应用链路**先判 HTTP 状态码**（P64，9 项）：非 2xx + 空体 / HTML / `{"success":false}` 在非流式与流式都抛对应 `statusCode`（流式断言 `onChunk` 一帧未收、不许补 `[DONE]`）；`{"code":401}` 的既有信封判错不变；200 成功路径不变。打桩 `https.request`，`chat.post` / `postStream` 走真代码。改 `src/qwenwork/index.js` 的 `runOnce` 或 `chat.js` 的 `postStream` 先跑它 |
 
 ## TRAE
 
