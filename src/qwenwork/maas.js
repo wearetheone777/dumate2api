@@ -692,10 +692,34 @@ async function sendWithAccount(account, ctx) {
   }
 }
 
-/** 默认路径（P61 行为，逐字保留）：只用 preferred / 显式指定的一个账号。 */
+/**
+ * 默认路径：只用 preferred / 显式指定的一个账号，但在换票前补两道只读闸门（P68）：
+ *   1. Key 的 `account_allowlist` 不放行（含显式 `opts.account`）→ 回落应用链路；
+ *   2. 非显式账号的默认 preferred 路径：账号在池里不可用（冷却/熔断/模型负缓存/
+ *      凭证失效/禁用暂停/在途满）→ 回落应用链路，由应用链路按同一池状态选号。
+ * 通过后仍只打这一个账号（不换号、不扩面）；结果按 sendPooled 同口径反馈池。
+ */
 async function sendSingle(ctx) {
-  const { payload, onChunk, opts, deps } = ctx;
+  const { payload, onChunk, opts, deps, model } = ctx;
   const account = opts.account || accountForMint(deps);
+  // 显式给了账号（单测/探针）：不进池选号、不受池冷却拦截（与 send 的分流取舍
+  // 一致），但白名单仍约束——不能拿一个被 Key 排除的号去换票。
+  const explicit = !!(opts.account || deps.account);
+  const channelPool = require('../channel-pool');
+  const fallbackToApp = () => require('./index').send(payload, onChunk, opts);
+  if (account) {
+    if (channelPool.hasAccountAllowlist(opts.key)
+      && !channelPool.filterCandidatesByKey('qwenwork', [account], opts.key).length) {
+      return fallbackToApp();
+    }
+    // 只读可用性判定：availability 不 acquire / 不 markPicked / 不写 sticky，
+    // 探针也不会写型改池状态；判据与 pickCandidate 同源（白名单 + 冷却/熔断/
+    // 模型负缓存/凭证失效/禁用暂停/在途帽）。
+    if (!explicit
+      && !channelPool.availability('qwenwork', [account], { model, key: opts.key }).usable) {
+      return fallbackToApp();
+    }
+  }
   // 每日积分保护（默认关）：MaaS 只用账号池的 preferred，保护时同样要拦。
   // **被拦时回落应用链路**而不是直接 429——应用链路会在**全部**账号都被拦时
   // 才回 429，且它能换到别的号；MaaS 只是加速链路，不该比主链路更早放弃。
@@ -703,16 +727,45 @@ async function sendSingle(ctx) {
     const protect = require('./protect');
     if (protect.active()) {
       const g = await protect.guard([account], deps.protect || {});
-      if (g.blocked.size) return require('./index').send(payload, onChunk, opts);
+      if (g.blocked.size) return fallbackToApp();
     }
   }
-  const r = await sendWithAccount(account, ctx);
+  let r;
+  try {
+    r = await sendWithAccount(account, ctx);
+  } catch (e) {
+    // 反馈池（P68）：与 sendPooled 同口径。只对**真实上游 HTTP 错误**（code > 0）
+    // 喂池，探针不写型惩罚；换票失败/网络层（code 0）是 MaaS 链路自己的事，
+    // 不连坐同池的主链路。显式账号不进池也不喂池。
+    if (!explicit && account) {
+      const code = Number(e.statusCode) || 0;
+      if (!opts.probe && code > 0) {
+        channelPool.noteError('qwenwork', account.id, { status: code, message: e.message, model });
+        try {
+          const { normalizeError } = require('../errtext');
+          const store = deps.authStore || require('./auth');
+          store.patch(account.id, { lastError: normalizeError(e.message) });
+        } catch (e2) { /* 记不下不影响主流程 */ }
+      }
+    }
+    throw e;
+  }
   if (r === NO_CRED) {
     // 两条路都拿不到票：**回落应用链路**（与改动前 available()=false 时同效）。
     // 区别只在判定时机——以前是路由层判「MaaS 不可用」直接不选它，现在
     // 手上没票时才在 send 里兜，避免「启用 MaaS 后没票就整条通道 503」。
     // index.send 不会回调 maas.send（status() 才用 meta），没有递归风险。
-    return require('./index').send(payload, onChunk, opts);
+    return fallbackToApp();
+  }
+  if (!explicit && account) {
+    // 成功喂池：清熔断/软退避/防误杀计数，并清掉上次的 lastError 标记（同 sendPooled）
+    channelPool.noteSuccess('qwenwork', account.id);
+    if (account.lastError) {
+      try {
+        const store = deps.authStore || require('./auth');
+        store.patch(account.id, { lastError: '' });
+      } catch (e) { /* 清标记失败不影响请求结果 */ }
+    }
   }
   return r;
 }
