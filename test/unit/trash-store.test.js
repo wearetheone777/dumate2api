@@ -18,9 +18,11 @@ const path = require('path');
 const { tmpDir } = require('../helpers/tmpdir');
 const TMP = tmpDir('dumate-trash');
 process.env.DUMATE_ADMIN_DATA = TMP;
+delete process.env.DUMATE_CREDS_KEY_FILE;
 
 const trash = require('../../src/admin/trash');
 const accounts = require('../../src/accounts');
+const creds = require('../../src/creds-crypto');
 
 const DAY = 86400000;
 
@@ -31,10 +33,12 @@ function seedAccounts(rows) {
   });
 }
 
-// 直接读回收站文件（绕过 list 的视图层，核对落盘原文）
+// 读回收站落盘条目（P69 起是加密信封，经 creds-crypto 解密取数组，绕过 list 的视图层）
 function readTrashRaw(ch) {
-  return JSON.parse(fs.readFileSync(path.join(TMP, trash.SPECS[ch].file), 'utf8'));
+  const r = creds.readJSON(path.join(TMP, trash.SPECS[ch].file));
+  return r.data;
 }
+// 故意直接写旧明文：继续覆盖「读兼容明文回收站」的语义
 function writeTrashRaw(ch, entries) {
   fs.writeFileSync(path.join(TMP, trash.SPECS[ch].file), JSON.stringify(entries));
 }
@@ -102,6 +106,9 @@ test('软删除：账号离开 live、进入回收站，凭据随记录原样搬
   assert.strictEqual(entry.name, '甲', '展示名快照');
   assert.strictEqual(entry.expiresInDays, trash.TRASH_RETENTION_DAYS, '到期 = 删除 + 保留期');
   assert.ok(entry.expiresAt > entry.deletedAt, 'expiresAt 晚于 deletedAt');
+  const rawText = fs.readFileSync(path.join(TMP, trash.SPECS.dumate.file), 'utf8');
+  assert.strictEqual(JSON.parse(rawText).enc, 'v1', '回收站落盘是加密信封（P69）');
+  assert.ok(!rawText.includes('ck-secret-101'), '密文不含 cookie 原文');
   const raw = readTrashRaw('dumate');
   assert.strictEqual(raw[0].account.cookie, 'ck-secret-101', 'cookie 原样入回收站（恢复无损的关键）');
   trash.clearTrash('dumate');

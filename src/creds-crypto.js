@@ -1,7 +1,8 @@
-// src/creds-crypto.js - 账号凭据落盘加密（G12 / P56）
+// src/creds-crypto.js - 账号凭据落盘加密（G12 / P56；P69 纳入回收站文件）
 //
 // 背景：data/ 下的五个账号文件（web / qwenwork / traework / qoder / workbuddy）
-// 存的是能直接调上游的凭证（cookie / refresh token），原来是明文 JSON——
+// 与五个账号回收站文件（`*-accounts-trash.json`，凭据原样保留）存的都是能直接
+// 调上游的凭证（cookie / refresh token），原来是明文 JSON——
 // accounts.js 文件头自己写着「data/ 目录的权限就是这些账号的权限边界」。
 // 本模块把落盘换成 AES-256-GCM 信封，权限边界不再是「目录权限」，
 // 而是「目录权限 + 密钥文件」。
@@ -39,14 +40,28 @@ const IV_BYTES = 12;
 const TAG_BYTES = 16;
 const KEY_BYTES = 32;
 
-// 五个账号凭据文件（迁移与状态接口的唯一清单）。新增通道账号文件时加一行。
+// 五个账号凭据文件（保持「五个账号文件」口径）。新增通道账号文件时加一行。
+// shape:'accounts' 表示顶层是 { accounts: [...] }。
 const ACCOUNT_FILES = [
-  { file: 'web-accounts.json', label: '搭子网页账号' },
-  { file: 'qwenwork-accounts.json', label: '千问办公账号' },
-  { file: 'traework-accounts.json', label: 'TRAE Work 账号' },
-  { file: 'qoder-accounts.json', label: 'Qoder 账号' },
-  { file: 'workbuddy-accounts.json', label: 'WorkBuddy 账号' },
+  { file: 'web-accounts.json', label: '搭子网页账号', shape: 'accounts' },
+  { file: 'qwenwork-accounts.json', label: '千问办公账号', shape: 'accounts' },
+  { file: 'traework-accounts.json', label: 'TRAE Work 账号', shape: 'accounts' },
+  { file: 'qoder-accounts.json', label: 'Qoder 账号', shape: 'accounts' },
+  { file: 'workbuddy-accounts.json', label: 'WorkBuddy 账号', shape: 'accounts' },
 ];
+
+// 五个账号回收站文件（P69）：同样是凭据文件（记录里内嵌 cookie / token），
+// 顶层形状是**数组**而不是 { accounts: [] }。
+const TRASH_FILES = [
+  { file: 'web-accounts-trash.json', label: '搭子网页账号回收站', shape: 'array' },
+  { file: 'qwenwork-accounts-trash.json', label: '千问办公账号回收站', shape: 'array' },
+  { file: 'traework-accounts-trash.json', label: 'TRAE Work 账号回收站', shape: 'array' },
+  { file: 'qoder-accounts-trash.json', label: 'Qoder 账号回收站', shape: 'array' },
+  { file: 'workbuddy-accounts-trash.json', label: 'WorkBuddy 账号回收站', shape: 'array' },
+];
+
+// 全部凭据文件清单（迁移与状态接口用）：账号 5 + 回收站 5。
+const CRED_FILES = [...ACCOUNT_FILES, ...TRASH_FILES];
 
 class CredsError extends Error {
   constructor(code, message) {
@@ -208,7 +223,7 @@ function warnPlaintext(filePath) {
   if (warnedPlaintext.has(k)) return;
   warnedPlaintext.add(k);
   try {
-    console.warn(`[creds] ${fileLabel(filePath)} 仍是明文；可用管理端 POST /api/admin/creds/migrate 一次性加密（读兼容，不影响使用）`);
+    console.warn(`[creds] 凭据文件 ${fileLabel(filePath)} 仍是明文；可用管理端 POST /api/admin/creds/migrate 一次性加密（读兼容，不影响使用）`);
   } catch (e) { /* 告警绝不阻断读 */ }
 }
 function _resetWarnState() { warnedPlaintext.clear(); }
@@ -319,10 +334,10 @@ function migrateFile(filePath) {
   return { ok: true, migrated: true };
 }
 
-/** 迁移全部账号文件（管理端按钮与离线工具共用）。逐文件回报，坏文件不阻断其余 */
+/** 迁移全部凭据文件（账号 5 + 回收站 5；管理端按钮与离线工具共用）。逐文件回报，坏文件不阻断其余 */
 function migrateAll(dir) {
   const base = dir || dataDir();
-  return ACCOUNT_FILES.map((spec) => ({ file: spec.file, label: spec.label, ...migrateFile(path.join(base, spec.file)) }));
+  return CRED_FILES.map((spec) => ({ file: spec.file, label: spec.label, ...migrateFile(path.join(base, spec.file)) }));
 }
 
 /** 密钥状态（给管理端点只读展示；绝不返回密钥本身） */
@@ -346,6 +361,8 @@ module.exports = {
   ENC_VERSION,
   ALG,
   ACCOUNT_FILES,
+  TRASH_FILES,
+  CRED_FILES,
   dataDir,
   keyFilePath,
   keyStatus,
