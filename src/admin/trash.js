@@ -7,7 +7,10 @@
 //
 // ## 存储形态：独立回收站文件，不动 live 账号文件
 //
-// 五条通道各一个 `<live 文件名>-trash.json`（含凭据，writeJSON 已做 0600 + 权限收紧）。
+// 五条通道各一个 `<live 文件名>-trash.json`。P69 起与五个账号文件同走
+// `src/creds-crypto.js` 的 AES-256-GCM 加密信封（顶层仍是条目数组，只是落盘套了
+// 信封；权限 0600 + 原子 rename），**不再是明文 0600**；旧明文回收站读兼容
+// （一次性告警），经管理端 `POST /api/admin/creds/migrate` 一次性加密。
 // 刻意**不**用「live 文件里加 trashedAt 标记」的方案：pool 选号 / keepalive / FEFO /
 // 积分视图都直接读 live accounts 列表，标记方案要求每个消费方都记得过滤，
 // 漏一处就是「已删除的账号继续接流量」的静默故障。搬走记录让 live 文件根本不含
@@ -23,8 +26,9 @@
 //
 // - 认不出的 key ⇒ 恢复 / 永久删除拒绝，不静默当成功；
 // - live 已存在同 id ⇒ 恢复拒绝（不覆盖——恢复不能成为冲掉现有账号的隐蔽入口）；
-// - 回收站文件解析失败 ⇒ 所有写路径拒绝（宁可不写，不在损坏库上覆盖；
-//   参考实现同款纪律：把损坏当空库写空等于在误判上把仅存数据抹掉）。
+// - 回收站文件解析失败 / 解不开（坏 JSON / 坏信封 / 错 key / 缺 key）⇒
+//   所有写路径拒绝（宁可不写，不在损坏库上覆盖；参考实现同款纪律：把损坏当空库
+//   写空等于在误判上把仅存数据抹掉）。
 //
 // ## 与参考实现的刻意偏离
 //
@@ -35,9 +39,9 @@
 //   单进程写就单进程清，不引入跨进程写竞争；
 // - key = 各通道账号存储的数字 id（本仓库账号记录的唯一键），不是 uid。
 
-const fs = require('fs');
 const store = require('./store');
 const filelock = require('../filelock');
+const creds = require('../creds-crypto');
 
 // 保留期（天）与条数上限。上限防「批量导入 → 批量删除」把含凭据的文件撑到无限大；
 // 先到先出（按删除时间，最旧的先清）。
@@ -82,26 +86,25 @@ function specOf(channel) {
   return spec;
 }
 
-// 宽松读：文件缺失 ⇒ []；解析失败 ⇒ null（写路径据此拒绝，列表路径据此标 corrupt）。
+// 宽松读（走 creds-crypto）：文件缺失 ⇒ []；正常读出数组 ⇒ 该数组（旧明文读兼容）；
+// 读出非数组 ⇒ []；任何 CredsError（坏 JSON / 坏信封 / 错 key / 缺 key / 读失败）⇒ null
+// （写路径据此拒绝，列表路径据此标 corrupt）——绝不把解不开当空数组覆盖。
 // 列表要「界面能起来」，写路径必须知道底数——与参考实现的 load/load_checked 分工同款。
 function readEntries(spec) {
-  let raw;
+  let r;
   try {
-    raw = fs.readFileSync(store.dataPath(spec.file), 'utf8');
-  } catch (e) {
-    return [];
-  }
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    r = creds.readJSON(store.dataPath(spec.file));
   } catch (e) {
     return null;
   }
+  if (!r.exists) return [];
+  return Array.isArray(r.data) ? r.data : [];
 }
 
-// 原子写走 store.writeJSON（0600 + fileperm 收紧 + rename），与凭证文件同款纪律。
+// 原子写走 creds.writeJSON（AES-256-GCM 信封 + 0600 + fileperm 收紧 + rename），
+// 与账号凭据文件同款纪律；目标已是信封但缺 key 时按 creds-crypto 既有规则拒绝。
 function writeEntries(spec, entries) {
-  store.writeJSON(spec.file, entries);
+  creds.writeJSON(store.dataPath(spec.file), entries);
 }
 
 // 排序键：删除时刻；**解析不出记最旧**（最先被裁）——回落成「现在」会把坏记录
@@ -148,7 +151,7 @@ function trashAccount(channel, id) {
   const mod = spec.mod();
   const trash = readEntries(spec);
   if (trash === null) {
-    return { ok: false, error: `回收站文件损坏，拒绝写入（先手工处理 ${spec.file}）` };
+    return { ok: false, error: `回收站文件损坏或解不开（缺密钥/密钥不匹配），拒绝写入（先手工处理 ${spec.file}）` };
   }
   const key = String(id);
   const data = mod.load();
@@ -193,7 +196,7 @@ function restoreAccount(channel, key) {
   const mod = spec.mod();
   const trash = readEntries(spec);
   if (trash === null) {
-    return { ok: false, error: `回收站文件损坏，拒绝写入（先手工处理 ${spec.file}）` };
+    return { ok: false, error: `回收站文件损坏或解不开（缺密钥/密钥不匹配），拒绝写入（先手工处理 ${spec.file}）` };
   }
   const idx = trash.findIndex((e) => e.key === String(key));
   if (idx < 0) return { ok: false, error: '回收站中没有该账号' };
@@ -229,7 +232,7 @@ function purgeAccount(channel, key) {
   const spec = specOf(channel);
   const trash = readEntries(spec);
   if (trash === null) {
-    return { ok: false, error: `回收站文件损坏，拒绝写入（先手工处理 ${spec.file}）` };
+    return { ok: false, error: `回收站文件损坏或解不开（缺密钥/密钥不匹配），拒绝写入（先手工处理 ${spec.file}）` };
   }
   const before = trash.length;
   const next = trash.filter((e) => e.key !== String(key));
@@ -244,7 +247,7 @@ function purgeAccount(channel, key) {
 function clearTrash(channel) {
   const spec = specOf(channel);
   const entries = readEntries(spec);
-  if (entries === null) return { ok: false, corrupt: true, removed: 0, error: '回收站文件损坏，拒绝覆盖' };
+  if (entries === null) return { ok: false, corrupt: true, removed: 0, error: '回收站文件损坏或解不开（缺密钥/密钥不匹配），拒绝覆盖' };
   if (entries.length > 0) writeEntries(spec, []);
   return { ok: true, removed: entries.length };
 }

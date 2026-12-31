@@ -20,6 +20,7 @@
 
 ### Changed
 
+- **账号回收站落盘加密（P69，收口 P56 §4 未做项，零真机请求）**：`*-accounts-trash.json`（五通道回收站，凭据原样保留）此前仍是明文，现与五个账号文件同走 `src/creds-crypto.js` 的 AES-256-GCM 信封（`src/admin/trash.js` 的 `readEntries`/`writeEntries` 改调 `creds.readJSON`/`creds.writeJSON`），旧明文回收站读兼容（一次性告警）；坏 JSON / 坏信封 / 错 key / 缺 key 一律 fail-closed（写路径拒绝、列表标 `corrupt:true`，绝不把解不开当空数组覆盖，文件字节不变）。`creds-crypto` 新增 `TRASH_FILES` 与合并清单 `CRED_FILES`（账号 5 + 回收站 5，条目带 `shape:'accounts'|'array'`），`migrateAll()`、`GET /api/admin/creds/status`、`POST /api/admin/creds/migrate` 覆盖全部 10 个文件（幂等；状态接口按形状数条目数）。`test/unit/p69-trash-encrypt.test.js` 5 项新增（先红后绿），`trash-store.test.js` 落盘断言改为解信封，`verify-trash-api.js` 同改。详见 `docs/LANDING-2026-12-31-P69.md`。
 - **9082/9083 过时注释与 README 反向核对（P63，零行为变更）**：`src/` 的退役端口注释已在 P2 批收口并由 `test/verify-web-invariants.js` 规则 G 守住（本批复核 5 处均为带说明的历史叙述）；补清 5 处仍把旧端口写成现役拓扑的**测试注释**（管理端现 9081 / 网关现 9080）。README 逐条对到代码：TRAE Work 图像只有主链路透传、`remote`/`solo` 两条子链路仍是占位降级；「零第三方依赖」收口为**网关进程**口径（`playwright-core` 是管理端进程的运行期依赖，唯一 `require` 在 `src/login-browser.js`）；ASR 双通道的模型名前缀补齐 `dumate/asr*`、`dumate:asr*` 与裸 `asr`。
 
 ### Fixed

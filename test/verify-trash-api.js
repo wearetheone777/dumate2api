@@ -16,6 +16,7 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'dumate-trash-api-'));
 process.env.DUMATE_ADMIN_DATA = TMP;
 
 const trash = require('../src/admin/trash');
+const creds = require('../src/creds-crypto');
 const accounts = require('../src/accounts');
 const wbAuth = require('../src/workbuddy/auth');
 const accountRoutes = require('../src/admin/routes/accounts');
@@ -161,7 +162,9 @@ function seedDumate(rows) {
     assert.strictEqual(del.body.trashed, true);
     assert.strictEqual(del.body.name, 'wb 三十一', 'nameOf 取 nickname');
     assert.deepStrictEqual(wbAuth.load().accounts, [], 'live 清空');
-    const raw = JSON.parse(fs.readFileSync(path.join(TMP, trash.SPECS.workbuddy.file), 'utf8'));
+    const rawText = fs.readFileSync(path.join(TMP, trash.SPECS.workbuddy.file), 'utf8');
+    assert.strictEqual(JSON.parse(rawText).enc, 'v1', '回收站落盘是加密信封（P69）');
+    const raw = creds.readJSON(path.join(TMP, trash.SPECS.workbuddy.file)).data;
     assert.strictEqual(raw[0].account.refreshToken, 'WB-RT-31', '凭据随记录入回收站');
     const res = await call(wbRoutes.routes, 'POST', '/trash/31/restore');
     assert.strictEqual(res.status, 200);

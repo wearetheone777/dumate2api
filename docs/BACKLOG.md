@@ -11,7 +11,7 @@
 | **千问 PAT 登录真机验证（P66 ①，2026-12-31）** | 免浏览器的 PAT 登录已实现（`POST /api/v1/jobToken/exchange`，前端有入口、离线 10 项绿），但**端点/请求头/响应字段只核实到社区源码**（VVVVVVVILK/QwenWork2API），本仓**未真机调用过**。阻塞点：需要 owner 提供一枚真实 PAT（千问办公网页端生成）。拿到后跑一次管理端「用 PAT 登录」即可收口：成功则补真机记录，失败则先查请求头组合（现用 device flow 那套已验证的 `X-QwenWork-*`） | `src/qwenwork/login.js` 的 `exchangePat`；`docs/CHANNEL-QWENWORK.md`「PAT 登录」节 |
 | **确定性会话 UUID 的缓存收益量化（P66 ②）** | 稳定 `session_id` 已实现（默认关），但「稳定 id ⇒ 上游 Prompt Cache 命中率提升」只有社区证据（且社区验的是 MaaS 桌面会话，与本仓应用链路 SSE 端点不同源）。量化需成对的同前缀请求对比 usage 的缓存字段，**是计费请求**，留给 owner 决定是否跑 | `src/qwenwork/session-uuid.js`；`DUMATE_QWENWORK_STABLE_SESSION` |
 | **能力扩展池**（逐条单独立项，不在当前批次） | 视频分镜 / 首尾帧（`video_elements/async`）、MCP connector 写入侧：第一批 `checkin` + `claim_rewards`、第二批 `checkin-all` / `pool` / `schedule` 已落地（见「已收口」），**仅剩 `config`（`update_config`）为候选、按拍板不实现**；另有 IM 桥、记忆库、云端 Agent SSE、企业版（无企业账号无法验证）、新号福利/兑换码（ToS 风险，需单独决策） | `docs/DEV-PLAN-NEXT-2026-12-23.md` P2-7 |
-| **真实 `data/` 的账号加密迁移（P56，2026-12-30）** | 落盘加密已实现（五个账号文件走 `src/creds-crypto.js`，密钥 `data/.creds.key`），但**本轮不迁移真实 `data/`**：`GET /api/admin/creds/status` 看 `pendingMigration`，owner 确认后 `POST /api/admin/creds/migrate` 一次性加密（幂等、已加密跳过、坏文件如实报错不写）。**密钥文件必须与账号文件一起备份**——只拷账号文件没有密钥会解不开（会明确报错，不被当空库覆盖）。回收站 `*-accounts-trash.json` 仍明文，未在本批范围 | `src/creds-crypto.js`；`src/admin/routes/creds.js` |
+| **真实 `data/` 的账号加密迁移（P56，2026-12-30）** | 落盘加密已实现（五个账号文件走 `src/creds-crypto.js`，密钥 `data/.creds.key`），但**本轮不迁移真实 `data/`**：`GET /api/admin/creds/status` 看 `pendingMigration`，owner 确认后 `POST /api/admin/creds/migrate` 一次性加密（幂等、已加密跳过、坏文件如实报错不写）。**密钥文件必须与账号文件一起备份**——只拷账号文件没有密钥会解不开（会明确报错，不被当空库覆盖）。回收站 `*-accounts-trash.json` 已于 **2026-12-31 P69** 纳入同一加密信封与迁移清单（`CRED_FILES` 共 10 个文件，见「已收口」P69 条） | `src/creds-crypto.js`；`src/admin/routes/creds.js` |
 | **搭子双端签到的「多 300」真机复测（P45，2026-12-29）** | 双端签到已实现（网页端 + PC 端各出结果、按端记账，见 `docs/LANDING-2026-12-29-P45.md`），但真机验收当天两个账号两端都 `has_issued=true`：服务端 00:00 自动发一笔 500 分 `login_bonus`，对已领端补发 PC POST 余额差额为 0。**需在某端 `has_issued=false` 的日子**跑 `node test/probe-dumate-dual-checkin.js --yes` 记录两端 `totalPoints` 差额，确认社区所说「网页端 200 + PC 端 300」是否成立；若服务端恒自动发 500 且两端 claim 均 no-op，则双端收益是可观测性而非多加 300，**owner 2026-12-29 拍板：保留双端动作，每天两端各打一次**；等 `has_issued=false` 的日子复跑探针再定去留 | `src/dumate-web.js` 的 `pcLoginBonusInfo`/`pcClaimLoginBonus`；`test/probe-dumate-dual-checkin.js` |
 
 ## 已知缺口（有代码证据，暂无法离线闭环）
@@ -60,6 +60,17 @@
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 
 ## 已收口（本文件登记，不再重复做）
+- **P69 · 账号回收站落盘加密（2026-12-31，收口 P56 §4，零真机请求）**：
+  `*-accounts-trash.json`（五通道回收站，凭据原样保留）不再是明文——`src/admin/trash.js`
+  的 `readEntries`/`writeEntries` 改走 `src/creds-crypto.js` 的 `readJSON`/`writeJSON`
+  （AES-256-GCM 信封 + 0600 + 原子 rename）；旧明文回收站读兼容（一次性告警）；
+  坏 JSON / 坏信封 / 错 key / 缺 key 一律 fail-closed（写路径拒绝、列表标 `corrupt:true`、
+  文件字节不变）。`creds-crypto` 新增 `TRASH_FILES`（shape:'array'）与合并清单
+  `CRED_FILES`（5 账号 + 5 回收站），`migrateAll()` 与 `/api/admin/creds/status`、
+  `POST /api/admin/creds/migrate` 覆盖 10 个文件（幂等；状态接口按 shape 数条目数）。
+  `test/unit/p69-trash-encrypt.test.js` 5 项先红后绿；`trash-store.test.js` 落盘断言改解信封
+  （13 项语义断言保留），`verify-trash-api.js` 同改。全量 `npm test` / `npm run verify` 全绿。
+  详见 `docs/LANDING-2026-12-31-P69.md`。
 - **P68 · MaaS 默认路径补白名单与池闸门（2026-12-31，零真机请求）**：
   收 P61 §7 登记缺口：`DUMATE_QWENWORK_MAAS_POOL` 关闭（默认）时 `maas.send` 的
   `sendSingle` 只用 `authStore.preferred()`，Key 的 `account_allowlist` 与池的冷却/熔断/
