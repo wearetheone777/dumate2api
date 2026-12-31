@@ -502,8 +502,10 @@ function release(uid) {
  *   nextInMs 最早恢复的冷却剩余毫秒（没有可恢复的冷却时为 0）
  */
 function availability(channel, candidates, opts = {}) {
+  // 与 pickCandidate 同一份候选过滤：凭证已判死（退场标记 + access 过期）的号
+  // 不进候选，否则 pickCandidate 返回 null 时这里还会说 usable:true（P68 收口）。
   const list = filterCandidatesByKey(channel,
-    (candidates || []).filter((a) => a && a.id !== undefined), opts.key);
+    (candidates || []).filter((a) => a && a.id !== undefined && !credentialDead(a)), opts.key);
   const maxInFlight = Number(opts.inFlightMax) > 0 ? Number(opts.inFlightMax)
     : (inflightMaxOf(channel) || DEFAULTS.inFlightMax);
   const minMs = minIntervalMsOf(channel);

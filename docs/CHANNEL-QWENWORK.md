@@ -530,8 +530,34 @@ User-Agent: QwenWork/<版本> (Windows; x64)   x-client-source: desktop   x-mule
 - 最终失败封套抽成 `index.summarizeAccountErrors`，两个入口共用（429 的
   `Retry-After`/`rateLimitSource` 只有一处实现）。
 
-**关闭（默认）时行为与 P61 逐字一致**：只读 `preferred()`，不碰
-`findUsable`、不应用白名单。显式给了账号（单测/计费探针）时也不进池。
+**关闭（默认）时仍只读 `preferred()`、不碰 `findUsable`**；P68 起补两道只读闸门
+（白名单与池可用性，不通过回落应用链路）与结果喂池，见下一节。显式给了账号
+（单测/计费探针）时也不进池。
+
+### 默认路径的白名单与池闸门（P68，2026-12-31）
+
+P61 §7 登记的缺口：`DUMATE_QWENWORK_MAAS_POOL` 关闭时，MaaS 默认路径绕过 Key 的
+`account_allowlist` 与池的冷却/熔断。P68 在换票前补两道**只读**闸门，通过后仍只打
+`preferred` 一个号（不换号、不扩面）：
+
+1. **白名单**：`hasAccountAllowlist(opts.key)` 时，`filterCandidatesByKey('qwenwork',
+   [account], opts.key)` 为空 → 不换票、不发 MaaS，原样回落应用链路（同一 payload/opts）。
+   显式 `opts.account` / `deps.account` 也受约束（不能拿被 Key 排除的号去换票）。
+2. **池可用性**（仅非显式账号）：`channelPool.availability('qwenwork', [account],
+   { model, key: opts.key }).usable` 为 false → 回落应用链路。只读判定（不 acquire、
+   不 markPicked、不写粘性），判据与 `pickCandidate` 同源。
+
+结果反馈池（与 `sendPooled` 同口径）：成功 → `noteSuccess` + 清 `lastError` 标记；
+真实上游 HTTP 错误（`statusCode > 0`，非探针）→ `noteError` + 写 `lastError`；
+换票失败 `NO_CRED` / 网络层（`statusCode` 为 0）/ `opts.probe` / 显式账号不喂池。
+
+顺带对齐 `channel-pool.availability`：候选过滤补 `!credentialDead(a)`，与
+`pickCandidate` / `pickRetryCandidate` 同一份（此前只剩「退场标记 + access 已过期」
+的号时，`pickCandidate` 回 `null` 而 `availability` 仍说 `usable:true`）。
+
+测试：`test/unit/p68-maas-default-allowlist-pool.test.js` 11 项（离线）；
+`test/unit/qwen-maas-pool.test.js` 的「默认关」用例改为断言白名单生效并回落。
+详见 `docs/LANDING-2026-12-31-P68.md`。
 
 **真实上游多账号故障转移已真机验证**（2026-12-30 P63，1 次 `qwen3.8-flash`）：
 临时数据目录放「故意失效凭证（账号 1）+ 真实账号（账号 2）」，经

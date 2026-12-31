@@ -43,7 +43,7 @@
 
 ## 本地与远端同步状态
 
-- **当前（2026-12-31，v2.5.9 已发布）**：`main` 已含 v2.5.9（tag `v2.5.9`、Release 出包），`develop` 含 P63/P64/P65/P66；P67 在工作树分支 `wearetheone777/p67-date-guard-residue`（Orca 工作树 `butterflyfish`）上完成，**仅本地 commit**（未 push、未开 PR、未发版）。P65 在该分支之前同流程完成并已并回本地 `develop`、推送 `origin/develop`；P64 分支 `wearetheone777/p64-qwen-status-normalize`（Orca 工作树 `amphipod`），P63 再早一批（`feat/p63-20261230`）。
+- **当前（2026-12-31，v2.5.9 已发布）**：`main` 已含 v2.5.9（tag `v2.5.9`、Release 出包），`develop` 含 P63/P64/P65/P66/P67；P68 在工作树分支 `feat/p68-20261231` 上完成（仅本地 commit，未 push、未开 PR、未发版）。P67 分支 `wearetheone777/p67-date-guard-residue`（Orca 工作树 `butterflyfish`）同流程，P65 已并回本地 `develop`、推送 `origin/develop`；P64 分支 `wearetheone777/p64-qwen-status-normalize`（Orca 工作树 `amphipod`），P63 再早一批（`feat/p63-20261230`）。
 - 本仓库约定：push / 开 PR / 合并 / 发版 / 改远端 issue 状态都必须用户明确要求后才做。
 
 ### 历史：v2.5.1 发布前的领先记录（保留原文，数字是当时的）
@@ -60,6 +60,20 @@
 - P5 及之前的 `.worktrees/p1-*..p5-ops` 工作树仍在本地，分支保留未删。
 
 ## 已收口（本文件登记，不再重复做）
+- **P68 · MaaS 默认路径补白名单与池闸门（2026-12-31，零真机请求）**：
+  收 P61 §7 登记缺口：`DUMATE_QWENWORK_MAAS_POOL` 关闭（默认）时 `maas.send` 的
+  `sendSingle` 只用 `authStore.preferred()`，Key 的 `account_allowlist` 与池的冷却/熔断/
+  模型负缓存/凭证失效都不生效，结果也不喂池。换票前补两道**只读**闸门：① 白名单
+  不放行（含显式 `opts.account`/`deps.account`）→ 不换票、不发 MaaS，原样回落应用链路；
+  ② 非显式账号在池里 `availability` 不可用 → 回落，由应用链路按同一池状态选号。
+  通过后仍**只打 preferred 一个号**（不换号、不读 `findUsable`、不写粘性/在途帽）；
+  成功 `noteSuccess` + 清 `lastError`，真实上游 HTTP 错误（非探针）`noteError` + 写
+  `lastError`，`NO_CRED`/网络层/探针/显式账号不喂池。顺带对齐 `channelPool.availability`
+  候选过滤补 `!credentialDead(a)`（与 `pickCandidate`/`pickRetryCandidate` 同源）。
+  `test/unit/p68-maas-default-allowlist-pool.test.js` 11 项新增（离线）；
+  `qwen-maas-pool.test.js` 默认关用例随语义更新；夹具抽到
+  `test/unit/helpers/maas-fixtures.js`。全量 `npm test` 3096 绿、`npm run verify` 全绿。
+  详见 `docs/LANDING-2026-12-31-P68.md`。
 - **P67 · 日期/时间守卫残留收口（2026-12-31，十一处，零真机请求）**：
   收 P35 §4 登记、P65 列为「刻意未改」的那批「不抛错、只产出 NaN 字段 / 窗口比较恒 false」
   的同类点，判据统一走 `src/time-value.js`：① `usage-agg` 的 `hourScope` / `dayScope`
